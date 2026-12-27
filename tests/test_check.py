@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,10 @@ def test_the_example_follows_the_layout():
         ({"novare.yml": None}, "novare.yml", "doesn't exist"),
         ({"novare.yml": "layout: 2"}, "novare.yml", "The layout is 2"),
         ({"novare.yml": ""}, "novare.yml", "The layout is None"),
+        ({"novare.yml": "layout: true"}, "novare.yml", "The layout is True"),
+        ({"playbooks/extra.YML": "[]"}, "playbooks/extra.YML", "would miss"),
+        ({"requirements.yml": "example.docker"}, "requirements.yml", "a list of roles"),
+        ({"requirements.yml": "roles: [5]"}, "requirements.yml", "a list of roles"),
         ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "empty"),
         ({"inventory/hosts.yml": "a: [b"}, "inventory/", "can't be read"),
         ({"playbooks/wiki.yml": None, "playbooks/dns.yml": None}, "playbooks/", "no playbooks"),
@@ -49,6 +55,18 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
         (play(hosts=None), "has no `hosts`"),
         (play(hosts="wiki-01.example.com"), "isn't a group"),
         (play(hosts=["wiki", "!gone"]), "targets `!gone`"),
+        (play(hosts="docker_hosts:wiki,wiki"), "targets `docker_hosts:wiki`"),
+        (play(hosts=[["wiki"]]), "`hosts` isn't"),
+        ("- {hosts: wiki, roles: [{role: !vault abc}]}", "an encrypted value"),
+        ("- {hosts: wiki, 1: 2}", "isn't a list of plays"),
+        (play(environment={"A": "1"}), "settings in `environment`"),
+        (play(roles=[{"tags": "app"}]), "a role without a name"),
+        (play(roles=[{"role": ["base"]}]), "a role without a name"),
+        (play(pre_tasks=[{"include_role": {"name": 5}}]), "task in `pre_tasks`"),
+        (
+            play(pre_tasks=[{"block": [{"import_role": {"name": "base"}}, {"debug": {}}]}]),
+            "task in `pre_tasks`",
+        ),
         (play(hosts="{{ target }}"), "once it runs"),
         (play(tasks=[{"debug": {}}]), "its own `tasks`"),
         (play(vars={"a": 1}), "settings in `vars`"),
@@ -69,6 +87,13 @@ def test_one_problem_in_a_playbook(write_repo, content, what):
     assert what in problem.what
 
 
+@pytest.mark.parametrize(
+    "task", [{"include_role": "name=base"}, {"block": [{"import_role": {"name": "base"}}], "when": "true"}]
+)
+def test_other_ways_to_bring_in_a_role(write_repo, task):
+    assert check(Repo(write_repo({"playbooks/wiki.yml": play(pre_tasks=[task])}))) == []
+
+
 def test_hosts_in_two_playbooks(write_repo):
     repo = Repo(write_repo({"playbooks/agent.yml": "- {hosts: docker_hosts, roles: [base]}"}))
     assert [(problem.where, problem.what) for problem in check(repo)] == [
@@ -81,3 +106,15 @@ def test_an_inventory_script_is_never_run(write_repo, tmp_path):
     (root / "inventory/run.sh").chmod(0o755)
     assert [problem.where for problem in check(Repo(root))] == ["inventory/"]
     assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "vars_plugins = plugins", "forks = many"])
+def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path, setting):
+    planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
+    root = write_repo({"ansible.cfg": f"[defaults]\n{setting}\nlog_path = log", "plugins/yaml.py": planted})
+    # Ansible reads its settings once per process, so this needs one of its own
+    command = [sys.executable, "-c", "from novare.cli import main; raise SystemExit(main(['check']))"]
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert not (tmp_path / "ran").exists()
+    assert not (root / "log").exists()

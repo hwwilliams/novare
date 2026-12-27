@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from ansible.parsing.splitter import parse_kv
 from ansible.playbook.role.include import RoleInclude
 
 from novare.repo import CannotRead, Playbook, Repo
@@ -13,7 +14,7 @@ LAYOUT = 1
 MODULE_PREFIXES = ("ansible.builtin.", "ansible.legacy.")
 # What a play can hold that belongs in a role or in the inventory
 PLAY_TASKS = ("tasks", "handlers")
-PLAY_SETTINGS = ("vars", "vars_files", "vars_prompt")
+PLAY_SETTINGS = ("vars", "vars_files", "vars_prompt", "environment", "module_defaults")
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,8 @@ def _marker(repo: Repo) -> Iterator[Problem]:
         yield Problem("novare.yml", f"{err}.", fix)
         return
     layout = settings.get("layout") if isinstance(settings, dict) else None
-    if layout != LAYOUT:
+    # In Python, true equals 1
+    if isinstance(layout, bool) or layout != LAYOUT:
         yield Problem(
             "novare.yml", f"The layout is {layout!r}, and this version of Novare reads {LAYOUT}.", fix
         )
@@ -62,6 +64,13 @@ def _folders(repo: Repo) -> Iterator[Problem]:
             f"{folder}/",
             "Novare only reads the playbooks directly in playbooks/, so it would miss what's in this folder.",
             "Move finished playbooks up, settings to inventory/, and unfinished work to a branch.",
+        )
+
+    for path in repo.ignored_in_playbooks():
+        yield Problem(
+            path,
+            "Novare can't read this as a playbook, so it would miss it.",
+            "Give it a name that ends in .yml, or move it out of playbooks/.",
         )
 
 
@@ -125,7 +134,7 @@ def _contents(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                 if play.get(key):
                     yield Problem(playbook.path, f"{_name(play)} has settings in `{key}`.", to_inventory)
             for key in ("pre_tasks", "post_tasks"):
-                tasks = play.get(key) or []
+                tasks = _tasks(play, key)
                 if any("vars" in task for task in tasks):
                     yield Problem(
                         playbook.path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory
@@ -151,7 +160,12 @@ def _roles(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
     for playbook in playbooks:
         for play in playbook.plays:
             names = [_role(entry) for entry in _role_entries(play)]
-            names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in play.get(key) or []]
+            if not all(isinstance(name, str) and name for name in names):
+                yield Problem(
+                    playbook.path, f"{_name(play)} has a role without a name.", "Name the role with `role`."
+                )
+                continue
+            names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
             for name in dict.fromkeys(names):
                 # A name with two dots is a role in a collection, which Ansible finds by itself
                 if name and name.count(".") < 2 and name not in repo.roles:
@@ -174,11 +188,27 @@ def _role(entry: dict[str, Any]) -> str:
     return entry.get("role") or entry.get("name") or ""
 
 
+def _tasks(play: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """A play's tasks, with the ones inside a block on their own."""
+    found, waiting = [], list(play.get(key) or [])
+    while waiting:
+        task = waiting.pop(0)
+        inside = [
+            t for part in ("block", "rescue", "always") for t in task.get(part) or [] if isinstance(t, dict)
+        ]
+        waiting = inside + waiting
+        if not inside or "vars" in task:
+            found.append(task)
+    return found
+
+
 def _task_role(task: dict[str, Any]) -> str | None:
     """The role a task brings in, or None when it does something else."""
     for key, value in task.items():
         if _module(key) in ("import_role", "include_role"):
-            return value.get("name") or value.get("role") if isinstance(value, dict) else None
+            settings = parse_kv(value) if isinstance(value, str) else value
+            name = (settings.get("name") or settings.get("role")) if isinstance(settings, dict) else None
+            return name if isinstance(name, str) else None
     return None
 
 
