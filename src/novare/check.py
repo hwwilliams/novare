@@ -100,7 +100,7 @@ def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
     for paths, hosts in shared.items():
         yield Problem(
             paths[0],
-            f"{_listed(sorted(hosts))} also in {_listed(paths[1:], verb=False)}.",
+            f"{_listed(sorted(hosts))} {'is' if len(hosts) == 1 else 'are'} also in {_listed(paths[1:])}.",
             "Keep each host in one playbook, and list the roles of both there.",
         )
 
@@ -137,7 +137,7 @@ def _contents(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                         to_role,
                     )
             for entry in _role_entries(play):
-                extra = sorted(set(entry) - set(RoleInclude.fattributes) | (set(entry) & {"vars"}))
+                extra = sorted(set(entry) - (set(RoleInclude.fattributes) - {"vars"}))
                 if extra:
                     names = ", ".join(f"`{key}`" for key in extra)
                     yield Problem(
@@ -192,6 +192,5 @@ def _name(play: dict[str, Any]) -> str:
     return f"The play `{play['name']}`" if play.get("name") else "A play without a name"
 
 
-def _listed(names: list[str] | tuple[str, ...], verb: bool = True) -> str:
-    text = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
-    return text + (" are" if len(names) > 1 else " is") if verb else text
+def _listed(names: list[str] | tuple[str, ...]) -> str:
+    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]

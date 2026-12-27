@@ -16,10 +16,6 @@ Novare is in development, and it can't deploy anything yet. The first command, `
 
 Novare expects your Ansible repo to follow one layout, close to Ansible's own sample. [How to lay out your Ansible repo](docs/layout.md) describes it and shows how to check yours, and [example](example) is a small repo that follows it.
 
-## Licence
-
-Novare is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
-
 ## Work on Novare
 
 You need [uv](https://docs.astral.sh/uv/). These are the checks that run on every pull request:
@@ -29,3 +25,7 @@ uv run ruff check
 uv run ruff format --check
 uv run pytest
 ```
+
+## License
+
+Novare is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
