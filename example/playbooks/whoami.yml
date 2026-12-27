@@ -1,0 +1,9 @@
+---
+- name: Whoami
+  hosts: whoami
+  become: true
+
+  roles:
+    - base
+    - docker_host
+    - whoami

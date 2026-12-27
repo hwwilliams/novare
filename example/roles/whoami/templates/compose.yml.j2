@@ -1,0 +1,7 @@
+services:
+  whoami:
+    image: traefik/whoami:{{ whoami_version }}
+    container_name: whoami
+    restart: always
+    ports:
+      - "{{ whoami_port }}:80"

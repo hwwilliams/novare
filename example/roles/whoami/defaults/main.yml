@@ -1,0 +1,4 @@
+---
+whoami_version: v1.12.0
+whoami_port: 80
+whoami_folder: /opt/whoami

@@ -1,0 +1,12 @@
+---
+- name: Update packages
+  hosts: all
+  become: true
+  serial: 1
+  max_fail_percentage: 0
+
+  tasks:
+    - name: Upgrade every package
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist

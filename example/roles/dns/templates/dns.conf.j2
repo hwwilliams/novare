@@ -1,0 +1,7 @@
+no-resolv
+{% for server in dns_upstream_servers %}
+server={{ server }}
+{% endfor %}
+{% for record in dns_records %}
+host-record={{ record.name }},{{ record.address }}
+{% endfor %}
