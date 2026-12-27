@@ -4,7 +4,17 @@ Novare reads your Ansible repo to work out what a merge should deploy. It can on
 
 Most of it is [Ansible's own sample layout](https://docs.ansible.com/ansible/latest/tips_tricks/sample_setup.html). A repo that follows this page still works with plain `ansible-playbook`, with or without Novare. The [example](../example) folder is a small repo laid out this way.
 
-Novare is at the planning stage. This page describes what it will expect.
+Novare is in development. The `novare check` command works now, and this page says which parts are still planned.
+
+## Check your repo
+
+Run this in your Ansible repo. It needs [uv](https://docs.astral.sh/uv/), and it only reads files.
+
+```sh
+uvx --from git+https://github.com/hwwilliams/novare novare check
+```
+
+It lists every place where the repo breaks a rule, and how to fix it.
 
 ## The folders
 
@@ -13,7 +23,7 @@ novare.yml              marks the repo as one Novare can deploy
 ansible.cfg
 requirements.yml        roles and collections from other people, with exact versions
 inventory/
-  hosts.yml             every host, and the groups it's in
+  hosts.yml             every host, and the groups it's in, as YAML
   group_vars/<group>/   settings shared by a group
   host_vars/<host>/     settings for one host
 playbooks/              what each host should be
@@ -23,13 +33,13 @@ roles/                  your own roles
 
 ## The four rules
 
-Novare won't deploy from a repo that breaks one of these. `novare check` will list each problem and how to fix it.
+Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't tell whether work in `playbooks/` is finished, or whether a role uses a file from outside its own folder.
 
 ### 1. Each host belongs to exactly one playbook
 
 To see what a machine should be, you open one file. It also means a deploy is always one playbook run on some of its hosts, so two deploys never disagree about the same machine.
 
-- A playbook targets a group, not a host's name. A second host then needs a line in the inventory and no new playbook.
+- A playbook targets a group, not a host's name. A second host then needs a line in the inventory and no new playbook. Leaving a group out, as in `docker_hosts:!wiki`, is fine.
 - A host with two jobs has one playbook that lists both roles.
 - A playbook can hold several plays, as long as no other playbook targets the same hosts.
 - A host in the inventory without a playbook is fine. Novare leaves it alone.
@@ -38,11 +48,13 @@ To see what a machine should be, you open one file. It also means a deploy is al
 
 The work goes in roles, and settings go in the inventory or in a role's defaults. A play can still say how to run, for example with `serial` or `max_fail_percentage`. Where something has to happen before or after the roles, `pre_tasks` and `post_tasks` can bring in a role.
 
+Novare runs each playbook by itself, so a playbook that only imports others, such as `site.yml`, stays outside `playbooks/`.
+
 A role keeps its own templates and files. A file shared from outside the role hides what the role depends on.
 
 ### 3. Everything in `playbooks/` can be deployed
 
-Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out.
+Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it.
 
 ### 4. Deploying and one-off jobs are kept apart
 
@@ -59,6 +71,8 @@ Unfinished work stays on a branch until it's ready. There's no folder or group f
 
 ## What a merge deploys
 
+This part is planned.
+
 | You change | Novare deploys |
 | --- | --- |
 | A role | Every playbook that uses it, on all its hosts |
@@ -72,6 +86,8 @@ Unfinished work stays on a branch until it's ready. There's no folder or group f
 When Novare can't tell what a change affects, it asks you instead of guessing. That includes `ansible.cfg`, a collection's version, and an encrypted file that several hosts use.
 
 ## Which hosts deploy by themselves
+
+This part is planned.
 
 Set `novare_policy` in the inventory, for a group or for one host:
 
