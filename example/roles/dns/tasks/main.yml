@@ -1,0 +1,20 @@
+---
+- name: Install dnsmasq
+  ansible.builtin.apt:
+    name: dnsmasq
+
+- name: Write the DNS settings
+  ansible.builtin.template:
+    src: dns.conf.j2
+    dest: /etc/dnsmasq.d/dns.conf
+    mode: "0644"
+    validate: dnsmasq --test --conf-file=%s
+  notify: Restart dnsmasq
+
+- name: Apply a changed setting before the check
+  ansible.builtin.meta: flush_handlers
+
+- name: Check that the server answers before moving to the next one
+  ansible.builtin.wait_for:
+    port: 53
+    timeout: 30

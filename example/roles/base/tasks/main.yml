@@ -1,0 +1,12 @@
+---
+- name: Install the packages every host needs
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Keep the clock right
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true

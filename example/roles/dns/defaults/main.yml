@@ -1,0 +1,4 @@
+---
+dns_upstream_servers:
+  - 9.9.9.9
+dns_records: []

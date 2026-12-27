@@ -1,0 +1,11 @@
+---
+- name: DNS
+  hosts: dns
+  become: true
+  # One server at a time, and stop at the first failure, so the other keeps answering
+  serial: 1
+  max_fail_percentage: 0
+
+  roles:
+    - base
+    - dns

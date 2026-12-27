@@ -1,0 +1,3 @@
+---
+dns_records:
+  - { name: whoami.example.com, address: 192.0.2.10 }

@@ -12,6 +12,10 @@ Novare is at the planning stage: there is no code or release yet.
 - **A web page.** See the queue, and approve, retry or skip a run.
 - **Messages.** Hear about a run that failed or needs your approval.
 
+## Your repo
+
+Novare expects your Ansible repo to follow one layout, close to Ansible's own sample. [How to lay out your Ansible repo](docs/layout.md) describes it, and [example](example) is a small repo that follows it.
+
 ## Licence
 
 Novare is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
