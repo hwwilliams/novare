@@ -1,0 +1,34 @@
+[project]
+name = "novare"
+version = "0.1.0"
+description = "Deploys your Ansible playbooks after a merge"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+dependencies = ["ansible-core>=2.22,<2.23"]
+
+[project.scripts]
+novare = "novare.cli:main"
+
+[project.urls]
+Source = "https://github.com/hwwilliams/novare"
+
+[dependency-groups]
+dev = ["pytest>=9.2", "ruff>=0.17.8"]
+
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "SIM", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

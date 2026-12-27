@@ -1,2 +1,8 @@
 # Roles and collections that ansible-galaxy installs
 .galaxy/
+
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+dist/
