@@ -14,7 +14,7 @@ Run this in your Ansible repo. It needs [uv](https://docs.astral.sh/uv/), and it
 uvx --from git+https://github.com/hwwilliams/novare novare check
 ```
 
-It lists every place where the repo breaks a rule, and how to fix it.
+It lists the places where the repo breaks a rule, and how to fix them. It leaves out the settings in your `ansible.cfg`.
 
 ## The folders
 
@@ -33,7 +33,11 @@ roles/                  your own roles
 
 ## The four rules
 
-Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't tell whether work in `playbooks/` is finished, or whether a role uses a file from outside its own folder.
+Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:
+
+- unfinished work in `playbooks/`
+- a one-off job written as a playbook in `playbooks/`
+- a role that uses a file from outside its own folder
 
 ### 1. Each host belongs to exactly one playbook
 
@@ -46,7 +50,7 @@ To see what a machine should be, you open one file. It also means a deploy is al
 
 ### 2. Playbooks only list roles
 
-The work goes in roles, and settings go in the inventory or in a role's defaults. A play can still say how to run, for example with `serial` or `max_fail_percentage`. Where something has to happen before or after the roles, `pre_tasks` and `post_tasks` can bring in a role.
+The work goes in roles, and settings go in the inventory or in a role's defaults. A play can still say how to run, for example with `serial` or `max_fail_percentage`. It can't hold `vars`, `environment` or `module_defaults`, because those are settings. Where something has to happen before or after the roles, `pre_tasks` and `post_tasks` can bring in a role.
 
 Novare runs each playbook by itself, so a playbook that only imports others, such as `site.yml`, stays outside `playbooks/`.
 

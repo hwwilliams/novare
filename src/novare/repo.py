@@ -5,15 +5,11 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from ansible import constants
 from ansible.errors import AnsibleError
 from ansible.inventory.manager import InventoryManager, split_host_pattern
 from ansible.parsing.dataloader import DataLoader
+from ansible.parsing.vault import EncryptedString
 from ansible.playbook.role.requirement import RoleRequirement
-
-# An inventory in another format can be a script, which Ansible would run in order to read it
-constants.INVENTORY_ENABLED = ["yaml"]
-constants.INVENTORY_ANY_UNPARSED_IS_FAILED = True
 
 PLAY_LISTS = {"roles": (str, dict), "pre_tasks": (dict,), "post_tasks": (dict,)}
 
@@ -53,14 +49,23 @@ class Repo:
 
     def playbook(self, path: str) -> Playbook:
         plays = self.load(path)
-        if not isinstance(plays, list) or not all(isinstance(play, dict) for play in plays):
+        if _has_encrypted(plays):
+            raise CannotRead(path, "holds an encrypted value, which belongs in the inventory")
+        if not _is_list_of(dict, plays):
             raise CannotRead(path, "isn't a list of plays")
         for play in plays:
             for key, kinds in PLAY_LISTS.items():
-                entries = play.get(key) or []
-                if not isinstance(entries, list) or not all(isinstance(entry, kinds) for entry in entries):
+                if not _is_list_of(kinds, play.get(key) or []):
                     raise CannotRead(path, f"has a play whose `{key}` isn't a list Ansible can use")
+            hosts = play.get("hosts") or []
+            if not _is_list_of(str, hosts if isinstance(hosts, list) else [hosts]):
+                raise CannotRead(path, "has a play whose `hosts` isn't a name or a list of names")
         return Playbook(path, plays)
+
+    def ignored_in_playbooks(self) -> list[str]:
+        """What looks like a playbook in playbooks/, but isn't a file with a name Novare reads."""
+        entries = [p for p in self._entries("playbooks") if not p.is_dir() and not _is_yaml(p)]
+        return [f"playbooks/{p.name}" for p in entries if p.suffix.lower() in ("", ".yml", ".yaml")]
 
     def folders_in_playbooks(self) -> list[str]:
         return [f"playbooks/{p.name}" for p in self._entries("playbooks") if p.is_dir()]
@@ -71,9 +76,9 @@ class Repo:
 
     def unknown_groups(self, pattern: str | list[str]) -> list[str]:
         """The parts of a play's `hosts` that aren't the name of a group."""
-        # Ansible splits a text at commas when it has any, and otherwise at colons
-        parts = [part for item in split_host_pattern(pattern) for part in split_host_pattern(item)]
-        return [part for part in parts if part.lstrip("!&") not in self.inventory.groups]
+        return [
+            part for part in split_host_pattern(pattern) if part.lstrip("!&") not in self.inventory.groups
+        ]
 
     @cached_property
     def inventory(self) -> InventoryManager:
@@ -92,7 +97,9 @@ class Repo:
             return own
         content = self.load("requirements.yml") or {}
         # An older form of the file is a plain list of roles
-        listed = content if isinstance(content, list) else content.get("roles") or []
+        listed = content.get("roles") or [] if isinstance(content, dict) else content
+        if not _is_list_of((str, dict), listed):
+            raise CannotRead("requirements.yml", "doesn't hold a list of roles")
         try:
             return own | {RoleRequirement.role_yaml_parse(entry)["name"] for entry in listed}
         except (AnsibleError, KeyError, TypeError, AttributeError) as err:
@@ -100,7 +107,24 @@ class Repo:
 
     def _entries(self, folder: str) -> list[Path]:
         path = self.root / folder
-        return sorted(p for p in path.iterdir() if not p.name.startswith(".")) if path.is_dir() else []
+        try:
+            return sorted(p for p in path.iterdir() if not p.name.startswith(".")) if path.is_dir() else []
+        except OSError as err:
+            raise CannotRead(f"{folder}/", f"can't be read: {err.strerror}") from err
+
+
+def _is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:
+    """Whether it's a list of these. A mapping in it has to have text for its keys, as Ansible's own do."""
+    return isinstance(value, list) and all(
+        isinstance(item, kind) and (not isinstance(item, dict) or all(isinstance(key, str) for key in item))
+        for item in value
+    )
+
+
+def _has_encrypted(value: Any) -> bool:
+    if isinstance(value, dict):
+        value = list(value.values())
+    return any(map(_has_encrypted, value)) if isinstance(value, list) else isinstance(value, EncryptedString)
 
 
 def _is_yaml(path: Path) -> bool:
