@@ -1,0 +1,83 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from novare.check import check
+from novare.repo import Repo
+
+
+def play(**keys):
+    return json.dumps([{"name": "Wiki", "hosts": "wiki", **keys}])
+
+
+def test_a_repo_that_follows_the_layout(write_repo):
+    assert check(Repo(write_repo())) == []
+
+
+def test_the_example_follows_the_layout():
+    assert check(Repo(Path(__file__).parents[1] / "example")) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "where", "what"),
+    [
+        ({"novare.yml": None}, "novare.yml", "doesn't exist"),
+        ({"novare.yml": "layout: 2"}, "novare.yml", "The layout is 2"),
+        ({"novare.yml": ""}, "novare.yml", "The layout is None"),
+        ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "empty"),
+        ({"inventory/hosts.yml": "a: [b"}, "inventory/", "can't be read"),
+        ({"playbooks/wiki.yml": None, "playbooks/dns.yml": None}, "playbooks/", "no playbooks"),
+        ({"playbooks/later/new.yml": "[]"}, "playbooks/later/", "would miss"),
+        ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
+        ({"requirements.yml": "roles: [{version: 1}]"}, "requirements.yml", "can't be read"),
+    ],
+)
+def test_one_problem_in_a_file(write_repo, changes, where, what):
+    [problem] = check(Repo(write_repo(changes)))
+    assert problem.where == where
+    assert what in problem.what
+
+
+@pytest.mark.parametrize(
+    ("content", "what"),
+    [
+        ("a: [b", "can't be read"),
+        ("hosts: wiki", "isn't a list of plays"),
+        (play(roles="base"), "`roles` isn't a list"),
+        (play(pre_tasks=["base"]), "`pre_tasks` isn't a list"),
+        (play(hosts=None), "has no `hosts`"),
+        (play(hosts="wiki-01.example.com"), "isn't a group"),
+        (play(hosts=["wiki", "!gone"]), "targets `!gone`"),
+        (play(hosts="{{ target }}"), "once it runs"),
+        (play(tasks=[{"debug": {}}]), "its own `tasks`"),
+        (play(vars={"a": 1}), "settings in `vars`"),
+        (play(pre_tasks=[{"debug": {}}]), "task in `pre_tasks`"),
+        (
+            play(post_tasks=[{"import_role": {"name": "base"}, "vars": {"a": 1}}]),
+            "a role in `post_tasks` settings",
+        ),
+        (play(post_tasks=[{"import_role": {"name": "gone"}}]), "the role `gone`"),
+        (play(roles=[{"role": "wiki", "wiki_port": 1}]), "`wiki_port`"),
+        (play(roles=[{"role": "wiki", "vars": {}}]), "`vars`"),
+        (play(roles=["gone"]), "the role `gone`"),
+    ],
+)
+def test_one_problem_in_a_playbook(write_repo, content, what):
+    [problem] = check(Repo(write_repo({"playbooks/wiki.yml": content})))
+    assert problem.where == "playbooks/wiki.yml"
+    assert what in problem.what
+
+
+def test_hosts_in_two_playbooks(write_repo):
+    repo = Repo(write_repo({"playbooks/agent.yml": "- {hosts: docker_hosts, roles: [base]}"}))
+    assert [(problem.where, problem.what) for problem in check(repo)] == [
+        ("playbooks/agent.yml", "wiki-01.example.com and wiki-02.example.com are also in playbooks/wiki.yml.")
+    ]
+
+
+def test_an_inventory_script_is_never_run(write_repo, tmp_path):
+    root = write_repo({"inventory/run.sh": f"#!/bin/sh\ntouch {tmp_path}/ran\necho '{{}}'"})
+    (root / "inventory/run.sh").chmod(0o755)
+    assert [problem.where for problem in check(Repo(root))] == ["inventory/"]
+    assert not (tmp_path / "ran").exists()
