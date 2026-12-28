@@ -67,7 +67,7 @@ Unfinished work stays on a branch until it's ready. There's no folder or group f
 ## Recommended, not required
 
 - **Name an app's role, group and playbook the same,** such as `whoami`. In Ansible, group names can't contain a hyphen, so use an underscore in all three.
-- **Give hosts names that differ from their groups,** such as `whoami-01.example.com`. Ansible warns when a host and a group share a name.
+- **Give hosts names that differ from their groups,** such as `whoami-01.example.com`. When a playbook targets a name that a host and a group share, Ansible picks the host, so `novare check` reports it.
 - **Put shared setup in a few roles,** such as `base` for every host and `docker_host` for hosts that run containers, rather than repeating the same long list in each playbook.
 - **Start each role's variables with the role's name,** as in `whoami_port`. A change to that variable then clearly belongs to that role.
 - **Install other people's roles from `requirements.yml`,** each with an exact version, and leave them out of the repo. An update is then a one-line change.

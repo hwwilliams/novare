@@ -5,8 +5,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from ansible.errors import AnsibleError
 from ansible.parsing.splitter import parse_kv
 from ansible.playbook.role.include import RoleInclude
+from ansible.utils.collection_loader import AnsibleCollectionRef
 
 from novare.repo import CannotRead, Playbook, Repo
 
@@ -14,7 +16,8 @@ LAYOUT = 1
 MODULE_PREFIXES = ("ansible.builtin.", "ansible.legacy.")
 # What a play can hold that belongs in a role or in the inventory
 PLAY_TASKS = ("tasks", "handlers")
-PLAY_SETTINGS = ("vars", "vars_files", "vars_prompt", "environment", "module_defaults")
+ROLE_SETTINGS = ("vars", "environment", "module_defaults")
+PLAY_SETTINGS = (*ROLE_SETTINGS, "vars_files", "vars_prompt")
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,12 @@ def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                     f"{_name(play)} targets `{part}`, which isn't a group in the inventory.",
                     "Put the hosts in a group, and target the group.",
                 )
+            for part in repo.hosts_named_like_groups(pattern) if not unknown else []:
+                yield Problem(
+                    playbook.path,
+                    f"{_name(play)} targets `{part}`, a group and also a host. Ansible picks the host.",
+                    "Rename the host or the group.",
+                )
             if unknown:
                 continue
             for host in repo.hosts(pattern):
@@ -135,7 +144,7 @@ def _contents(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                     yield Problem(playbook.path, f"{_name(play)} has settings in `{key}`.", to_inventory)
             for key in ("pre_tasks", "post_tasks"):
                 tasks = _tasks(play, key)
-                if any("vars" in task for task in tasks):
+                if any(_has_settings(task) for task in play.get(key) or []):
                     yield Problem(
                         playbook.path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory
                     )
@@ -146,7 +155,7 @@ def _contents(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                         to_role,
                     )
             for entry in _role_entries(play):
-                extra = sorted(set(entry) - (set(RoleInclude.fattributes) - {"vars"}))
+                extra = sorted(set(entry) - (set(RoleInclude.fattributes) - set(ROLE_SETTINGS)))
                 if extra:
                     names = ", ".join(f"`{key}`" for key in extra)
                     yield Problem(
@@ -167,8 +176,9 @@ def _roles(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                 continue
             names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
             for name in dict.fromkeys(names):
-                # A name with two dots is a role in a collection, which Ansible finds by itself
-                if name and name.count(".") < 2 and name not in repo.roles:
+                # Ansible finds a role in a collection by itself
+                in_collection = AnsibleCollectionRef.is_valid_fqcr(name or "", "role")
+                if name and not in_collection and name not in repo.roles:
                     yield Problem(
                         playbook.path,
                         f"{_name(play)} uses the role `{name}`, which isn't in roles/ or requirements.yml.",
@@ -193,20 +203,35 @@ def _tasks(play: dict[str, Any], key: str) -> list[dict[str, Any]]:
     found, waiting = [], list(play.get(key) or [])
     while waiting:
         task = waiting.pop(0)
-        inside = [
-            t for part in ("block", "rescue", "always") for t in task.get(part) or [] if isinstance(t, dict)
-        ]
+        inside = _inside(task)
         waiting = inside + waiting
-        if not inside or "vars" in task:
+        if not inside:
             found.append(task)
     return found
+
+
+def _inside(task: dict[str, Any]) -> list[dict[str, Any]]:
+    parts = [task.get(part) or [] for part in ("block", "rescue", "always")]
+    return [t for part in parts if isinstance(part, list) for t in part if isinstance(t, dict)]
+
+
+def _has_settings(task: dict[str, Any]) -> bool:
+    """Whether a task, or one inside it, gives a role settings."""
+    applied = [value.get("apply") for value in task.values() if isinstance(value, dict)]
+    places = [task, *(each for each in applied if isinstance(each, dict))]
+    return any(key in place for place in places for key in ROLE_SETTINGS) or any(
+        map(_has_settings, _inside(task))
+    )
 
 
 def _task_role(task: dict[str, Any]) -> str | None:
     """The role a task brings in, or None when it does something else."""
     for key, value in task.items():
         if _module(key) in ("import_role", "include_role"):
-            settings = parse_kv(value) if isinstance(value, str) else value
+            try:
+                settings = parse_kv(value) if isinstance(value, str) else value
+            except AnsibleError:
+                return None
             name = (settings.get("name") or settings.get("role")) if isinstance(settings, dict) else None
             return name if isinstance(name, str) else None
     return None
