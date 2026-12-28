@@ -26,7 +26,7 @@ DYNAMIC_VARS = re.compile(
 )
 OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
-PLAN_SETTINGS = {"novare_policy", "novare_allow"}
+PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
 UNKNOWN_ROLE = "A role name can't be followed."
@@ -53,6 +53,10 @@ class UntiedChange:
 class Changes:
     playbooks: tuple[PlaybookChange, ...]
     untied: tuple[UntiedChange, ...]
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        return frozenset().union(*(change.hosts for change in self.playbooks))
 
 
 @dataclass(frozen=True)

@@ -23,6 +23,25 @@ def read_commits(root: Path, before: str, after: str) -> Iterator[CommitChanges]
     """The repos and paths between two revisions, valid inside the with block."""
     old = _commit(root, before)
     new = _commit(root, after)
+    paths = _changed_paths(root, old, new)
+    with TemporaryDirectory(prefix="novare-") as folder:
+        first, second = Path(folder) / "before", Path(folder) / "after"
+        _unpack(root, old, first)
+        _unpack(root, new, second)
+        yield CommitChanges(Repo(first), Repo(second), paths)
+
+
+@contextmanager
+def read_commit(root: Path, revision: str, *, scratch: Path) -> Iterator[Repo]:
+    """Read one commit without a checkout. The files live inside the with block."""
+    commit = _commit(root, revision)
+    with TemporaryDirectory(prefix="novare-", dir=scratch) as folder:
+        tree = Path(folder) / "tree"
+        _unpack(root, commit, tree)
+        yield Repo(tree)
+
+
+def _changed_paths(root: Path, old: str, new: str) -> tuple[str, ...]:
     # With rename detection off, Git lists both paths as a deletion and an addition.
     changed = _git(
         root,
@@ -38,12 +57,7 @@ def read_commits(root: Path, before: str, after: str) -> Iterator[CommitChanges]
         new,
         "--",
     )
-    paths = tuple(map(os.fsdecode, changed.split(b"\0")[:-1]))
-    with TemporaryDirectory(prefix="novare-") as folder:
-        first, second = Path(folder) / "before", Path(folder) / "after"
-        _unpack(root, old, first)
-        _unpack(root, new, second)
-        yield CommitChanges(Repo(first), Repo(second), paths)
+    return tuple(map(os.fsdecode, changed.split(b"\0")[:-1]))
 
 
 def _commit(root: Path, revision: str) -> str:
@@ -57,19 +71,42 @@ def _commit(root: Path, revision: str) -> str:
         raise CannotRead(repr(revision), "doesn't name a commit Git can read") from err
 
 
+def _run_git(
+    root: Path, *args: str, stdin: bytes = b"", env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [
+            "git",
+            "--no-pager",
+            "--no-replace-objects",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            str(root),
+            *args,
+        ],
+        env={
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+            **(env or {}),
+        },
+        input=stdin,
+        capture_output=True,
+        timeout=30,
+    )
+
+
 def _git(root: Path, *args: str, stdin: bytes = b"") -> bytes:
     try:
-        result = subprocess.run(
-            ["git", "--no-pager", "--no-replace-objects", "-C", str(root), *args],
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
-            input=stdin,
-            capture_output=True,
-            check=True,
-        )
+        result = _run_git(root, *args, stdin=stdin)
+        result.check_returncode()
     except subprocess.CalledProcessError as err:
         detail = os.fsdecode(err.stderr).strip().splitlines()
         reason = detail[0] if detail else "Git couldn't read the files"
         raise CannotRead(root, f"can't be read ({reason})") from err
+    except subprocess.TimeoutExpired as err:
+        raise CannotRead(root, "took too long to read with Git") from err
     except OSError as err:
         raise CannotRead(root, f"can't run Git ({err.strerror})") from err
     return result.stdout
