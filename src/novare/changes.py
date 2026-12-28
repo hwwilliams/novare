@@ -8,24 +8,27 @@ from pathlib import Path
 from typing import Any
 
 from ansible.errors import AnsibleError
+from ansible.inventory.helpers import sort_groups
 from ansible.inventory.manager import InventoryManager
 from ansible.parsing.splitter import parse_kv
 from ansible.parsing.vault import EncryptedString
+from ansible.template import is_trusted_as_template
 
 from novare.check import _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo
+from novare.repo import CannotRead, Repo, _has_encrypted
 
 YAML = {"", ".yml", ".yaml", ".json"}
 TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
 DYNAMIC_VARS = re.compile(
-    r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|vars\s*\[|varnames\b)"""
+    r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)|(?<![\w.'"])vars\b"""
 )
-OTHER_HOSTS = re.compile(r"\b(?:hostvars\b|groups\s*[.\[])")
-CONDITIONS = {"when", "failed_when", "changed_when", "until", "that", "var"}
+OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
+CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
 DYNAMIC_ROLE = "A role name is built at run time."
 UNREADABLE_ROLE = "A role can't be read."
+CONNECTION = "An Ansible setting changed."
 
 
 @dataclass(frozen=True)
@@ -204,15 +207,14 @@ class _Changes:
         if not changed:
             return
         if host_file:
-            reason = "An Ansible setting changed." if _connection(changed) else ""
-            self.settings(path, hosts, reason)
+            self.settings(path, hosts, CONNECTION if self.connection(changed, hosts) else "")
             return
         if not hosts:
             self.note(path, f"The group {owner} has no hosts.")
             return
-        connection = {key for key in changed if key.startswith("ansible_")}
+        connection = self.connection(changed, hosts)
         if connection:
-            self.settings(path, hosts, "An Ansible setting changed.")
+            self.settings(path, hosts, CONNECTION)
         else:
             self.without_run(path, hosts - self.targets)
         cross_host = self.other_hosts(path, hosts)
@@ -221,15 +223,6 @@ class _Changes:
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
         if not keys:
             return
-        local = {
-            host: frozenset().union(
-                *(
-                    _through(role.reads, [*self.aliases.get(host, []), *role.defaults]).names
-                    for role in self.roles.values()
-                )
-            )
-            for host in hosts & self.targets
-        }
         installed_roles = self.after.requirements[0].keys()
         found = set()
         for (name, host), reads in self.reads.items():
@@ -239,7 +232,7 @@ class _Changes:
             direct = keys & reads.names
             external = book.roles - self.roles.keys()
             installed = (
-                keys - local[host]
+                keys - direct
                 if external & installed_roles or any(role.count(".") >= 2 for role in external)
                 else set()
             )
@@ -254,6 +247,21 @@ class _Changes:
         if not cross_host:
             for key in keys - found:
                 self.note(path, f"No role or play that runs on the group's hosts uses {key}.")
+
+    def connection(self, changed: set[str], hosts: set[str]) -> set[str]:
+        """The changed settings that say how Ansible connects, or that such a setting refers to."""
+        used = set()
+        for host in hosts:
+            aliases = self.aliases.get(host, [])
+            names = frozenset(key for key, _ in aliases if key.startswith("ansible_"))
+            used |= _through(_Reads(names, False, False), aliases).names
+        return {key for key in changed if key.startswith("ansible_") or key in used}
+
+    def moved_connection(self, host: str) -> bool:
+        """Whether a host's place in the inventory changed while its files hold connection settings."""
+        old, new = self.old_hosts.get(host), self.new_hosts.get(host)
+        moved = old is None or new is None or old[2] != new[2]
+        return moved and any(key.startswith("ansible_") for key, _ in self.aliases.get(host, []))
 
     def settings(self, path: str, hosts: set[str], reason: str = "") -> None:
         for name, book in self.books.items():
@@ -321,9 +329,10 @@ class _Changes:
         for name, book in self.books.items():
             if affected := book.hosts & hosts:
                 reason = (
-                    "An Ansible setting changed."
+                    CONNECTION
                     if any(
-                        _connection(_changed_settings(self.old_hosts, self.new_hosts, host))
+                        self.moved_connection(host)
+                        or self.connection(_changed_settings(self.old_hosts, self.new_hosts, host), {host})
                         for host in affected
                     )
                     else ""
@@ -359,9 +368,13 @@ def _read_role(repo: Repo, role: str) -> _Role:
         path = file.relative_to(repo.root).as_posix()
         try:
             section = parts[0]
-            if section in ("tasks", "handlers", "meta", "defaults", "vars") and file.suffix in YAML:
+            # Ansible reads these whatever their names end in
+            if section in ("tasks", "handlers", "meta", "defaults", "vars"):
                 value = repo.load(path)
                 if section in ("tasks", "handlers", "meta"):
+                    if _has_encrypted(value):
+                        unreadable = True
+                        continue
                     includes.update(_includes(value))
                 if section == "meta" and isinstance(value, dict):
                     includes.update(
@@ -522,7 +535,8 @@ def _value(value: Any) -> tuple:
         return type(value).__name__, tuple(map(_value, value))
     if isinstance(value, set):
         return "set", frozenset(map(_value, value))
-    return "scalar", repr(value)
+    # The same text marked `!unsafe` is no longer a template
+    return "scalar", repr(value), is_trusted_as_template(value)
 
 
 def _changed_keys(old: dict, new: dict) -> set[str]:
@@ -531,10 +545,6 @@ def _changed_keys(old: dict, new: dict) -> set[str]:
         for key in old.keys() | new.keys()
         if key not in old or key not in new or _value(old[key]) != _value(new[key])
     }
-
-
-def _connection(names: set[str]) -> bool:
-    return any(name.startswith("ansible_") for name in names)
 
 
 def _group_hosts(inventory: InventoryManager, name: str) -> set[str]:
@@ -559,14 +569,15 @@ def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
         groups[name] = values, sorted(child.name for child in group.child_groups)
     hosts = {}
     for name, host in inventory.hosts.items():
-        membership = sorted(group.name for group in host.groups)
-        hosts[name] = [_settings(host.vars), {group: groups[group][0] for group in membership}]
+        # The order says which group wins when two of them set the same variable
+        order = [group.name for group in sort_groups(host.get_groups())]
+        hosts[name] = _settings(host.vars), {group: groups[group][0] for group in order}, order
     return hosts, groups
 
 
 def _changed_settings(old: dict, new: dict, host: str) -> set[str]:
-    old_vars, old_groups = old.get(host, ({}, {}))
-    new_vars, new_groups = new.get(host, ({}, {}))
+    old_vars, old_groups, _ = old.get(host, ({}, {}, []))
+    new_vars, new_groups, _ = new.get(host, ({}, {}, []))
     return _changed_keys(old_vars, new_vars) | set().union(
         *(
             _changed_keys(old_groups.get(group, {}), new_groups.get(group, {}))
