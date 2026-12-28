@@ -42,7 +42,7 @@ def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
                 try:
                     values.update(_vars(repo, path))
                 except CannotRead as err:
-                    # Most hosts have an encrypted file, so docs/layout.md says to keep these settings out of it
+                    # Most hosts have one of these. docs/layout.md says to keep the settings out of it
                     if str(err) != f"{path} is encrypted":
                         errors.add(f"{path} can't be read and may set the policy or approvals.")
         except CannotRead as err:
