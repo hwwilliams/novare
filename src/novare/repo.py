@@ -1,5 +1,7 @@
 """Reads an Ansible repo that follows docs/layout.md. It only reads files, and never connects to a host."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -10,6 +12,7 @@ from ansible.inventory.manager import InventoryManager, split_host_pattern
 from ansible.parsing.dataloader import DataLoader
 from ansible.parsing.vault import EncryptedString
 from ansible.playbook.role.requirement import RoleRequirement
+from ansible.utils.display import Display
 
 PLAY_LISTS = {"roles": (str, dict), "pre_tasks": (dict,), "post_tasks": (dict,)}
 
@@ -39,6 +42,7 @@ class Repo:
         """A YAML file's content. Encrypted values stay encrypted."""
         if not (self.root / path).is_file():
             raise CannotRead(path, "doesn't exist")
+        self._stay_inside(self.root / path)
         try:
             return self._loader.load_from_file(str(self.root / path))
         except AnsibleError as err:
@@ -53,6 +57,8 @@ class Repo:
             raise CannotRead(path, "holds an encrypted value, which belongs in the inventory")
         if not _is_list_of(dict, plays):
             raise CannotRead(path, "isn't a list of plays")
+        if not plays:
+            raise CannotRead(path, "has no plays")
         for play in plays:
             for key, kinds in PLAY_LISTS.items():
                 if not _is_list_of(kinds, play.get(key) or []):
@@ -64,11 +70,15 @@ class Repo:
 
     def ignored_in_playbooks(self) -> list[str]:
         """What looks like a playbook in playbooks/, but isn't a file with a name Novare reads."""
-        entries = [p for p in self._entries("playbooks") if not p.is_dir() and not _is_yaml(p)]
-        return [f"playbooks/{p.name}" for p in entries if p.suffix.lower() in ("", ".yml", ".yaml")]
+        read = self.playbook_paths()
+        return [
+            f"playbooks/{p.name}"
+            for p in self._entries("playbooks", hidden=True)
+            if not p.is_dir() and f"playbooks/{p.name}" not in read and _looks_like_playbook(p)
+        ]
 
     def folders_in_playbooks(self) -> list[str]:
-        return [f"playbooks/{p.name}" for p in self._entries("playbooks") if p.is_dir()]
+        return [f"playbooks/{p.name}" for p in self._entries("playbooks", hidden=True) if p.is_dir()]
 
     def hosts(self, pattern: str | list[str]) -> set[str]:
         """The hosts a play targets, worked out by Ansible itself."""
@@ -80,14 +90,25 @@ class Repo:
             part for part in split_host_pattern(pattern) if part.lstrip("!&") not in self.inventory.groups
         ]
 
+    def hosts_named_like_groups(self, pattern: str | list[str]) -> list[str]:
+        """The parts of a play's `hosts` that name a host as well as a group. Ansible picks the host."""
+        return [part for part in split_host_pattern(pattern) if part in self.inventory.hosts]
+
     @cached_property
     def inventory(self) -> InventoryManager:
         if not self._entries("inventory"):
             raise CannotRead("inventory/", "doesn't exist or is empty")
+        self._check_inventory_links()
         try:
-            return InventoryManager(self._loader, sources=[str(self.root / "inventory")])
+            with _kept_warnings() as warnings:
+                inventory = InventoryManager(self._loader, sources=[str(self.root / "inventory")])
         except AnsibleError as err:
             raise CannotRead("inventory/", f"can't be read: {_reason(err)}") from err
+        # Ansible only warns about a part it leaves out, such as a misspelled `hosts`
+        skipped = [warning for warning in warnings if warning.startswith("Skipping")]
+        if skipped:
+            raise CannotRead("inventory/", f"has a part that Ansible leaves out: {skipped[0]}")
+        return inventory
 
     @cached_property
     def roles(self) -> set[str]:
@@ -105,12 +126,39 @@ class Repo:
         except (AnsibleError, KeyError, TypeError, AttributeError) as err:
             raise CannotRead("requirements.yml", f"has a role that can't be read: {_reason(err)}") from err
 
-    def _entries(self, folder: str) -> list[Path]:
+    def _check_inventory_links(self) -> None:
+        """Ansible reads everything in here, so a link could take it out of the repo or round in circles."""
+        folder = self.root / "inventory"
+        for path in [folder, *(at / name for at, dirs, files in folder.walk() for name in dirs + files)]:
+            name = str(path.relative_to(self.root))
+            if path.is_symlink() and path.is_dir():
+                raise CannotRead(name, "is a link to a folder, which Novare doesn't follow")
+            if not path.is_dir() and not path.is_file():
+                raise CannotRead(name, "isn't a file or a folder")
+            self._stay_inside(path)
+
+    def _stay_inside(self, path: Path) -> None:
+        if not path.resolve().is_relative_to(self.root):
+            raise CannotRead(path.relative_to(self.root), "is a link to something outside the repo")
+
+    def _entries(self, folder: str, hidden: bool = False) -> list[Path]:
         path = self.root / folder
         try:
-            return sorted(p for p in path.iterdir() if not p.name.startswith(".")) if path.is_dir() else []
+            found = sorted(path.iterdir()) if path.is_dir() else []
         except OSError as err:
             raise CannotRead(f"{folder}/", f"can't be read: {err.strerror}") from err
+        return [p for p in found if hidden or not p.name.startswith(".")]
+
+
+@contextmanager
+def _kept_warnings() -> Iterator[list[str]]:
+    """Collects Ansible's warnings instead of printing them."""
+    display, kept = Display(), []
+    display.warning = lambda msg, *args, **kwargs: kept.append(msg)
+    try:
+        yield kept
+    finally:
+        del display.warning  # the class's own method is back
 
 
 def _is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:
@@ -129,6 +177,11 @@ def _has_encrypted(value: Any) -> bool:
 
 def _is_yaml(path: Path) -> bool:
     return path.is_file() and path.suffix in (".yml", ".yaml")
+
+
+def _looks_like_playbook(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    return suffix in (".yml", ".yaml", ".json") or (not suffix and not path.name.startswith("."))
 
 
 def _reason(err: Exception) -> str:

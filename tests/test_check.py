@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,11 @@ def test_the_example_follows_the_layout():
         ({"novare.yml": ""}, "novare.yml", "The layout is None"),
         ({"novare.yml": "layout: true"}, "novare.yml", "The layout is True"),
         ({"playbooks/extra.YML": "[]"}, "playbooks/extra.YML", "would miss"),
+        ({"playbooks/extra.json": "[]"}, "playbooks/extra.json", "would miss"),
+        ({"playbooks/.extra.yml": "[]"}, "playbooks/.extra.yml", "would miss"),
+        ({"playbooks/.later/new.yml": "[]"}, "playbooks/.later/", "would miss"),
+        ({"inventory/web.yml": "web: {host: {web-01.example.com: }}"}, "inventory/", "leaves out: Skipping"),
+        ({"inventory/web.yml": "wiki: {hosts: {wiki: }}"}, "playbooks/wiki.yml", "also a host"),
         ({"requirements.yml": "example.docker"}, "requirements.yml", "a list of roles"),
         ({"requirements.yml": "roles: [5]"}, "requirements.yml", "a list of roles"),
         ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "empty"),
@@ -50,6 +56,19 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
     [
         ("a: [b", "can't be read"),
         ("hosts: wiki", "isn't a list of plays"),
+        ("[]", "has no plays"),
+        (play(roles=[{"role": "base", "environment": {"A": "1"}}]), "settings: `environment`"),
+        (play(pre_tasks=[{"include_role": "name='base"}]), "task in `pre_tasks`"),
+        (
+            play(pre_tasks=[{"include_role": {"name": "base", "apply": {"vars": {}}}}]),
+            "in `pre_tasks` settings",
+        ),
+        (
+            play(pre_tasks=[{"block": [{"import_role": {"name": "base"}}], "environment": {"A": "1"}}]),
+            "in `pre_tasks` settings",
+        ),
+        (play(roles=["../gone"]), "the role `../gone`"),
+        (play(roles=["../../gone.old"]), "the role `../../gone.old`"),
         (play(roles="base"), "`roles` isn't a list"),
         (play(pre_tasks=["base"]), "`pre_tasks` isn't a list"),
         (play(hosts=None), "has no `hosts`"),
@@ -108,13 +127,48 @@ def test_an_inventory_script_is_never_run(write_repo, tmp_path):
     assert not (tmp_path / "ran").exists()
 
 
+@pytest.mark.parametrize(
+    ("link", "target", "what"),
+    [
+        ("inventory/loop", "..", "a link to a folder"),
+        ("inventory/other.yml", "../../other.yml", "outside the repo"),
+        ("inventory/gone.yml", "gone", "isn't a file"),
+        ("playbooks/other.yml", "../../other.yml", "outside the repo"),
+    ],
+)
+def test_a_link_out_of_the_repo(write_repo, tmp_path, link, target, what):
+    root = tmp_path / "repo"
+    write_repo()
+    root.mkdir()
+    for name in ("novare.yml", "requirements.yml", "inventory", "playbooks", "roles"):
+        (tmp_path / name).rename(root / name)
+    (tmp_path / "other.yml").write_text("[]")
+    (root / link).symlink_to(target)
+    [problem] = check(Repo(root))
+    assert problem.where == link
+    assert what in problem.what
+
+
+@pytest.mark.parametrize("kind", ["vars", "inventory"])
+def test_plugins_in_the_users_home_are_left_out(write_repo, tmp_path, kind):
+    planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
+    root = write_repo({f".ansible/plugins/{kind}/yaml.py": planted})
+    done = run_check(root, env={**os.environ, "HOME": str(tmp_path)})
+    assert (done.returncode, done.stderr) == (0, "")
+    assert not (tmp_path / "ran").exists()
+
+
+def run_check(root, **options):
+    # Ansible reads its settings once per process, so this needs one of its own
+    command = [sys.executable, "-c", "from novare.cli import main; raise SystemExit(main(['check']))"]
+    return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60, **options)
+
+
 @pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "vars_plugins = plugins", "forks = many"])
 def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path, setting):
     planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
     root = write_repo({"ansible.cfg": f"[defaults]\n{setting}\nlog_path = log", "plugins/yaml.py": planted})
-    # Ansible reads its settings once per process, so this needs one of its own
-    command = [sys.executable, "-c", "from novare.cli import main; raise SystemExit(main(['check']))"]
-    done = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60)
+    done = run_check(root)
     assert (done.returncode, done.stderr) == (0, "")
     assert not (tmp_path / "ran").exists()
     assert not (root / "log").exists()
