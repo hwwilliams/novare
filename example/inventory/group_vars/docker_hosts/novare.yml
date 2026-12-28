@@ -1,2 +1,3 @@
 ---
 novare_policy: auto
+novare_allow: {whoami_version: [major version]}

@@ -2,7 +2,12 @@
 
 Novare deploys your Ansible playbooks after you merge a change. It works out which playbooks and hosts the merge affects, runs the ones you allow, and asks first for the rest.
 
-Novare is in development, and it can't deploy anything yet. The first command, `novare check`, tells you whether your repo follows the layout Novare requires.
+Two commands work today:
+
+- `novare check` checks whether your repo follows the required layout.
+- `novare plan BEFORE [AFTER]` shows what changed between two Git revisions and which runs need approval. `AFTER` defaults to `HEAD`.
+
+Deploying is planned.
 
 ## Planned
 

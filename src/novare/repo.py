@@ -1,6 +1,7 @@
 """Reads an Ansible repo that follows docs/layout.md. It only reads files, and never connects to a host."""
 
 import os
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -72,6 +73,20 @@ class Repo:
             raise CannotRead(path, f"can't be read: {_reason(err)}") from err
         except CannotRead as err:
             raise CannotRead(path, str(err).removeprefix(f"{err.path} ")) from err
+
+    def text(self, path: str) -> str:
+        return self._loader.get_text_file_contents(path)
+
+    def variable_files(self, kind: str, name: str) -> list[str]:
+        folder = self.root / "inventory" / kind
+        # Only literal file names beneath the variables folder can name an owner.
+        if name in (".", "..") or "/" in name or "\0" in name:
+            return []
+        try:
+            files = self._loader.find_vars_files(str(folder), name)
+        except OSError as err:
+            raise CannotRead(folder.relative_to(self.root), "can't be read") from err
+        return [Path(path).relative_to(self.root).as_posix() for path in files]
 
     def playbook_paths(self) -> list[str]:
         return [f"playbooks/{p.name}" for p in self._entries("playbooks") if _is_yaml(p)]
@@ -215,6 +230,23 @@ def _kept_warnings() -> Iterator[list[str]]:
         yield kept
     finally:
         del display.warning  # the class's own method is back
+
+
+def mappings(value: Any, path: tuple = ()) -> Iterator[tuple[tuple, dict]]:
+    """Mappings with their place in the file, using a list item's name when available."""
+    if isinstance(value, dict):
+        yield path, value
+        for key, item in value.items():
+            yield from mappings(item, (*path, key))
+    elif isinstance(value, list):
+        counts = Counter()
+        for index, item in enumerate(value):
+            name = item.get("name") if isinstance(item, dict) else None
+            if isinstance(name, str):
+                yield from mappings(item, (*path, (name, counts[name])))
+                counts[name] += 1
+            else:
+                yield from mappings(item, (*path, index))
 
 
 def _is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:

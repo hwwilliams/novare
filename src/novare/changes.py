@@ -3,19 +3,21 @@
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ansible.errors import AnsibleError
 from ansible.inventory.helpers import sort_groups
+from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
 from ansible.parsing.splitter import parse_kv
 from ansible.parsing.vault import EncryptedString
 from ansible.template import is_trusted_as_template
+from ansible.utils.collection_loader import AnsibleCollectionRef
 
 from novare.check import _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo, _has_encrypted
+from novare.repo import CannotRead, Repo, _has_encrypted, mappings
 
 YAML = {"", ".yml", ".yaml", ".json"}
 TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
@@ -24,9 +26,10 @@ DYNAMIC_VARS = re.compile(
 )
 OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
+PLAN_SETTINGS = {"novare_policy", "novare_allow"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
-DYNAMIC_ROLE = "A role name is built at run time."
+UNKNOWN_ROLE = "A role name can't be followed."
 UNREADABLE_ROLE = "A role can't be read."
 CONNECTION = "An Ansible setting changed."
 
@@ -37,6 +40,7 @@ class PlaybookChange:
     hosts: frozenset[str]
     paths: frozenset[str]
     reasons: frozenset[str]
+    impacts: frozenset[tuple[str, str, str]] = field(default=frozenset(), compare=False, repr=False)
 
 
 @dataclass(frozen=True, order=True)
@@ -64,6 +68,10 @@ class _Role:
     reads: _Reads
     defaults: list[tuple[str, _Reads]]
     unreadable: bool
+    delegates: tuple[Any, ...]
+    variables: dict[str, dict[str, dict]]
+    unreadable_variables: set[str]
+    files: list[str]
 
 
 @dataclass(frozen=True)
@@ -95,7 +103,7 @@ class _Changes:
         for path in after.playbook_paths():
             plays = after.playbook(path).plays
             names = [_role(entry) for play in plays for entry in _role_entries(play)]
-            roles, dynamic = _with_roles(self.roles, [*names, *_includes(plays)])
+            roles, dynamic = _with_roles(after, self.roles, [*names, *_includes(plays)])
             self.books[path] = _Book(
                 _hosts(self.inventory, plays),
                 roles,
@@ -146,6 +154,7 @@ class _Changes:
                 frozenset(host for host, _, _ in impacts),
                 frozenset(path for _, path, _ in impacts),
                 frozenset(reason for _, _, reason in impacts if reason),
+                frozenset(impacts),
             )
             for name, impacts in sorted(self.reached.items())
         )
@@ -154,7 +163,7 @@ class _Changes:
     def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
         book = self.books[name]
         if book.dynamic_role:
-            reasons += (DYNAMIC_ROLE,)
+            reasons += (UNKNOWN_ROLE,)
         if book.unreadable_role:
             reasons += (UNREADABLE_ROLE,)
         self.reached[name].update((host, path, reason) for host in hosts for reason in reasons or ("",))
@@ -195,7 +204,7 @@ class _Changes:
         owner = _vars_owner(parts, known.keys() | old_known.keys())
         hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
         try:
-            changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - {"novare_policy"}
+            changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
             reason = (
                 ("" if host_file else "The group's variables file is encrypted.")
@@ -223,19 +232,13 @@ class _Changes:
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
         if not keys:
             return
-        installed_roles = self.after.requirements[0].keys()
         found = set()
         for (name, host), reads in self.reads.items():
             if host not in hosts:
                 continue
             book = self.books[name]
             direct = keys & reads.names
-            external = book.roles - self.roles.keys()
-            installed = (
-                keys - direct
-                if external & installed_roles or any(role.count(".") >= 2 for role in external)
-                else set()
-            )
+            installed = keys - direct if book.roles - self.roles.keys() else set()
             reasons = [f"An installed role might use {key}." for key in installed]
             if reads.dynamic:
                 reasons.append("It can look up a variable by a name built at run time.")
@@ -359,36 +362,61 @@ def _role_extra(parts: list[str]) -> bool:
 
 def _read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
-    includes, defaults, expressions = set(), [], []
-    unreadable = False
-    for file in sorted(folder.rglob("*")):
+    includes, defaults, expressions, delegates = set(), [], [], []
+    unreadable = not folder.resolve().is_relative_to(repo.root)
+    variables, unreadable_variables, files = (
+        {"defaults": defaultdict(dict), "vars": defaultdict(dict)},
+        set(),
+        [],
+    )
+    for file in () if unreadable else sorted(folder.rglob("*")):
         parts = list(file.relative_to(folder).parts)
         if not file.is_file() or _role_extra(parts):
             continue
+        if file.is_symlink() and not file.resolve().is_relative_to(repo.root):
+            unreadable = True
+            continue
         path = file.relative_to(repo.root).as_posix()
+        files.append(path)
+        section = parts[0]
         try:
-            section = parts[0]
-            # Ansible reads these whatever their names end in
-            if section in ("tasks", "handlers", "meta", "defaults", "vars"):
+            if section in variables and len(parts) > 1:
+                values = _vars(repo, path)
+                variables[section][parts[1]].update(values)
+                defaults.extend(_aliases(values))
+                continue
+            if section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
-                if section in ("tasks", "handlers", "meta"):
-                    if _has_encrypted(value):
-                        unreadable = True
-                        continue
-                    includes.update(_includes(value))
+                if _has_encrypted(value):
+                    unreadable = True
+                    continue
+                includes.update(_includes(value))
+                delegates.extend(
+                    place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
+                )
                 if section == "meta" and isinstance(value, dict):
                     includes.update(
                         _role(e) for e in _role_entries({"roles": value.get("dependencies") or []})
                     )
-                if section in ("vars", "defaults") and isinstance(value, dict):
-                    defaults.extend(_aliases(value))
-                    continue
                 expressions.extend(_expressions(value))
             else:
                 expressions.extend(_expressions(file.read_text(errors="replace")))
-        except (AnsibleError, CannotRead, OSError, AttributeError, TypeError, UnicodeError):
+        except CannotRead as err:
+            if section in variables:
+                unreadable_variables.add(path)
+            unreadable |= str(err) != f"{path} is encrypted" or section not in variables
+        except (AnsibleError, OSError, AttributeError, TypeError, UnicodeError):
             unreadable = True
-    return _Role(includes, _read_expressions(expressions), defaults, unreadable)
+    return _Role(
+        includes,
+        _read_expressions(expressions),
+        defaults,
+        unreadable,
+        tuple(delegates),
+        variables,
+        unreadable_variables,
+        files,
+    )
 
 
 def _includes(value: Any) -> Iterator[str | None]:
@@ -417,12 +445,19 @@ def _includes(value: Any) -> Iterator[str | None]:
             yield from _includes(value.get(key))
 
 
-def _with_roles(roles: dict[str, _Role], names: list[str | None]) -> tuple[set[str], bool]:
+def _with_roles(repo: Repo, roles: dict[str, _Role], names: list[str | None]) -> tuple[set[str], bool]:
     found = set()
     dynamic = False
     while names:
         name = names.pop()
-        if not isinstance(name, str) or not name or TEMPLATE.search(name):
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in (".", "..")
+            or "/" in name
+            or TEMPLATE.search(name)
+            or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"))
+        ):
             dynamic = True
         elif name not in found:
             found.add(name)
@@ -527,6 +562,28 @@ def _vars(repo: Repo, path: str) -> dict:
     return value
 
 
+def _inventory_variables(repo: Repo, host: Host | None) -> tuple[dict, dict[str, CannotRead]]:
+    if host is None:
+        return {}, {}
+    # Ansible loads every group's inline values before any of the groups' files.
+    groups = sort_groups(host.get_groups())
+    values, unreadable = {}, {}
+    for group in groups:
+        values.update(group.vars)
+    for kind, entity in [*(("group_vars", group) for group in groups), ("host_vars", host)]:
+        if entity is host:
+            values.update(host.vars)
+        try:
+            for path in repo.variable_files(kind, entity.name):
+                try:
+                    values.update(_vars(repo, path))
+                except CannotRead as err:
+                    unreadable[path] = err
+        except CannotRead as err:
+            unreadable[err.path] = err
+    return values, unreadable
+
+
 def _value(value: Any) -> tuple:
     # repr on a vault value uses its ciphertext. Equality would try to decrypt it.
     if isinstance(value, dict):
@@ -556,7 +613,7 @@ def _settings(values: dict) -> dict:
     return {
         key: value
         for key, value in values.items()
-        if key not in ("novare_policy", "inventory_file", "inventory_dir")
+        if key not in PLAN_SETTINGS | {"inventory_file", "inventory_dir"}
     }
 
 

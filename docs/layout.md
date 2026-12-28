@@ -4,7 +4,7 @@ Novare reads your Ansible repo to work out what a merge should deploy. It can on
 
 Most of it is [Ansible's own sample layout](https://docs.ansible.com/ansible/latest/tips_tricks/sample_setup.html). A repo that follows this page still works with plain `ansible-playbook`, with or without Novare. The [example](../example) folder is a small repo laid out this way.
 
-Novare is in development. The `novare check` command works now, and this page says which parts are still planned.
+Use `novare check` to check the layout and `novare plan` to preview a merge. Deploying is planned.
 
 ## Check your repo
 
@@ -75,9 +75,9 @@ Unfinished work stays on a branch until it's ready. There's no folder or group f
 
 ## What a merge deploys
 
-This part is planned.
+Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merge. Novare checks the layout at `AFTER` first. Run it from your repo or pass `--repo PATH`. If you leave out `AFTER`, it uses `HEAD`.
 
-| You change | Novare deploys |
+| You change | Novare plans a run for |
 | --- | --- |
 | A role | Every playbook that uses it, on all its hosts. This includes roles brought in by other roles. |
 | A playbook | That playbook, on all its hosts |
@@ -88,17 +88,15 @@ This part is planned.
 | A collection in `requirements.yml` | Every playbook, after approval |
 | `operations/`, documentation, and a role's tests | Nothing |
 
-You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or `novare_policy` alone deploy nothing.
+You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, `novare_policy`, or `novare_allow` alone call for no run.
 
-When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A changed `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
+When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to an `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
 
 Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory.
 
 ## Which hosts deploy by themselves
 
-This part is planned.
-
-Set `novare_policy` in the inventory, for a group or for one host:
+`novare plan` marks runs as `auto` or `ask`. Set `novare_policy` in the inventory, for a group or for one host:
 
 - `auto`: deploy after the merge.
 - `ask`: wait for your approval. A host with no policy does this.
@@ -107,3 +105,21 @@ Set `novare_policy` in the inventory, for a group or for one host:
 # inventory/group_vars/docker_hosts/novare.yml
 novare_policy: auto
 ```
+
+Novare follows Ansible's order when a host has more than one value. A host's own value wins over any group's. Between groups, a value in `group_vars/` wins over one written in an inventory file, even when the file in `group_vars/` is for `all`.
+
+Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
+
+An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role loses an image, or the versions can't be compared.
+
+Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables an image refers to, even through other variables.
+
+Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. When images from different repositories share a short name, the plan uses their full repository names. Use `all` to lift a reason for every step on that host.
+
+```yaml
+novare_allow: {all: [major version], app_version: [database]}
+```
+
+Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
+
+An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask.

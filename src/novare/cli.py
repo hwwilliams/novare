@@ -5,7 +5,10 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from novare.check import check
+from novare.changes import find_changes
+from novare.check import Problem, check
+from novare.commits import read_commits
+from novare.plan import make_plan
 from novare.repo import CannotRead, Repo
 
 
@@ -21,11 +24,16 @@ def main(args: list[str] | None = None) -> int:
         "repo", nargs="?", type=Path, default=Path(), help="the repo's folder (default: this one)"
     )
     command.set_defaults(run=run_check)
+    command = commands.add_parser("plan", help="show which runs a change calls for")
+    command.add_argument("before", help="the earlier Git revision")
+    command.add_argument("after", nargs="?", default="HEAD", help="the later Git revision (default: HEAD)")
+    command.add_argument("--repo", type=Path, default=Path(), help="the repo's folder (default: this one)")
+    command.set_defaults(run=run_plan)
     options = parser.parse_args(args)
     try:
         return options.run(options)
     except CannotRead as err:
-        print(f"novare: {err}", file=sys.stderr)
+        print(f"novare: {_plain(str(err))}", file=sys.stderr)
         return 2
 
 
@@ -34,8 +42,40 @@ def run_check(options: argparse.Namespace) -> int:
     if not problems:
         print("The repo follows the layout.")
         return 0
+    return _print_problems(problems)
+
+
+def _plain(text: str) -> str:
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+
+
+def _print_problems(problems: list[Problem]) -> int:
     for problem in problems:
-        print(f"{problem.where}\n  {problem.what}\n  Fix: {problem.fix}\n")
+        where, what, fix = map(_plain, (problem.where, problem.what, problem.fix))
+        print(f"{where}\n  {what}\n  Fix: {fix}\n")
     count = "1 problem" if len(problems) == 1 else f"{len(problems)} problems"
     print(f"{count} to fix before Novare can deploy this repo.")
     return 1
+
+
+def run_plan(options: argparse.Namespace) -> int:
+    with read_commits(options.repo, options.before, options.after) as change:
+        if problems := check(change.after):
+            return _print_problems(problems)
+        changes = find_changes(change.before, change.after, change.paths)
+        runs = make_plan(change.before, change.after, changes)
+    for run in runs:
+        print(_plain(f"{run.policy} {run.playbook} on {', '.join(run.hosts)}"))
+        for reason in run.reasons:
+            print(f"  {_plain(reason)}")
+        for step in run.steps:
+            old, new = step.old or "(none)", step.new or "(none)"
+            why = f" ({', '.join(step.reasons)})" if step.reasons else ""
+            print(f"  {_plain(f'{step.name}: {old} -> {new}{why}')}")
+    if changes.untied:
+        print("Not part of any run:")
+    for item in changes.untied:
+        print("  " + _plain(f"{item.path}: {item.reason}"))
+    if not runs and not changes.untied:
+        print("Nothing to deploy.")
+    return 0

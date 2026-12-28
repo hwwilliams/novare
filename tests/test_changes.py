@@ -85,13 +85,13 @@ def test_templated_role_name_is_unsure(plan, where):
     [run] = plan({path: "[]"}, {where: text}).playbooks
     assert run.playbook == BOOK
     assert run.hosts == {WEB, PEER}
-    assert run.reasons == {"A role name is built at run time."}
+    assert run.reasons == {"A role name can't be followed."}
 
 
 def test_a_playbook_change_with_a_templated_role_is_unsure(plan):
     [run] = plan({BOOK: '- {hosts: web, roles: ["{{ chosen_role }}"]}'}).playbooks
     assert run.hosts == {WEB, PEER}
-    assert run.reasons == {"A role name is built at run time."}
+    assert run.reasons == {"A role name can't be followed."}
 
 
 def test_known_files_that_never_deploy(plan):
@@ -253,6 +253,7 @@ def test_host_vars_reach_just_that_host(plan, path):
     [
         (GROUP, "novare_policy: ask", "novare_policy: auto"),
         (HOST, "novare_policy: ask", "novare_policy: auto"),
+        (HOST, "novare_allow: {}", "novare_allow: {all: [major version]}"),
         (GROUP, "web_port: {a: 1, b: 2}", "web_port: {b: 2, a: 1} # Changed"),
         (HOST, "a: 1\nb: 2", "b: 2\n# Changed\na:   1"),
         (SOURCE, INVENTORY, "# changed\n" + "\n".join(reversed(INVENTORY.splitlines()))),
@@ -356,7 +357,8 @@ def test_requirements_role_source_and_version_reach_users(plan, new):
         {"requirements.yml": new},
         {BOOK: "- {hosts: web, roles: [example.external]}"},
     ).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, set())
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+    assert run.reasons == ({"A role name can't be followed."} if new is None else set())
 
 
 def test_collection_change_is_unsure_for_every_playbook(plan):
