@@ -17,12 +17,12 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 2
+VERSION = 3
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
-    id INTEGER PRIMARY KEY CHECK (id = 1), planned TEXT, paused INTEGER NOT NULL DEFAULT 0,
-    problem_commit TEXT, problem_text TEXT
+    id INTEGER PRIMARY KEY CHECK (id = 1), planned TEXT, paused INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 0, rewrite TEXT, problem_commit TEXT, problem_text TEXT
 );
 INSERT INTO state (id) VALUES (1);
 CREATE TABLE merges (
@@ -46,10 +46,12 @@ CREATE INDEX run_status ON runs (status, id);
 CREATE TABLE failures (
     failed_id INTEGER NOT NULL REFERENCES runs, host TEXT NOT NULL,
     holder_id INTEGER NOT NULL REFERENCES runs,
+    missing_playbook INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (failed_id, host)
 );
 CREATE INDEX failure_holder ON failures (holder_id);
 """
+MISSING_PLAYBOOK = "A host with an open failure has no playbook at the latest planned commit."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
 """
@@ -100,8 +102,15 @@ class QueuedRun(Run):
 class OpenRun:
     run: QueuedRun
     blocking_reason: str | None
-    failure_hosts: frozenset[str] = frozenset()
-    critical_failure_hosts: frozenset[str] = frozenset()
+    failures: tuple[tuple[QueuedRun, str], ...] = ()
+
+    @property
+    def failure_hosts(self) -> frozenset[str]:
+        return frozenset(host for _, host in self.failures)
+
+    @property
+    def critical_failure_hosts(self) -> frozenset[str]:
+        return frozenset(host for failed, host in self.failures if failed.critical)
 
 
 @dataclass(frozen=True)
@@ -118,6 +127,18 @@ class PlanningProblem:
     text: str
 
 
+@dataclass(frozen=True)
+class PlanningState:
+    revision: int
+    planned: str | None
+    rewrite: str | None
+    problem: PlanningProblem | None
+    deployed: dict[str, str]
+    pending: dict[str, str]
+    opened: tuple[OpenRun, ...]
+    skipped: dict[str, QueuedRun]
+
+
 @contextmanager
 def _connect(path: Path, *, write: bool = False, creating: bool = False) -> Iterator[sqlite3.Connection]:
     try:
@@ -132,6 +153,8 @@ def _connect(path: Path, *, write: bool = False, creating: bool = False) -> Iter
                 if version != VERSION:
                     raise QueueError(f"The queue at {path} is damaged.")
             yield db
+            if write and not creating and db.total_changes:
+                db.execute("UPDATE state SET revision = revision + 1")
             db.execute("COMMIT")
     except sqlite3.Error as err:
         raise QueueError(f"Can't read or write the queue at {path}.") from err
@@ -193,10 +216,15 @@ def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[Ope
     held = defaultdict(set)
     origins = defaultdict(set)
     records = defaultdict(list)
-    for failed_id, holder_id, host in db.execute("SELECT failed_id, holder_id, host FROM failures"):
+    missing = set()
+    for failed_id, holder_id, host, missing_playbook in db.execute(
+        "SELECT failed_id, holder_id, host, missing_playbook FROM failures"
+    ):
         held[failed_id].add(holder_id)
         origins[holder_id].add(failed_id)
         records[holder_id].append((failed_id, host))
+        if missing_playbook:
+            missing.add(holder_id)
     stored = {run_id: _find(db, run_id) for run_id in held.keys() | origins.keys()}
     critical = {run_id for run_id in held if stored[run_id].critical}
     latest_critical = max(critical, default=None)
@@ -204,14 +232,16 @@ def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[Ope
     holders = sorted(origins, key=priority.__getitem__)
     for run in runs:
         reason = None
-        if latest_critical is not None and latest_critical not in origins.get(run.id, ()):
+        own = origins.get(run.id, set())
+        if run.id in missing:
+            reason = MISSING_PLAYBOOK
+        elif latest_critical is not None and latest_critical not in own:
             reason = _failure_reason(latest_critical, held[latest_critical])
         else:
             for holder_id in holders:
                 if run.id in priority and priority[holder_id] >= priority[run.id]:
                     continue
                 holder = stored[holder_id]
-                own = origins.get(run.id, set())
                 other = origins[holder_id]
                 if latest_critical in own and latest_critical not in other:
                     continue
@@ -228,12 +258,8 @@ def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[Ope
                 if holder_id not in other and _shares_change(holder, run):
                     reason = f"Run #{holder_id} is handling the failure in run #{max(other)}."
                     break
-        failures = records.get(run.id, ())
         yield OpenRun(
-            run,
-            reason,
-            frozenset(host for _, host in failures),
-            frozenset(host for failed_id, host in failures if failed_id in critical),
+            run, reason, tuple((stored[failed_id], host) for failed_id, host in records.get(run.id, ()))
         )
 
 
@@ -244,7 +270,7 @@ def _failure_reason(failed_id: int, holders: set[int]) -> str:
 
 
 def _shares_change(left: QueuedRun, right: QueuedRun) -> bool:
-    return left.merge_id == right.merge_id and bool(set(left.paths).intersection(right.paths))
+    return bool(set(left.paths).intersection(right.paths))
 
 
 def _follow(db: sqlite3.Connection, run: QueuedRun, links: set[int]) -> QueuedRun:
@@ -272,7 +298,7 @@ def _move_failures(db: sqlite3.Connection, old_id: int, run: QueuedRun) -> None:
 def _valid_failures(db: sqlite3.Connection) -> bool:
     recorded = defaultdict(set)
     runs = {}
-    for failed_id, host, holder_id in db.execute("SELECT * FROM failures"):
+    for failed_id, host, holder_id in db.execute("SELECT failed_id, host, holder_id FROM failures"):
         for run_id in (failed_id, holder_id):
             if run_id not in runs:
                 runs[run_id] = _find(db, run_id)
@@ -288,6 +314,33 @@ def _valid_failures(db: sqlite3.Connection) -> bool:
         recorded[holder_id, failed_id].add(host)
     failed_runs = map(_run, db.execute("SELECT * FROM runs WHERE status = 'failed'"))
     return all(set(run.hosts) == recorded[run.id, run.failure_origin or run.id] for run in failed_runs)
+
+
+def _save_plan(db: sqlite3.Connection, commit: str, rewrite: str | None) -> None:
+    db.execute(
+        "UPDATE state SET planned = ?, rewrite = ?, problem_commit = NULL, problem_text = NULL",
+        (commit, rewrite),
+    )
+
+
+def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(
+        db.execute(
+            """SELECT host.value, runs.base FROM runs, json_each(runs.hosts) AS host
+               WHERE runs.status IN ('waiting', 'ready', 'running', 'failed', 'skipped')
+               AND NOT EXISTS (SELECT 1 FROM deployed WHERE deployed.host = host.value)
+               ORDER BY runs.id"""
+        )
+    )
+
+
+def _skipped_runs(db: sqlite3.Connection) -> dict[str, QueuedRun]:
+    rows = db.execute(
+        """SELECT host.value AS host, max(runs.id) AS id, runs.status
+           FROM runs, json_each(runs.hosts) AS host
+           WHERE runs.status != 'replaced' GROUP BY host.value"""
+    )
+    return {row["host"]: _find(db, row["id"]) for row in rows if row["status"] == "skipped"}
 
 
 class Queue:
@@ -356,15 +409,18 @@ class Queue:
         except (OSError, QueueError) as err:
             raise QueueError(f"Can't create the queue at {self.path}.") from err
 
-    def set_first_commit(self, commit: str, hosts: Iterable[str]) -> None:
+    def set_first_commit(
+        self, commit: str, hosts: Iterable[str], *, revision: int | None = None, rewrite: str | None = None
+    ) -> bool:
         with _connect(self.path, write=True) as db:
-            planned = db.execute("SELECT planned FROM state").fetchone()[0]
-            if planned == commit:
-                return
+            planned, current = db.execute("SELECT planned, revision FROM state").fetchone()
+            if planned == commit or (revision is not None and revision != current):
+                return False
             if planned is not None:
                 raise QueueError("The queue already has a planned commit.")
             db.executemany(DEPLOYED, ((host, commit) for host in hosts))
-            db.execute("UPDATE state SET planned = ?, problem_commit = NULL, problem_text = NULL", (commit,))
+            _save_plan(db, commit, rewrite)
+            return True
 
     def add_merge(
         self,
@@ -374,11 +430,15 @@ class Queue:
         notes: Iterable[UntiedChange] = (),
         critical_hosts: Collection[str] = (),
         unchanged_hosts: Iterable[str] = (),
+        missing_playbooks: Collection[str] = (),
+        revision: int | None = None,
+        rewrite: str | None = None,
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts."""
         self._require_service()
         with _connect(self.path, write=True) as db:
-            if db.execute("SELECT planned FROM state").fetchone()[0] == commit:
+            planned, current = db.execute("SELECT planned, revision FROM state").fetchone()
+            if planned == commit or (revision is not None and revision != current):
                 return False
             if db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone():
                 raise QueueError("Can't add a merge while a run is in progress.")
@@ -406,8 +466,15 @@ class Queue:
             replaced = {}
             for row in _open(db):
                 old = _run(row)
+                # Removing a host or its playbook must not end the stop from its critical failure.
+                still_critical = set(critical_hosts) | set(old.critical_hosts).intersection(missing_playbooks)
                 overlap = (incoming | unchanged).intersection(old.hosts)
                 if not overlap:
+                    critical = tuple(host for host in old.hosts if host in still_critical)
+                    if critical != old.critical_hosts:
+                        db.execute(
+                            "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
+                        )
                     continue
                 replaced.update(dict.fromkeys(overlap, old))
                 db.execute(
@@ -416,7 +483,7 @@ class Queue:
                 )
                 rest = tuple(host for host in old.hosts if host not in overlap)
                 if rest:
-                    critical = tuple(host for host in old.critical_hosts if host in rest)
+                    critical = tuple(host for host in rest if host in still_critical)
                     remainder = replace(old, hosts=rest, critical_hosts=critical)
                     if old.status == "failed":
                         remainder = replace(remainder, failure_origin=old.failure_origin or old.id)
@@ -447,7 +514,12 @@ class Queue:
                     _move_failures(db, old_id, saved)
 
             db.executemany(DEPLOYED, ((host, commit) for host in unchanged))
-            db.execute("UPDATE state SET planned = ?, problem_commit = NULL, problem_text = NULL", (commit,))
+            db.execute("UPDATE failures SET missing_playbook = 0 WHERE missing_playbook")
+            db.executemany(
+                "UPDATE failures SET missing_playbook = 1 WHERE host = ?",
+                ((host,) for host in missing_playbooks),
+            )
+            _save_plan(db, commit, rewrite)
             return True
 
     def approve(self, run_id: int, commit: str, who: str) -> QueuedRun:
@@ -504,7 +576,8 @@ class Queue:
         status = "done" if exit_code == 0 else "failed"
         if status == "failed":
             db.executemany(
-                "INSERT INTO failures VALUES (?, ?, ?)", ((run.id, host, run.id) for host in run.hosts)
+                "INSERT INTO failures (failed_id, host, holder_id) VALUES (?, ?, ?)",
+                ((run.id, host, run.id) for host in run.hosts),
             )
         db.execute(
             """UPDATE runs SET status = ?, ended_at = ?, exit_code = ?, failure = ?,
@@ -524,6 +597,10 @@ class Queue:
     def retry(self, run_id: int) -> QueuedRun:
         with _connect(self.path, write=True) as db:
             run = _find(db, run_id, "failed")
+            if db.execute(
+                "SELECT 1 FROM failures WHERE holder_id = ? AND missing_playbook", (run_id,)
+            ).fetchone():
+                raise QueueError(MISSING_PLAYBOOK)
             db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run_id,))
             retry = _save(
                 db,
@@ -567,9 +644,13 @@ class Queue:
         with _connect(self.path) as db:
             return db.execute("SELECT planned FROM state").fetchone()[0]
 
-    def set_problem(self, commit: str, text: str) -> None:
+    def set_problem(self, commit: str, text: str, *, revision: int | None = None) -> None:
         with _connect(self.path, write=True) as db:
-            db.execute("UPDATE state SET problem_commit = ?, problem_text = ?", (commit, text))
+            db.execute(
+                "UPDATE state SET problem_commit = ?, problem_text = ? "
+                "WHERE revision = coalesce(?, revision)",
+                (commit, text, revision),
+            )
 
     def problem(self) -> PlanningProblem | None:
         with _connect(self.path) as db:
@@ -587,24 +668,31 @@ class Queue:
     def undeployed_bases(self) -> dict[str, str]:
         """Keep the starting commit of a new host's pending or skipped change."""
         with _connect(self.path) as db:
-            return dict(
-                db.execute(
-                    """SELECT host.value, runs.base FROM runs, json_each(runs.hosts) AS host
-                       WHERE runs.status IN ('waiting', 'ready', 'running', 'failed', 'skipped')
-                       AND NOT EXISTS (SELECT 1 FROM deployed WHERE deployed.host = host.value)
-                       ORDER BY runs.id"""
-                )
-            )
+            return _undeployed_bases(db)
 
     def skipped_runs(self) -> dict[str, QueuedRun]:
         """The skipped run of each host whose newest change was skipped."""
         with _connect(self.path) as db:
-            rows = db.execute(
-                """SELECT host.value AS host, max(runs.id) AS id, runs.status
-                   FROM runs, json_each(runs.hosts) AS host
-                   WHERE runs.status != 'replaced' GROUP BY host.value"""
-            ).fetchall()
-            return {row["host"]: _find(db, row["id"]) for row in rows if row["status"] == "skipped"}
+            return _skipped_runs(db)
+
+    def planning_state(self) -> PlanningState | None:
+        """Read the whole planning input in one transaction while the service is idle."""
+        with _connect(self.path) as db:
+            if db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone():
+                return None
+            revision, planned, rewrite, commit, text = db.execute(
+                "SELECT revision, planned, rewrite, problem_commit, problem_text FROM state"
+            ).fetchone()
+            return PlanningState(
+                revision,
+                planned,
+                rewrite,
+                PlanningProblem(commit, text) if commit is not None else None,
+                dict(db.execute("SELECT host, commit_id FROM deployed")),
+                _undeployed_bases(db),
+                tuple(_blockers(db, map(_run, _open(db)))),
+                _skipped_runs(db),
+            )
 
     def get_run(self, run_id: int) -> QueuedRun | None:
         with _connect(self.path) as db:

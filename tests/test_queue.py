@@ -27,6 +27,7 @@ def plan(*hosts, policy="auto", playbook="playbooks/app.yml", paths=(SHARED,), s
 @pytest.fixture
 def queue(tmp_path):
     queue = Queue(tmp_path / "queue.db", clock=count(100).__next__)
+    queue.set_paused(False)
     with queue.service():
         yield queue
 
@@ -39,10 +40,11 @@ def test_replacement_keeps_the_rest_and_its_approval(queue):
         queue.approve(original.id, "other", "operator")
     approved = queue.approve(original.id, "first", "operator")
     assert (approved.status, approved.approved_by, approved.approved_at) == ("ready", "operator", 101)
-    queue.add_merge("second", [plan(APP, policy="ask", playbook="playbooks/new.yml")])
+    queue.add_merge("second", [plan(APP, policy="ask", playbook="playbooks/new.yml")], critical_hosts=(WEB,))
     rest, other, new = (item.run for item in queue.open_runs())
     assert (rest.hosts, rest.commit, rest.created_at) == ((WEB,), "first", original.created_at)
     assert (rest.approved_by, rest.approved_at) == (approved.approved_by, approved.approved_at)
+    assert rest.critical_hosts == (WEB,)
     assert (new.hosts, new.playbook, new.status, new.approved_by) == (
         (APP,),
         "playbooks/new.yml",
@@ -199,6 +201,7 @@ def test_finish_records_deployed_commit_and_run_details(queue):
 def test_recover_after_service_stops(tmp_path):
     queue = Queue(tmp_path / "queue.db")
     with queue.service():
+        queue.set_paused(False)
         queue.add_merge("first", [plan(APP), plan(WEB)])
     result = subprocess.run(
         [
@@ -242,6 +245,7 @@ def test_service_lock_outlives_the_service(tmp_path):
             change()
 
     with queue.service() as fd:
+        queue.set_paused(False)
         queue.add_merge("first", [plan(APP), plan(WEB, policy="ask")])
         run = queue.start_next()
         child = subprocess.Popen(
@@ -448,7 +452,7 @@ def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
     queue.add_merge("first", [plan(APP)])
     failed = queue.finish(queue.start_next().id, 1)
     queue.add_merge("second", [])
-    assert queue.add_merge("first", [plan(WEB)])
+    assert queue.add_merge("first", [plan(WEB, paths=("playbooks/web.yml",))])
     assert not queue.add_merge("first", [])
     web = queue.start_next()
     assert web.commit == failed.commit

@@ -19,6 +19,8 @@ from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
 BRANCH_REF = "refs/novare/branch"
+FETCH_REF = "refs/novare/fetched"
+REWRITE_REF = "refs/novare/rewrite"
 KEEP_REFS = "refs/novare/keep/"
 REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
@@ -30,7 +32,7 @@ class MergeError(Exception):
     """The service couldn't fetch or plan a merge."""
 
 
-def _git(root, *args, error, allowed=(0,), stdin=b"", env=None):
+def _git(root, *args, error, allowed=(0,), stdin=b"", env=None, git_dir=None):
     settings = {
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -39,7 +41,7 @@ def _git(root, *args, error, allowed=(0,), stdin=b"", env=None):
         **(env or {}),
     }
     try:
-        result = _run_git(root, *args, stdin=stdin, env=settings)
+        result = _run_git(root, *args, stdin=stdin, env=settings, git_dir=git_dir or root)
     except TimeoutExpired:
         raise MergeError(f"{error} Git took too long.") from None
     except (OSError, ValueError):
@@ -49,16 +51,17 @@ def _git(root, *args, error, allowed=(0,), stdin=b"", env=None):
     return result
 
 
-def _fetch(settings: Settings) -> tuple[Path, str, str]:
+def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
     settings.data.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = settings.data / "repo.git"
     error = "Can't open Novare's Git repo."
+    if root.is_symlink():
+        raise MergeError(error)
     if not root.exists():
-        _git(settings.data, "init", "--bare", "--template=", str(root.absolute()), error=error)
-    if root.is_symlink() or _git(root, "rev-parse", "--is-bare-repository", error=error).stdout != b"true\n":
+        _git(settings.data, "init", "--bare", "--template=", error=error, git_dir=root)
+    if not root.is_dir() or _git(root, "rev-parse", "--is-bare-repository", error=error).stdout != b"true\n":
         raise MergeError(error)
 
-    previous = _git(root, "for-each-ref", "--format=%(objectname)", BRANCH_REF, error=error)
     source = f"refs/heads/{settings.branch}"
     _git(root, "check-ref-format", source, error="The branch setting must name a Git branch.")
     ssh = ["ssh", "-o", "BatchMode=yes"]
@@ -85,7 +88,7 @@ def _fetch(settings: Settings) -> tuple[Path, str, str]:
         "--no-auto-maintenance",
         "--",
         settings.repo,
-        f"{source}:{BRANCH_REF}",
+        f"{source}:{FETCH_REF}",
         error="Can't fetch the branch.",
         env={
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
@@ -93,8 +96,42 @@ def _fetch(settings: Settings) -> tuple[Path, str, str]:
             "SSH_ASKPASS": "/bin/false",
         },
     )
-    tip = _git(root, "rev-parse", "--verify", BRANCH_REF, error="Can't read the branch tip.")
-    return root, previous.stdout.decode().strip(), tip.stdout.decode().strip()
+    refs = _git(
+        root,
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        BRANCH_REF,
+        FETCH_REF,
+        REWRITE_REF,
+        error="Can't read the branch tip.",
+    )
+    saved = dict(line.split() for line in refs.stdout.decode().splitlines())
+    previous, tip, rewrite = saved.get(BRANCH_REF, ""), saved.get(FETCH_REF), saved.get(REWRITE_REF)
+    if tip is None:
+        raise MergeError("Can't read the branch tip.")
+    if tip != previous:
+        commands = [f"update {BRANCH_REF} {tip}"]
+        if previous and _rewritten(root, previous, tip):
+            # Link this rewrite to the previous one so a saved plan can identify it.
+            record = f"{rewrite or ''} {previous} {tip}\n".encode()
+            rewrite = _git(root, "hash-object", "-w", "--stdin", stdin=record, error=error).stdout
+            rewrite = rewrite.decode().strip()
+            commands.append(f"update {REWRITE_REF} {rewrite}")
+        _git(root, "update-ref", "--stdin", stdin=("\n".join(commands) + "\n").encode(), error=error)
+    return root, previous, tip, rewrite
+
+
+def _rewritten(root: Path, before: str, after: str) -> bool:
+    ancestry = _git(
+        root,
+        "merge-base",
+        "--is-ancestor",
+        before,
+        after,
+        error="Can't read the branch history.",
+        allowed=(0, 1),
+    )
+    return ancestry.returncode == 1
 
 
 def _pin(root: Path, commits: set[str]) -> None:
@@ -124,20 +161,18 @@ def _critical(repo: Repo) -> set[str]:
 def check_merges(settings: Settings, queue: Queue) -> bool:
     """Save the newest plan if the service is idle and the branch has moved."""
     queue._require_service()
-    if queue.running():
+    state = queue.planning_state()
+    if state is None:
         return False
-    root, previous, tip = _fetch(settings)
-    planned = queue.planned_commit()
-    problem = queue.problem()
-    deployed, pending = queue.deployed_commits(), queue.undeployed_bases()
-    opened = queue.open_runs()
-    # A host that moved past the skipped run's base, such as after a revert, no longer has the change waiting
+    root, previous, tip, rewrite = _fetch(settings)
+    planned, problem, opened = state.planned, state.problem, state.opened
+    # A host that moved past the skipped run's base no longer has the change waiting.
     skipped = {
         host: run.commit
-        for host, run in queue.skipped_runs().items()
-        if deployed.get(host, run.base) == run.base
+        for host, run in state.skipped.items()
+        if state.deployed.get(host, run.base) == run.base
     }
-    needed = {tip, *deployed.values(), *pending.values(), *skipped.values()}
+    needed = {tip, *state.deployed.values(), *state.pending.values(), *skipped.values()}
     needed.update(commit for item in opened for commit in (item.run.commit, item.run.base))
     if planned is not None:
         needed.add(planned)
@@ -157,26 +192,28 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
             hosts = tuple(repo.inventory.hosts)
             if planned is not None:
                 critical = _critical(repo)
-                ancestry = _git(
-                    root,
-                    "merge-base",
-                    "--is-ancestor",
-                    planned,
-                    tip,
-                    error="Can't read the branch history.",
-                    allowed=(0, 1),
+                rewritten = rewrite != state.rewrite or (
+                    previous != planned and _rewritten(root, planned, tip)
                 )
-                runs, unchanged, notes = _plan(
-                    root, repo, planned, tip, pending | deployed, opened, skipped, ancestry.returncode == 1
+                runs, unchanged, notes, missing = _plan(
+                    root, repo, planned, tip, state.pending | state.deployed, opened, skipped, rewritten
                 )
 
     if trouble:
-        queue.set_problem(tip, trouble)
+        queue.set_problem(tip, trouble, revision=state.revision)
         return False
     if planned is None:
-        queue.set_first_commit(tip, hosts)
-        return True
-    return queue.add_merge(tip, runs, notes=notes, critical_hosts=critical, unchanged_hosts=unchanged)
+        return queue.set_first_commit(tip, hosts, revision=state.revision, rewrite=rewrite)
+    return queue.add_merge(
+        tip,
+        runs,
+        notes=notes,
+        critical_hosts=critical,
+        unchanged_hosts=unchanged,
+        missing_playbooks=missing,
+        revision=state.revision,
+        rewrite=rewrite,
+    )
 
 
 def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten):
@@ -185,11 +222,18 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         groups[bases.get(host, planned)].add(host)
 
     comparisons = {}
+    diffs = {}
+
+    def changed(base):
+        if base not in diffs:
+            diffs[base] = set(_changed_paths(root, base, tip, git_dir=root))
+        return diffs[base]
+
     paths = defaultdict(set)
     candidates = []
     for base, hosts in sorted(groups.items()):
         with read_commit(root, base, scratch=root.parent) as before:
-            changes = find_changes(before, repo, _changed_paths(root, base, tip))
+            changes = find_changes(before, repo, changed(base))
             comparisons[base] = changes
             playbooks = tuple(
                 replace(change, hosts=change.hosts & hosts)
@@ -205,7 +249,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     def compare(base):
         if base not in comparisons:
             with read_commit(root, base, scratch=root.parent) as before:
-                comparisons[base] = find_changes(before, repo, _changed_paths(root, base, tip))
+                comparisons[base] = find_changes(before, repo, changed(base))
         return comparisons[base]
 
     reached = {host for run, _ in candidates for host in run.hosts}
@@ -215,17 +259,29 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         targets.update(dict.fromkeys(_hosts(repo.inventory, plays), book))
         if any("serial" in play for play in plays):
             serial.add(book)
+    failed_paths = defaultdict(set)
     for item in opened:
-        for host in sorted(item.failure_hosts - reached):
-            if host not in targets:
-                continue  # The failed run stays open until the user skips it
-            candidates.append(
-                (Run(targets[host], (host,), "ask", (REVERTED,), ()), bases.get(host, item.run.base))
-            )
-            paths[host].update(item.run.paths)
+        for failed, host in item.failures:
+            failed_paths[host].update(failed.paths)
+    reverted = {
+        host
+        for host in reached & failed_paths.keys()
+        if failed_paths[host] - changed(bases.get(host, planned))
+    }
+    if reverted:
+        candidates = [
+            (_ask(batch, REVERTED) if asks else batch, base)
+            for run, base in candidates
+            for batch, asks in _split(run, reverted)
+        ]
+    for host in sorted((failed_paths.keys() & targets.keys()) - reached):
+        candidates.append((Run(targets[host], (host,), "ask", (REVERTED,), ()), bases.get(host, planned)))
+        paths[host].update(failed_paths[host])
 
-    # A skipped change comes back only when a later one reaches the same host
-    again = {host for host, commit in skipped.items() if host in compare(commit).hosts}
+    # A skipped change comes back only when a later one reaches the same host.
+    latest = compare(planned)
+    later_hosts = latest.hosts
+    again = {host for host, commit in skipped.items() if host in later_hosts or host in compare(commit).hosts}
     again |= {host for item in opened if SKIPPED in item.run.plan_reasons for host in item.run.hosts}
     left = skipped.keys() & reached - again
     candidates = [
@@ -280,7 +336,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
         planned_for.keys() | left
     )
-    return runs, unchanged, compare(planned).untied
+    return runs, unchanged, latest.untied, failed_paths.keys() - targets.keys()
 
 
 def _split(run: Run, chosen: set[str]) -> Iterator[tuple[Run, bool]]:
