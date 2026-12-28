@@ -14,8 +14,11 @@ Deploying is planned.
 - **Deploys after a merge.** Each host is set to deploy by itself or to wait for your approval.
 - **One queue.** Runs go one at a time, and a failure holds back only the runs that depend on it.
 - **History and logs.** Every run is kept, with its output and what changed.
-- **A web page.** See the queue, and approve, retry or skip a run.
-- **Messages.** Hear about a run that failed or needs your approval.
+- **Messages.** Telegram will notify you when a run fails or needs approval.
+- **Installation.** Run Novare as a systemd service or with Docker Compose. Releases will include a Python wheel and a matching container image. A fresh install starts with the queue paused until you enable deploys. The [installation and operations guide](https://github.com/hwwilliams/novare/issues/16) will cover both methods.
+- **A web page.** See the queue, saved run output and each host's last successful Novare deploy. Signed-in operators can approve, retry or skip a run. A trusted reverse proxy handles sign-in. Authentik will be the first documented example. Track the [web queue and history](https://github.com/hwwilliams/novare/issues/13).
+
+A follow-up will explore how to [show observed container state](https://github.com/hwwilliams/novare/issues/17) alongside deploy history.
 
 ## Your repo
 
