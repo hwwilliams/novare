@@ -21,7 +21,9 @@ Deploying is planned.
 - **Installation.** Run Novare as a systemd service or with Docker Compose. Releases will include a Python wheel and a matching container image. A fresh install uses the current branch tip as its starting point and plans new merges from there. The queue starts paused until you enable deploys. The [installation and operations guide](https://github.com/hwwilliams/novare/issues/16) will cover both methods.
 - **A web page.** See the queue, saved run output and each host's last successful Novare deploy. A trusted reverse proxy signs in one operator group. Members can view runs and logs and can approve, retry or skip a run. Authentik will be the first documented example. Track the [web queue and history](https://github.com/hwwilliams/novare/issues/13).
 
-A follow-up will explore how to [show observed container state](https://github.com/hwwilliams/novare/issues/17) alongside deploy history. When a host differs from the declared state, Novare will show the difference so an operator can decide what to do.
+The first dashboard shows each host's deploy history from Novare's own runs. It shows the commit and time of the last successful run, or says when the host has yet to complete one. Use this view to see what Novare deployed.
+
+A follow-up will explore how to [show observed container state](https://github.com/hwwilliams/novare/issues/17) alongside deploy history. It will compare the containers actually running on a host with what Git declares, including differences caused by changes outside Novare. Operators can review those differences and decide what to do.
 
 ## Your repo
 
