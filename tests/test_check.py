@@ -36,6 +36,7 @@ def test_the_example_follows_the_layout():
         ({"inventory/web.yml": "web: {host: {web-01.example.com: }}"}, "inventory/", "leaves out: Skipping"),
         ({"inventory/web.yml": "wiki: {hosts: {wiki: }}"}, "playbooks/wiki.yml", "also a host"),
         ({"requirements.yml": "example.docker"}, "requirements.yml", "a list of roles"),
+        ({"requirements.yml": "[example.docker, example.docker, firewall]"}, "requirements.yml", "twice"),
         ({"requirements.yml": "roles: [5]"}, "requirements.yml", "a list of roles"),
         ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "empty"),
         ({"inventory/hosts.yml": "a: [b"}, "inventory/", "can't be read"),

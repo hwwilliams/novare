@@ -66,7 +66,8 @@ class Repo:
         if not (self.root / path).is_file():
             raise CannotRead(path, "doesn't exist")
         try:
-            return self._loader.load_from_file(str(self.root / path))
+            # Trusting it only marks which values are templates, and nothing here fills one in
+            return self._loader.load_from_file(str(self.root / path), trusted_as_template=True)
         except AnsibleError as err:
             raise CannotRead(path, f"can't be read: {_reason(err)}") from err
         except CannotRead as err:
@@ -175,6 +176,9 @@ class Repo:
             raise CannotRead("requirements.yml", "doesn't hold a list of roles")
         try:
             roles = [RoleRequirement.role_yaml_parse(e.copy() if isinstance(e, dict) else e) for e in listed]
+            names = [role["name"] for role in roles]
+            if len(set(names)) < len(names):
+                raise CannotRead("requirements.yml", "lists the same role twice")
             collections = content.get("collections") or [] if isinstance(content, dict) else []
             return {role["name"]: role for role in roles}, collections
         except (AnsibleError, KeyError, TypeError, AttributeError) as err:
