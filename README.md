@@ -13,6 +13,9 @@ Deploying is planned.
 
 - **Deploys after a merge.** Each host is set to deploy by itself or to wait for your approval.
 - **One queue.** Runs go one at a time, and a failure holds back only the runs that depend on it.
+- **Interrupted deploys.** If Novare restarts during a run, it retries that run once. If the retry fails or is interrupted, Novare waits for an operator to decide what to do.
+- **Rollbacks.** Merge a Git revert to roll back a deployment through the usual queue and approval rules.
+- **Manual pause and resume.** In the first release, operators decide when to pause or resume deployments.
 - **History and logs.** Every run is kept, with its output and what changed.
 - **Messages.** Telegram will notify you when a run fails or needs approval.
 - **Installation.** Run Novare as a systemd service or with Docker Compose. Releases will include a Python wheel and a matching container image. A fresh install starts with the queue paused until you enable deploys. The [installation and operations guide](https://github.com/hwwilliams/novare/issues/16) will cover both methods.
