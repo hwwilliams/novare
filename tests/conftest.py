@@ -1,3 +1,4 @@
+import subprocess
 import textwrap
 
 import pytest
@@ -44,3 +45,31 @@ def write_repo(tmp_path):
         return tmp_path
 
     return write
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def history(tmp_path):
+    git(tmp_path, "init")
+    git(tmp_path, "config", "user.name", "Example")
+    git(tmp_path, "config", "user.email", "dev@example.com")
+    git(tmp_path, "config", "commit.gpgsign", "false")
+
+    def save(parent=None):
+        git(tmp_path, "add", "--all")
+        tree = git(tmp_path, "write-tree")
+        commit = git(
+            tmp_path, "commit-tree", tree, "-m", "Save files", *([] if parent is None else ["-p", parent])
+        )
+        git(tmp_path, "update-ref", "HEAD", commit)
+        return commit
+
+    return tmp_path, save

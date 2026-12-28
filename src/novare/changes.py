@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ from ansible.parsing.vault import EncryptedString
 from ansible.template import is_trusted_as_template
 
 from novare.check import _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo, _has_encrypted
+from novare.repo import CannotRead, Repo, _has_encrypted, mappings
 
 YAML = {"", ".yml", ".yaml", ".json"}
 TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
@@ -24,6 +24,7 @@ DYNAMIC_VARS = re.compile(
 )
 OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
+PLAN_SETTINGS = {"novare_policy", "novare_allow"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
 DYNAMIC_ROLE = "A role name is built at run time."
@@ -37,6 +38,7 @@ class PlaybookChange:
     hosts: frozenset[str]
     paths: frozenset[str]
     reasons: frozenset[str]
+    impacts: frozenset[tuple[str, str, str]] = field(default=frozenset(), compare=False, repr=False)
 
 
 @dataclass(frozen=True, order=True)
@@ -64,6 +66,7 @@ class _Role:
     reads: _Reads
     defaults: list[tuple[str, _Reads]]
     unreadable: bool
+    delegates: tuple[Any, ...]
 
 
 @dataclass(frozen=True)
@@ -146,6 +149,7 @@ class _Changes:
                 frozenset(host for host, _, _ in impacts),
                 frozenset(path for _, path, _ in impacts),
                 frozenset(reason for _, _, reason in impacts if reason),
+                frozenset(impacts),
             )
             for name, impacts in sorted(self.reached.items())
         )
@@ -195,7 +199,7 @@ class _Changes:
         owner = _vars_owner(parts, known.keys() | old_known.keys())
         hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
         try:
-            changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - {"novare_policy"}
+            changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
             reason = (
                 ("" if host_file else "The group's variables file is encrypted.")
@@ -359,7 +363,7 @@ def _role_extra(parts: list[str]) -> bool:
 
 def _read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
-    includes, defaults, expressions = set(), [], []
+    includes, defaults, expressions, delegates = set(), [], [], []
     unreadable = False
     for file in sorted(folder.rglob("*")):
         parts = list(file.relative_to(folder).parts)
@@ -376,6 +380,9 @@ def _read_role(repo: Repo, role: str) -> _Role:
                         unreadable = True
                         continue
                     includes.update(_includes(value))
+                    delegates.extend(
+                        place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
+                    )
                 if section == "meta" and isinstance(value, dict):
                     includes.update(
                         _role(e) for e in _role_entries({"roles": value.get("dependencies") or []})
@@ -388,7 +395,7 @@ def _read_role(repo: Repo, role: str) -> _Role:
                 expressions.extend(_expressions(file.read_text(errors="replace")))
         except (AnsibleError, CannotRead, OSError, AttributeError, TypeError, UnicodeError):
             unreadable = True
-    return _Role(includes, _read_expressions(expressions), defaults, unreadable)
+    return _Role(includes, _read_expressions(expressions), defaults, unreadable, tuple(delegates))
 
 
 def _includes(value: Any) -> Iterator[str | None]:
@@ -556,7 +563,7 @@ def _settings(values: dict) -> dict:
     return {
         key: value
         for key, value in values.items()
-        if key not in ("novare_policy", "inventory_file", "inventory_dir")
+        if key not in PLAN_SETTINGS | {"inventory_file", "inventory_dir"}
     }
 
 
