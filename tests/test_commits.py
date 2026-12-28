@@ -1,0 +1,142 @@
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from novare.commits import read_commits
+from novare.repo import CannotRead
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def history(tmp_path):
+    git(tmp_path, "init")
+    git(tmp_path, "config", "user.name", "Example")
+    git(tmp_path, "config", "user.email", "dev@example.com")
+    git(tmp_path, "config", "commit.gpgsign", "false")
+
+    def save(parent=None):
+        git(tmp_path, "add", "--all")
+        tree = git(tmp_path, "write-tree")
+        commit = git(
+            tmp_path, "commit-tree", tree, "-m", "Save files", *([] if parent is None else ["-p", parent])
+        )
+        git(tmp_path, "update-ref", "HEAD", commit)
+        return commit
+
+    return tmp_path, save
+
+
+def test_revisions_rename_and_cleanup(history):
+    root, save = history
+    old, new = "old\nfile.yml", "new\tfile.yml"
+    (root / old).write_text("setting: before\n")
+    (root / "unchanged").write_bytes(b"\xff")
+    first = save()
+    (root / old).rename(root / new)
+    save(first)
+    (root / new).write_text("setting: from the worktree\n")
+    (root / "untracked").touch()
+
+    with read_commits(root, "HEAD~", "HEAD") as change:
+        assert set(change.paths) == {old, new}
+        assert change.before.load(old) == change.after.load(new) == {"setting": "before"}
+        assert (change.after.root / "unchanged").read_bytes() == b"\xff"
+        assert not (change.after.root / "untracked").exists()
+        folder = change.after.root.parent
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("revision", ["--help", "--all", "missing", "HEAD:regular", ""])
+def test_requires_a_commit(history, revision):
+    root, save = history
+    (root / "regular").touch()
+    save()
+    with pytest.raises(CannotRead, match="doesn't name a commit"), read_commits(root, revision, "HEAD"):
+        pytest.fail("Expected the revision to be refused")
+
+
+def test_cleans_up_if_the_reader_fails(history):
+    root, save = history
+    save()
+    with pytest.raises(RuntimeError, match="Reader failed"), read_commits(root, "HEAD", "HEAD") as change:
+        assert change.paths == ()
+        folder = change.before.root.parent
+        raise RuntimeError("Reader failed")
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("target", ["../outside.yml", "/outside.yml", "inside.yml"])
+def test_refuses_symlinks_in_either_commit(history, target):
+    root, save = history
+    (root / "inside.yml").write_text("inside: true")
+    (root / "novare.yml").symlink_to(target)
+    first = save()
+    (root / "novare.yml").unlink()
+    second = save(first)
+    for before, after in ((first, second), (second, first)):
+        with (
+            pytest.raises(CannotRead, match=r"novare\.yml.*isn't a regular file"),
+            read_commits(root, before, after),
+        ):
+            pytest.fail("Expected the link to be refused")
+
+
+def test_leaves_out_links_it_never_reads(history):
+    root, save = history
+    for name in ("LINK", "roles/web/molecule/link"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).symlink_to("/outside.yml")
+    commit = save()
+    with read_commits(root, commit, commit) as change:
+        assert not any(path.is_symlink() or path.is_file() for path in change.after.root.rglob("*"))
+
+
+def test_refuses_submodules(history):
+    root, save = history
+    first = save()
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{first},roles/dependency")
+    tree = git(root, "write-tree")
+    second = git(root, "commit-tree", tree, "-p", first, "-m", "Add dependency")
+    with (
+        pytest.raises(CannotRead, match=r"dependency.*isn't a regular file"),
+        read_commits(root, first, second),
+    ):
+        pytest.fail("Expected the submodule to be refused")
+
+
+def test_reads_literal_blobs_without_hooks_filters_or_diff_drivers(history, monkeypatch):
+    root, save = history
+    unusual = "$NOVARE_TEST_SETTINGS.yml"
+    (root / ".gitattributes").write_text("*.yml filter=example diff=example export-ignore\n")
+    (root / unusual).write_text("setting: before")
+    (root / unusual).chmod(0o755)
+    first = save()
+    (root / unusual).write_text("setting: after")
+    second = save(first)
+    hook_dir = Path(root / "hooks")
+    hook_dir.mkdir()
+    marker = root / "ran"
+    command = f"touch '{marker}'"
+    hook = hook_dir / "post-checkout"
+    hook.write_text(f"#!/bin/sh\n{command}\n")
+    hook.chmod(0o755)
+    git(root, "config", "core.hooksPath", str(hook_dir))
+    for key in ("diff.external", "diff.example.command", "diff.example.textconv", "filter.example.smudge"):
+        git(root, "config", key, command)
+    monkeypatch.setenv("NOVARE_TEST_SETTINGS", "../../../../outside")
+    with read_commits(root, first, second) as change:
+        assert change.paths == (unusual,)
+        assert change.before.load(unusual) == {"setting": "before"}
+        assert change.after.load(unusual) == {"setting": "after"}
+        assert not os.access(change.after.root / unusual, os.X_OK)
+    assert not marker.exists()
