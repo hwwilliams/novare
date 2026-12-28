@@ -1,0 +1,21 @@
+# Weekly updates, with one pull request for the Python packages and one for the actions.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+      time: "05:00"
+    versioning-strategy: lockfile-only
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      time: "05:00"
+    groups:
+      actions:
+        patterns: ["*"]
