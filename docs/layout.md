@@ -79,15 +79,20 @@ This part is planned.
 
 | You change | Novare deploys |
 | --- | --- |
-| A role | Every playbook that uses it, on all its hosts |
+| A role | Every playbook that uses it, on all its hosts. This includes roles brought in by other roles. |
 | A playbook | That playbook, on all its hosts |
-| A file in `host_vars/<host>/` | That host |
-| A file in `group_vars/<group>/` | The group's hosts whose roles use the changed setting |
-| `hosts.yml` | The hosts whose groups or settings changed |
-| A role's version in `requirements.yml` | Every playbook that uses that role |
-| `operations/`, documentation | Nothing |
+| A host variables file | That host, if it has a playbook |
+| A group variables file | The group's hosts whose roles or plays use the changed setting |
+| `hosts.yml` or another inventory source | Hosts that are new or whose groups or settings changed, if they have a playbook |
+| A role's version or source in `requirements.yml` | Every playbook that uses that role |
+| A collection in `requirements.yml` | Every playbook, after approval |
+| `operations/`, documentation, and a role's tests | Nothing |
 
-When Novare can't tell what a change affects, it asks you instead of guessing. That includes `ansible.cfg`, a collection's version, and an encrypted file that several hosts use.
+You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or `novare_policy` alone deploy nothing.
+
+When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A changed `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
+
+Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory.
 
 ## Which hosts deploy by themselves
 
