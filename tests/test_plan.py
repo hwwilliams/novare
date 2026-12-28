@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from novare.changes import find_changes
@@ -50,6 +52,7 @@ def plan(tmp_path):
         ("example.com/web:0.2", "example.com/web:0.3", ("major version",)),
         ("example.com/web:1.2", "example.com/web:1.1", ("older version",)),
         ("example.com/web:1.2", "registry.example.com/web:1.2", ("another image",)),
+        ("example.com/web:1.2", "registry.example.com/web:2.0", ("another image", "major version")),
         ("example.com/web:1.2", "example.com/web:latest", ("versions can't be compared",)),
         ("example.com/web@sha256:aaa", "example.com/web@sha256:bbb", ("versions can't be compared",)),
         ("example.com/web:1.2@sha256:aaa", "example.com/web:1.2@sha256:bbb", ()),
@@ -63,6 +66,14 @@ def test_image_steps(plan, old, new, reasons):
     [run] = plan({TASK: image(new)}, {TASK: image(old)})
     assert run.steps == (VersionStep("web", old, new, reasons),)
     assert run.policy == ("ask" if reasons else "auto")
+
+
+def test_allowing_another_image_still_asks_for_a_major_update(plan):
+    [run] = plan(
+        {COMPOSE: "services: {web: {image: 'new/web:2.0'}}"},
+        {COMPOSE: "services: {web: {image: 'old/web:1.2'}}", GROUP: "novare_allow: {web: [another image]}"},
+    )
+    assert run.reasons == ("web: major version",)
 
 
 def test_removed_image_and_database_image_change(plan):
@@ -82,6 +93,48 @@ def test_compose_template_with_jinja_statements(plan):
     assert run.reasons == ("web: major version",)
 
 
+def test_compose_fallback_asks_about_images_it_misses(plan):
+    template = (
+        "{% if enabled %}\nservices:\n  web:\n    image: example.com/web:1.2\n"
+        "  db: {image: 'postgres:16'}\n{% endif %}\n"
+    )
+    [run] = plan({COMPOSE: template.replace("postgres:16", "postgres:17")}, {COMPOSE: template})
+    assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
+
+
+def test_free_form_docker_container_image(plan):
+    task = "- community.docker.docker_container: name=app image=web:"
+    [run] = plan({TASK: task + "2"}, {TASK: task + "1"})
+    assert run.steps == (VersionStep("web", "web:1", "web:2", ("major version",)),)
+    assert run.policy == "ask"
+
+
+def test_image_allowance_uses_full_names_when_short_names_collide(plan):
+    other = "roles/helper/tasks/main.yml"
+    task = "- docker_container: {image: '"
+    [run] = plan(
+        {TASK: task + "one/web:2'}", other: task + "two/web:2'}"},
+        {
+            TASK: task + "one/web:1'}",
+            other: task + "two/web:1'}",
+            BOOK: "- {hosts: web, roles: [web, helper]}",
+            GROUP: "novare_allow: {web: [major version], one/web: [major version]}",
+        },
+    )
+    assert tuple(step.name for step in run.steps) == ("one/web", "two/web")
+    assert run.reasons == ("two/web: major version",)
+
+
+@pytest.mark.parametrize("new_path", [COMPOSE, "roles/web/files/compose.yml"])
+def test_removing_one_of_two_containers_with_the_same_image(plan, new_path):
+    [run] = plan(
+        {COMPOSE: None, new_path: "services: {web: {image: 'web:1'}}"},
+        {COMPOSE: "services: {web: {image: 'web:1'}, peer: {image: 'web:1'}}"},
+    )
+    assert run.steps == (VersionStep("web", "web:1", "", ("container removed",)),)
+    assert run.policy == "ask"
+
+
 def test_moving_an_image_between_role_files(plan):
     compose = "services: {web: {image: 'example.com/web:1.2'}}"
     [run] = plan({COMPOSE: None, "roles/web/files/compose.yaml": compose}, {COMPOSE: compose})
@@ -90,7 +143,16 @@ def test_moving_an_image_between_role_files(plan):
 
 
 @pytest.mark.parametrize(
-    "path", [DEFAULTS, "roles/web/vars/main.yml", GROUP, HOST, SOURCE, "inventory/extra.yml"]
+    "path",
+    [
+        DEFAULTS,
+        "roles/web/vars/main.yml",
+        GROUP,
+        HOST,
+        HOST.removesuffix(".yml"),
+        SOURCE,
+        "inventory/extra.yml",
+    ],
 )
 def test_database_version_variable_in_each_place(plan, path):
     setting = "app_tag: '16.2'"
@@ -103,7 +165,7 @@ def test_database_version_variable_in_each_place(plan, path):
         {path: setting, COMPOSE: "services: {data: {image: 'postgres:{{ app_tag }}'}}"},
     )
     assert run.steps == (VersionStep("app_tag", "16.2", "16.3", ("database",)),)
-    assert run.hosts == ((WEB,) if path == HOST else (WEB, PEER))
+    assert run.hosts == ((WEB,) if path.startswith("inventory/host_vars/") else (WEB, PEER))
 
 
 def test_database_version_in_an_image_variable(plan):
@@ -117,6 +179,99 @@ def test_database_version_in_an_image_variable(plan):
     assert run.steps == (VersionStep("app_version", "16.2", "16.3", ("database",)),)
 
 
+@pytest.mark.parametrize("group_membership", [False, True])
+def test_inventory_override_compares_with_the_previous_default(plan, group_membership):
+    files = {DEFAULTS: "app_version: '1.0'"}
+    if group_membership:
+        files["inventory/group_vars/new.yml"] = "app_version: '2.0'"
+        changes = {SOURCE: INVENTORY + f"\nnew: {{hosts: {{{WEB}: }}}}"}
+    else:
+        changes = {HOST: "app_version: '2.0'"}
+
+    [run] = plan(changes, files)
+    assert run.hosts == (WEB,)
+    assert run.steps == (VersionStep("app_version", "1.0", "2.0", ("major version",)),)
+    assert run.policy == "ask"
+
+
+@pytest.mark.parametrize(("path", "override"), [(DEFAULTS, HOST), (HOST, "roles/web/vars/main.yml")])
+def test_shadowed_version_changes_have_no_step(plan, path, override):
+    runs = plan({path: "app_version: '2.0'"}, {path: "app_version: '1.0'", override: "app_version: '1.1'"})
+    run = next(run for run in runs if WEB in run.hosts)
+    assert run.steps == ()
+    assert run.policy == "auto"
+
+
+@pytest.mark.parametrize(
+    ("image_var", "setting", "old", "new", "reasons"),
+    [
+        ("app_tag", "app_tag: '{{ app_version }}'\napp_version", "16.1", "16.2", ("database",)),
+        ("release", "release", "16", "17", ("database", "major version")),
+    ],
+)
+def test_database_image_uses_version_aliases_and_names_without_suffixes(
+    plan, image_var, setting, old, new, reasons
+):
+    [run] = plan(
+        {DEFAULTS: f"{setting}: '{new}'"},
+        {
+            DEFAULTS: f"{setting}: '{old}'",
+            COMPOSE: "services: {data: {image: 'postgres:{{ " + image_var + " }}'}}",
+        },
+    )
+    assert run.steps == (VersionStep(setting.splitlines()[-1], old, new, reasons),)
+    assert run.policy == "ask"
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_roles_with_conflicting_version_defaults_ask(plan, override):
+    [run] = plan(
+        {DEFAULTS: "app_version: '1.0.2'"},
+        {
+            DEFAULTS: "app_version: '1.0.1'",
+            BOOK: "- {hosts: web, roles: [web, helper]}",
+            "roles/helper/defaults/main.yml": "app_version: '2.0'",
+            GROUP: "app_version: '1.1'" if override else "",
+        },
+    )
+    assert run.policy == ("auto" if override else "ask")
+    assert run.steps == ()
+    assert run.reasons == (
+        () if override else ("app_version has different defaults in the playbook's roles.",)
+    )
+
+
+def test_an_alternate_defaults_file_cannot_hide_a_major_change(plan):
+    [run] = plan(
+        {DEFAULTS: "app_version: '2.0'"},
+        {DEFAULTS: "app_version: '1.0'", "roles/web/defaults/other.yml": "app_version: '2.0'"},
+    )
+    assert run.policy == "ask"
+
+
+@pytest.mark.parametrize("name", ["../../outside", "./helper"])
+def test_role_paths_are_unknown_and_outside_roles_are_never_scanned(plan, tmp_path, monkeypatch, name):
+    outside = tmp_path / "outside/tasks"
+    outside.mkdir(parents=True)
+    (outside / "main.yml").write_text("- docker_container: {image: 'web:1'}")
+    rglob = Path.rglob
+
+    def search_inside(folder, *args, **kwargs):
+        assert not folder.resolve().is_relative_to(outside.parent)
+        return rglob(folder, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rglob", search_inside)
+    [run] = plan(
+        {DEFAULTS: "app_version: '1.1'"},
+        {
+            DEFAULTS: "app_version: '1.0'",
+            TASK: f"- include_role: {{name: {name}}}",
+            "roles/helper/tasks/main.yml": "- block: []\n  delegate_to: other.example.com",
+        },
+    )
+    assert run.reasons == ("A role name can't be followed.",)
+
+
 def test_role_requirement_version_only_reaches_its_users(plan):
     path = "requirements.yml"
     requirements = "roles: [{name: example.web, version: '1.2'}, {name: example.peer, version: '1.2'}]"
@@ -125,6 +280,15 @@ def test_role_requirement_version_only_reaches_its_users(plan):
         {path: requirements, BOOK: "- {hosts: web, roles: [example.web]}"},
     )
     assert run.steps == (VersionStep("example.web", "1.2", "2.0", ("major version",)),)
+
+
+def test_pinning_a_role_with_an_unknown_old_version_asks(plan):
+    [run] = plan(
+        {"requirements.yml": "roles: [{role: example.web, version: '2.0'}]"},
+        {"requirements.yml": "roles: [{role: example.web}]", BOOK: "- {hosts: web, roles: [example.web]}"},
+    )
+    assert run.policy == "ask"
+    assert run.steps[0].reasons == ("versions can't be compared",)
 
 
 @pytest.mark.parametrize("serial", ["", ", serial: 1"])
@@ -183,8 +347,26 @@ def test_policy_file_precedence(plan, when, auto):
 
 def test_an_encrypted_file_does_not_make_a_host_ask(plan):
     files = {GROUP: "novare_policy: auto", "inventory/group_vars/all/vault.yml": VAULT}
-    [run] = plan({TASK: "- debug: {msg: changed}"}, files)
+    [run] = plan(
+        {GROUP: "novare_policy: auto\napp_image: 'web:1.0.2'"},
+        {
+            **files,
+            GROUP: files[GROUP] + "\napp_image: 'web:1.0.1'",
+            TASK: "- docker_container: {image: '{{ app_image }}'}",
+        },
+    )
     assert run.policy == "auto"
+    assert run.steps == (VersionStep("app_image", "web:1.0.1", "web:1.0.2", ()),)
+
+
+@pytest.mark.parametrize("old", ["app_tag: !vault abc", VAULT])
+def test_changed_encrypted_version_asks(plan, old):
+    [run] = plan(
+        {HOST: "app_tag: '2.0'"},
+        {HOST: old, COMPOSE: "services: {web: {image: 'web:{{ app_tag }}'}}"},
+    )
+    assert run.policy == "ask"
+    assert any("can't be read" in reason or "can't be compared" in reason for reason in run.reasons)
 
 
 @pytest.mark.parametrize("section", ["priority", "depth"])
@@ -199,8 +381,16 @@ def test_groups_sort_by_priority_and_depth(plan, section):
         GROUP: "novare_policy: auto",
         "inventory/group_vars/z.yml": "novare_policy: ask",
     }
-    [run] = plan({TASK: "- debug: {msg: changed}"}, files)
+    [run] = plan(
+        {GROUP: "novare_policy: auto\napp_image: 'web:1.0.2'"},
+        {
+            **files,
+            GROUP: files[GROUP] + "\napp_image: 'web:1.0.1'",
+            TASK: "- docker_container: {image: '{{ app_image }}'}",
+        },
+    )
     assert run.policy == "auto"
+    assert run.steps == (VersionStep("app_image", "web:1.0.1", "web:1.0.2", ()),)
 
 
 @pytest.mark.parametrize(

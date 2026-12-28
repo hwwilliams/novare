@@ -90,7 +90,7 @@ Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merg
 
 You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, `novare_policy`, or `novare_allow` alone call for no run.
 
-When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A changed `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
+When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to an `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
 
 Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory.
 
@@ -112,7 +112,9 @@ Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a fil
 
 An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role loses an image, or the versions can't be compared.
 
-Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. Use `all` to lift a reason for every step on that host.
+Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables an image refers to, even through other variables.
+
+Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. When images from different repositories share a short name, the plan uses their full repository names. Use `all` to lift a reason for every step on that host.
 
 ```yaml
 novare_allow: {all: [major version], app_version: [database]}
@@ -120,4 +122,4 @@ novare_allow: {all: [major version], app_version: [database]}
 
 Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 
-An `ask` policy, an invalid setting, an unreadable policy or version file, or uncertainty about which runs the change affects always needs approval. With `serial`, one host that needs approval makes the whole run ask.
+An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask.

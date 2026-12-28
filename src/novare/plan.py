@@ -4,12 +4,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 
-from ansible.inventory.helpers import sort_groups
 from ansible.parsing.vault import EncryptedString
 
-from novare.changes import TEMPLATE, Changes, _hosts, _includes, _read_role, _vars, _with_roles
+from novare.changes import TEMPLATE, Changes, _hosts, _includes, _inventory_variables, _read_role, _with_roles
 from novare.check import _role, _role_entries
-from novare.repo import CannotRead, Repo, mappings
+from novare.repo import Repo, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
 DELEGATED = "another host"
@@ -29,24 +28,12 @@ def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
     host = repo.inventory.hosts.get(name)
     if host is None:
         return {"The host is missing from the inventory."}, {}
-    # Ansible's order: every group's inline values, then every group's files, then the host's own
-    groups = sort_groups(host.get_groups())
-    values, errors = {}, set()
-    for group in groups:
-        values.update(group.vars)
-    for kind, entity in [*(("group_vars", group) for group in groups), ("host_vars", host)]:
-        if entity is host:
-            values.update(host.vars)
-        try:
-            for path in repo.variable_files(kind, entity.name):
-                try:
-                    values.update(_vars(repo, path))
-                except CannotRead as err:
-                    # Most hosts have one of these. docs/layout.md says to keep the settings out of it
-                    if str(err) != f"{path} is encrypted":
-                        errors.add(f"{path} can't be read and may set the policy or approvals.")
-        except CannotRead as err:
-            errors.add(str(err))
+    values, unreadable = _inventory_variables(repo, host)
+    errors = {
+        f"{path} can't be read and may set the policy or approvals."
+        for path, err in unreadable.items()
+        if str(err) != f"{path} is encrypted"
+    }
     policy = values.get("novare_policy", "ask")
     if isinstance(policy, EncryptedString):
         errors.add("novare_policy is encrypted.")
@@ -79,7 +66,7 @@ def _play_details(repo, roles, path):
     return [
         (
             _hosts(inventory, [play]),
-            _with_roles(roles, [*map(_role, _role_entries(play)), *_includes(play)])[0],
+            _with_roles(repo, roles, [*map(_role, _role_entries(play)), *_includes(play)])[0],
             [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
@@ -98,8 +85,8 @@ def _delegates(host, targets, policy):
 def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
     if not changes.playbooks:
         return ()
-    versions = Versions(before, after)
     old_roles, roles = _roles(before), _roles(after)
+    versions = Versions(before, after, old_roles, roles)
     policy = cache(lambda name: _policy(after, name))
     runs = []
     for change in changes.playbooks:
@@ -119,7 +106,7 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             else:
                 paths = set(change.paths)
                 reasons.update(change.reasons)
-            steps = versions.steps(paths, host, used | old_used, reasons)
+            steps = versions.steps(paths, host, change.playbook, (old_used, used), reasons)
             for step in steps:
                 lifted = set(allow.get("all", [])) | set(allow.get(step.name, []))
                 reasons.update(f"{step.name}: {reason}" for reason in step.reasons if reason not in lifted)
