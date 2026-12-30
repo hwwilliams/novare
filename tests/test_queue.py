@@ -446,6 +446,8 @@ def test_seeded_queue_sequences(queue):
         open_runs = queue.snapshot().opened
         open_hosts = [host for item in open_runs for host in item.run.hosts]
         assert len(open_hosts) == len(set(open_hosts))
+        with closing(sqlite3.connect(queue.path)) as db:  # An open run holds every open failure
+            assert {host for (host,) in db.execute("SELECT host FROM failures")} <= set(open_hosts)
         ready = {item.run.id for item in open_runs if item.run.status == "ready"}
         blockers = {
             item.run.id: int(re.search(r"#(\d+)", item.blocking_reason)[1])
@@ -473,10 +475,11 @@ def test_seeded_queue_sequences(queue):
                     """SELECT max(failed_id) FROM failures JOIN runs ON id = failed_id
                        WHERE critical_hosts != '[]'"""
                 ).fetchone()[0]
-                allowed = set(
-                    row[0]
-                    for row in db.execute("SELECT holder_id FROM failures WHERE failed_id = ?", (critical,))
-                )
+                failing = {
+                    host
+                    for (host,) in db.execute("SELECT host FROM failures WHERE failed_id = ?", (critical,))
+                }
+            allowed = {item.run.id for item in open_runs if failing.intersection(item.run.hosts)}
             run = queue.start_next()
             if run is not None:
                 assert run.id in ready - blockers.keys()
