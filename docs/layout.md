@@ -113,11 +113,11 @@ This is Ansible's default order, and Novare always uses it. If your `ansible.cfg
 
 Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
 
-An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role loses an image, or the versions can't be compared.
+An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role or playbook loses an image, or the versions can't be compared.
 
 Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables an image refers to, even through other variables.
 
-Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. When images from different repositories share a short name, the plan uses their full repository names. Use `all` to lift a reason for every step on that host.
+Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. The plan names an image without its tag, such as `example.com/web`. Put quotes around a name that holds `{{ }}`. Use `all` to lift a reason for every step on that host.
 
 ```yaml
 novare_allow: {all: [major version], app_version: [database]}

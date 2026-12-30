@@ -150,13 +150,6 @@ def _image_variables(values, images):
 
 
 def _image_steps(paths, old, new) -> Iterator[VersionStep]:
-    collisions = set()
-    for side in (old, new):
-        repositories = {_image(value)[0] for value in side.values()}
-        collisions.update(
-            name for name, count in Counter(r.rsplit("/", 1)[-1] for r in repositories).items() if count > 1
-        )
-
     changed = {
         (old[key], new[key])
         for key in old.keys() & new.keys()
@@ -170,14 +163,7 @@ def _image_steps(paths, old, new) -> Iterator[VersionStep]:
     changed.update((image, "") for _, image in gone - added)
     changed.update(("", image) for _, image in added - gone)
     for first, last in changed - {("", "")}:
-        repository = _image(first or last)[0]
-        name = repository.rsplit("/", 1)[-1]
-        refs = _read_expressions(_expressions(repository))
-        if len(refs) == 1:
-            name = next(iter(refs))
-        elif name in collisions:
-            name = repository
-        yield _step(name, first, last, image=True, removed=not last)
+        yield _step(_image(first or last)[0], first, last, image=True, removed=not last)
 
 
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:

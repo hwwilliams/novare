@@ -64,16 +64,19 @@ def test_image_steps(plan, old, new, reasons):
         return f"- docker_container: {{image: '{value}'}}"
 
     [run] = plan({TASK: image(new)}, {TASK: image(old)})
-    assert run.steps == (VersionStep("web", old, new, reasons),)
+    assert run.steps == (VersionStep("example.com/web", old, new, reasons),)
     assert run.policy == ("ask" if reasons else "auto")
 
 
 def test_allowing_another_image_still_asks_for_a_major_update(plan):
     [run] = plan(
         {COMPOSE: "services: {web: {image: 'new/web:2.0'}}"},
-        {COMPOSE: "services: {web: {image: 'old/web:1.2'}}", GROUP: "novare_allow: {web: [another image]}"},
+        {
+            COMPOSE: "services: {web: {image: 'old/web:1.2'}}",
+            GROUP: "novare_allow: {old/web: [another image]}",
+        },
     )
-    assert run.reasons == ("web: major version",)
+    assert run.reasons == ("old/web: major version",)
 
 
 def test_removed_image_and_database_image_change(plan):
@@ -82,15 +85,15 @@ def test_removed_image_and_database_image_change(plan):
         {COMPOSE: "services: {data: {image: 'postgres:16.1'}, web: {image: 'example.com/web:1.2'}}"},
     )
     assert [(step.name, step.reasons) for step in run.steps] == [
+        ("example.com/web", ("container removed",)),
         ("postgres", ("database", "major version")),
-        ("web", ("container removed",)),
     ]
 
 
 def test_compose_template_with_jinja_statements(plan):
     template = "{% if enabled %}\nservices:\n  web:\n    image: example.com/web:1.2\n{% endif %}\n"
     [run] = plan({COMPOSE: template.replace("1.2", "2.0")}, {COMPOSE: template})
-    assert run.reasons == ("web: major version",)
+    assert run.reasons == ("example.com/web: major version",)
 
 
 def test_compose_fallback_asks_about_images_it_misses(plan):
@@ -126,7 +129,7 @@ def test_compose_fallback_asks_about_images_written_elsewhere(plan, template):
 )
 def test_compose_files_ansible_cannot_parse_are_compared_line_by_line(plan, template):
     [run] = plan({COMPOSE: template.replace("1.2", "1.3")}, {COMPOSE: template})
-    assert run.steps == (VersionStep("web", "example.com/web:1.2", "example.com/web:1.3", ()),)
+    assert run.steps == (VersionStep("example.com/web", "example.com/web:1.2", "example.com/web:1.3", ()),)
     assert run.policy == "auto"
 
 
@@ -137,20 +140,19 @@ def test_free_form_docker_container_image(plan):
     assert run.policy == "ask"
 
 
-def test_image_allowance_uses_full_names_when_short_names_collide(plan):
-    other = "roles/helper/tasks/main.yml"
-    task = "- docker_container: {image: '"
-    [run] = plan(
-        {TASK: task + "one/web:2'}", other: task + "two/web:2'}"},
-        {
-            TASK: task + "one/web:1'}",
-            other: task + "two/web:1'}",
-            BOOK: "- {hosts: web, roles: [web, helper]}",
-            GROUP: "novare_allow: {web: [major version], one/web: [major version]}",
-        },
-    )
-    assert tuple(step.name for step in run.steps) == ("one/web", "two/web")
-    assert run.reasons == ("two/web: major version",)
+@pytest.mark.parametrize(
+    ("image", "allowed", "policy"),
+    [
+        ("example.com/web", "web", "ask"),
+        ("example.com/web", "example.com/web", "auto"),
+        ("{{ registry }}/web", "{{ registry }}/web", "auto"),
+    ],
+)
+def test_an_image_is_allowed_by_its_full_name(plan, image, allowed, policy):
+    compose = f"services: {{web: {{image: '{image}:1'}}}}"
+    allow = f'novare_allow: {{"{allowed}": [major version, versions can\'t be compared]}}'
+    [run] = plan({COMPOSE: compose.replace(":1", ":2")}, {COMPOSE: compose, GROUP: allow})
+    assert run.policy == policy
 
 
 @pytest.mark.parametrize("new_path", [COMPOSE, "roles/web/files/compose.yml"])
