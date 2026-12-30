@@ -20,7 +20,7 @@ LONGEST = 4000
 
 
 class Messenger:
-    """Sends the messages, and tries again when one can't go. Does nothing without the Telegram settings."""
+    """Sends messages, and tries again when one can't be sent. Does nothing without the Telegram settings."""
 
     def __init__(
         self, settings: Settings, say: Callable[[str], None], *, clock: Callable[[], float] = time.monotonic
