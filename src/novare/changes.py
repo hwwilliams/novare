@@ -188,7 +188,7 @@ class _Changes:
         bare = re.sub(r"\.(yml|yaml|json)$", "", parts[0])
         inventories = (self.old_inventory, self.inventory)
         known = set().union(*(each.hosts if host_file else each.groups for each in inventories))
-        owners = [name for name in dict.fromkeys((parts[0], bare)) if name in known] or [bare]
+        owners = {parts[0], bare} & known or {bare}
         read, unread = False, set()
         for owner in owners:
             hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
@@ -198,7 +198,7 @@ class _Changes:
             # A skipped file can hold a policy, so a switch asks whatever the file says
             for reason in _switched(self.before, self.after, kind, owner):
                 self.settings(path, hosts, reason)
-            if _reads(self.before, self.after, kind, owner, path):
+            if _ansible_reads(self.before, self.after, kind, owner, path):
                 read = True
                 self.read_variables(path, host_file, hosts)
             else:
@@ -237,12 +237,10 @@ class _Changes:
                 return
         except CannotRead:
             pass
-        found = False
         for name, book in self.books.items():
             if reached := book.hosts & hosts:
                 self.add(name, path, reached, f"Ansible ignores {path}.")
-                found = True
-        if not found:
+        if not hosts & self.targets:
             self.note(path, "Ansible ignores this file.")
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
@@ -352,12 +350,16 @@ def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]
             )
 
 
-def _reads(before: Repo, after: Repo, kind: str, owner: str, path: str) -> bool:
-    """Whether Ansible reads this file for the owner on either side of a merge, perhaps through a link."""
+def _ansible_reads(before: Repo, after: Repo, kind: str, owner: str, path: str) -> bool:
+    """Whether Ansible may read this file for the owner on either side of a merge."""
+    repos = (before, after)
+    if any(path in repo.variable_files(kind, owner) for repo in repos):
+        return True
+    # A link elsewhere in the inventory can bring it in under another name, even for another owner
     return any(
-        (repo.root / path).resolve()
-        in {(repo.root / read).resolve() for read in repo.variable_files(kind, owner)}
-        for repo in (before, after)
+        file.is_symlink() and file.resolve() == (repo.root / path).resolve()
+        for repo in repos
+        for file in _paths(repo.root / "inventory")
     )
 
 

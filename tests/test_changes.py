@@ -598,11 +598,12 @@ def test_an_ignored_file_for_hosts_without_a_playbook_is_reported(plan):
     assert result == Changes((), (UntiedChange(path, "Ansible ignores this file."),))
 
 
-def test_a_file_that_ansible_reads_through_a_link_is_not_ignored(plan, tmp_path):
-    folder = "inventory/group_vars/web"
+@pytest.mark.parametrize(("folder", "target"), [("web", ".shared.yml"), ("worker", "../web/.shared.yml")])
+def test_a_file_that_ansible_reads_through_a_link_is_not_ignored(plan, tmp_path, folder, target):
     for side in ("before", "after"):
-        (tmp_path / side / folder).mkdir(parents=True)
-        (tmp_path / side / folder / "main.yml").symlink_to(".shared.yml")
-    path = f"{folder}/.shared.yml"
-    [run] = plan({path: "web_port: 81"}, {path: "web_port: 80"}).playbooks
-    assert (run.hosts, run.reasons) == ({WEB, PEER}, set())
+        link = tmp_path / side / "inventory/group_vars" / folder / "main.yml"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target)
+    path = "inventory/group_vars/web/.shared.yml"
+    result = plan({path: "web_port: 81"}, {path: "web_port: 80"})
+    assert [(run.hosts, run.reasons) for run in result.playbooks] == [({WEB, PEER}, set())]
