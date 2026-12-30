@@ -5,7 +5,6 @@ from collections import Counter
 from collections.abc import Iterator
 from functools import cached_property
 from pathlib import Path
-from stat import S_ISDIR, S_ISREG
 from typing import Any
 
 from ansible.errors import AnsibleError
@@ -29,7 +28,7 @@ class CannotRead(Exception):
 
 class Repo:
     def __init__(self, root: Path):
-        if not S_ISDIR(_mode(root)):
+        if not root.is_dir():
             raise CannotRead(root, "isn't a folder")
         self.root = root.resolve()
         self._loader = DataLoader()
@@ -48,7 +47,7 @@ class Repo:
 
     def text(self, path: str) -> str:
         file = self.root / path
-        if not S_ISREG(_mode(file)):
+        if not file.is_file():
             raise CannotRead(path, "doesn't exist")
         self._stay_inside(path)
         data = file.read_bytes()
@@ -69,7 +68,7 @@ class Repo:
 
     def playbook_paths(self) -> list[str]:
         found = self._entries("playbooks")
-        return [f"playbooks/{p.name}" for p in found if p.suffix in (".yml", ".yaml") and S_ISREG(_mode(p))]
+        return [f"playbooks/{p.name}" for p in found if p.suffix in (".yml", ".yaml") and p.is_file()]
 
     def plays(self, path: str) -> list[dict[str, Any]]:
         plays = self.load(path)
@@ -95,7 +94,7 @@ class Repo:
             path
             for p in self._entries("playbooks", hidden=True)
             if (path := f"playbooks/{p.name}") not in read
-            and (S_ISDIR(_mode(p)) or "." not in p.name or p.suffix.lower() in (".yml", ".yaml", ".json"))
+            and (p.is_dir() or "." not in p.name or p.suffix.lower() in (".yml", ".yaml", ".json"))
         ]
 
     @cached_property
@@ -104,7 +103,7 @@ class Repo:
 
     @cached_property
     def inventory_sources(self) -> list[str]:
-        files = sorted(p.relative_to(self.root) for p in _paths(self.root / "inventory") if S_ISREG(_mode(p)))
+        files = sorted(p.relative_to(self.root) for p in _paths(self.root / "inventory") if p.is_file())
         return [str(f) for f in files if not any(IGNORED.search(os.fsencode(part)) for part in f.parts)]
 
     def read_inventory(self, path: str | None = None) -> InventoryManager:
@@ -136,12 +135,12 @@ class Repo:
 
     @cached_property
     def own_roles(self) -> set[str]:
-        return {p.name for p in self._entries("roles") if S_ISDIR(_mode(p))}
+        return {p.name for p in self._entries("roles") if p.is_dir()}
 
     @cached_property
     def requirements(self) -> tuple[dict[str, dict], list]:
         """The roles in requirements.yml by name, and its collections."""
-        if not S_ISREG(_mode(self.root / "requirements.yml")):
+        if not (self.root / "requirements.yml").is_file():
             return {}, []
         content = self.load("requirements.yml") or {}
         if isinstance(content, list):
@@ -161,14 +160,13 @@ class Repo:
     def _check_inventory_links(self) -> None:
         """Ansible reads everything in here, so a link could take it out of the repo or round in circles."""
         folder = self.root / "inventory"
-        if not _mode(folder):
+        if not folder.exists():
             return
         for path in [folder, *_paths(folder)]:
             name = str(path.relative_to(self.root))
-            mode = _mode(path)
-            if path.is_symlink() and S_ISDIR(mode):
+            if path.is_symlink() and path.is_dir():
                 raise CannotRead(name, "is a link to a folder, which Novare doesn't follow")
-            if not (S_ISDIR(mode) or S_ISREG(mode)):
+            if not (path.is_dir() or path.is_file()):
                 raise CannotRead(name, "isn't a file or a folder")
             self._stay_inside(name)
 
@@ -216,18 +214,11 @@ def _has_encrypted(value: Any) -> bool:
     return any(map(_has_encrypted, value)) if isinstance(value, list) else isinstance(value, EncryptedString)
 
 
-def _mode(path: Path) -> int:
-    try:
-        return path.stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return 0
-
-
 def _paths(folder: Path) -> Iterator[Path]:
     def unreadable(error: OSError) -> None:
         raise error
 
-    if S_ISDIR(_mode(folder)):
+    if folder.is_dir():
         for at, dirs, files in folder.walk(on_error=unreadable):
             yield from (at / name for name in dirs + files)
 

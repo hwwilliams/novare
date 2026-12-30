@@ -4,7 +4,6 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from stat import S_ISREG
 from typing import Any
 
 from ansible.inventory.helpers import sort_groups
@@ -14,7 +13,7 @@ from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
 from novare.check import _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo, _has_encrypted, _mode, _paths, mappings
+from novare.repo import CannotRead, Repo, _has_encrypted, _paths, mappings
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
 VARS_LOOKUP = re.compile(
@@ -311,7 +310,7 @@ def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]
     old, new = (set(repo.variable_files(kind, owner)) for repo in (before, after))
     for path in sorted(old ^ new):
         skipped = path in old
-        if S_ISREG(_mode((after if skipped else before).root / path)):
+        if ((after if skipped else before).root / path).is_file():
             yield (
                 f"Ansible now skips {path}, which is still there."
                 if skipped
@@ -339,7 +338,7 @@ def _read_role(repo: Repo, role: str) -> _Role:
     variables, unreadable_variables, files = {"defaults": {}, "vars": {}}, set(), []
     for file in sorted(_paths(folder)):
         parts = list(file.relative_to(folder).parts)
-        if not S_ISREG(_mode(file)) or _role_extra(parts):
+        if not file.is_file() or _role_extra(parts):
             continue
         path = file.relative_to(repo.root).as_posix()
         files.append(path)
@@ -460,7 +459,7 @@ def _through(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:
 
 
 def _vars(repo: Repo, path: str) -> dict:
-    value = repo.load(path) if S_ISREG(_mode(repo.root / path)) else {}
+    value = repo.load(path) if (repo.root / path).is_file() else {}
     if value is None:
         return {}
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
@@ -545,6 +544,6 @@ def _changed_settings(old: dict, new: dict, host: str) -> set[str]:
 
 
 def _source(repo: Repo, path: str) -> tuple[dict, dict]:
-    if not S_ISREG(_mode(repo.root / path)):
+    if not (repo.root / path).is_file():
         return {}, {}
     return _inventory_state(repo.read_inventory(path))

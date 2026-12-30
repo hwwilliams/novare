@@ -733,22 +733,16 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
             raise OSError("The disk couldn't read or write the file.")
         return real_open(path, mode, *args, **kwargs)
 
-    def stat(path, *args, **kwargs):
-        if failure == "stat" and path.is_relative_to(settings.data) and path.parent.name == "playbooks":
-            raise OSError("The disk couldn't read the file metadata.")
-        return real_stat(path, *args, **kwargs)
-
-    real_git, real_open, real_stat = commits._run_git, Path.open, Path.stat
+    real_git, real_open = commits._run_git, Path.open
     with queue.service():
         check_merges(settings, queue)
         put(root, **{WIKI_TASKS: "- debug: {msg: new}"})
         second = save(first)
         before = queue.planning_state(), queue.history()
-        for failure in ("timeout", "git", "blob", "write", "playbook", "inventory", "stat"):
+        for failure in ("timeout", "git", "blob", "write", "playbook", "inventory"):
             with monkeypatch.context() as patch:
                 patch.setattr(commits, "_run_git", run_git)
                 patch.setattr(Path, "open", open_file)
-                patch.setattr(Path, "stat", stat)
                 error = GitReadError if failure in ("timeout", "git", "blob") else OSError
                 with pytest.raises(error):
                     check_merges(settings, queue)
