@@ -16,6 +16,11 @@ def test_defaults_and_local_paths(tmp_path):
         None,
         60,
     )
+    assert (settings.vault_password_file, settings.time_limit_minutes, settings.keep_logs_days) == (
+        None,
+        60,
+        30,
+    )
     with pytest.raises(FrozenInstanceError):
         settings.branch = "other"
 
@@ -50,6 +55,9 @@ def test_addresses_and_custom_settings(tmp_path, address):
         ('repo = "local"\ndata = "data"\ncheck_every = true', "check_every"),
         ('repo = "local"\ndata = "data"\ncheck_every = 10.5', "check_every"),
         ('repo = "local"\ndata = "data"\nextra = 1', "extra"),
+        ('repo = "local"\ndata = "data"\nvault_password_file = ""', "vault_password_file"),
+        ('repo = "local"\ndata = "data"\ntime_limit_minutes = 0', "time_limit_minutes"),
+        ('repo = "local"\ndata = "data"\nkeep_logs_days = 1.5', "keep_logs_days"),
     ],
 )
 def test_invalid_settings_name_the_key(tmp_path, source, key):
@@ -67,3 +75,17 @@ def test_address_errors_and_repr_hide_passwords(tmp_path):
     assert "fake-password" not in str(error.value)
     config.write_text('repo = "https://git:fake-password@example.com/source"\ndata = "data"')
     assert "fake-password" not in repr(load_settings(config))
+
+
+def test_deploy_settings(tmp_path):
+    config = tmp_path / "settings.toml"
+    config.write_text(
+        'repo = "local"\ndata = "data"\nvault_password_file = "vault"\n'
+        "time_limit_minutes = 5\nkeep_logs_days = 2"
+    )
+    settings = load_settings(config)
+    assert (settings.vault_password_file, settings.time_limit_minutes, settings.keep_logs_days) == (
+        tmp_path / "vault",
+        5,
+        2,
+    )
