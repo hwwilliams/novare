@@ -807,6 +807,18 @@ def test_skipped_change_asks_when_an_identical_host_returns(remote):
         assert SKIPPED in run.reasons
 
 
+def test_fetches_after_the_folder_it_started_in_is_deleted(remote, tmp_path, monkeypatch):
+    root, save, settings, queue = remote
+    save()
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    with queue.service():
+        check_merges(settings, queue)
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        assert not check_merges(settings, queue)
+
+
 def test_finishes_a_clone_that_was_cut_short_without_using_an_outer_repo(remote):
     root, save, settings, queue = remote
     tip = save()

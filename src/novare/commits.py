@@ -73,7 +73,13 @@ def run_git(
         settings |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     try:
         result = subprocess.run(
-            [*command, *args], env=settings | (env or {}), input=stdin, capture_output=True, timeout=30
+            [*command, *args],
+            # Git stops when the folder it starts in was deleted, so don't start it in the service's.
+            cwd=None if git_dir is None else "/",
+            env=settings | (env or {}),
+            input=stdin,
+            capture_output=True,
+            timeout=30,
         )
     except subprocess.TimeoutExpired:
         raise GitError(f"{error or READ_ERROR} Git took too long.") from None
