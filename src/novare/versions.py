@@ -195,9 +195,6 @@ class Versions:
         self.roles = (old_roles, new_roles)
         self.images = cache(_images)
         self.inventory = cache(lambda repo: repo.read_inventory(allow_empty=True))
-        self.inventory_variables = cache(
-            lambda repo, host: _inventory_variables(repo, self.inventory(repo).hosts.get(host))
-        )
 
     def _read_images(self, repo, book, roles, errors):
         images = {}
@@ -216,7 +213,7 @@ class Versions:
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
             defaults, ambiguous_defaults = _role_variables(own, "defaults")
             overrides, ambiguous_overrides = _role_variables(own, "vars")
-            inventory, bad = self.inventory_variables(repo, host)
+            inventory, bad = _inventory_variables(repo, self.inventory(repo).hosts.get(host))
             effective = defaults | inventory | overrides
             image_values = self._read_images(repo, book, own, errors)
             tracked, database, whole = _image_variables(effective, image_values)
@@ -230,7 +227,8 @@ class Versions:
             unreadable.append(set(bad).union(*(role.unreadable_variables for role in own)))
 
         old_bad, new_bad = unreadable
-        for path in (old_bad ^ new_bad) | (paths & (old_bad | new_bad)):
+        # An unreadable variables file counts if it changed, or if only one commit uses it for this host.
+        for path in (old_bad ^ new_bad) | (paths & old_bad):
             errors.add(f"{path} can't be read for version changes.")
         for name in names & default_conflicts:
             errors.add(f"{name} has different defaults in the playbook's roles.")

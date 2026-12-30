@@ -417,6 +417,21 @@ def test_changed_encrypted_version_asks(plan, old):
     assert any("can't be read" in reason or "can't be compared" in reason for reason in run.reasons)
 
 
+@pytest.mark.parametrize(
+    ("path", "old", "changes"),
+    [
+        # It changed
+        (HOST, VAULT, {HOST: VAULT + "33"}),
+        # Only the new commit uses it for this host
+        ("roles/helper/vars/main.yml", None, {BOOK: "- {hosts: web, roles: [web, helper]}"}),
+    ],
+    ids=["changed", "new to the host"],
+)
+def test_an_encrypted_file_asks_when_it_may_hold_a_new_version(plan, path, old, changes):
+    [run] = plan(changes, {path: old or VAULT})
+    assert f"{path} can't be read for version changes." in run.reasons
+
+
 @pytest.mark.parametrize("section", ["priority", "depth"])
 def test_groups_sort_by_priority_and_depth(plan, section):
     inventory = INVENTORY + f"\nz: {{hosts: {{{WEB}: , {PEER}: }}}}"
