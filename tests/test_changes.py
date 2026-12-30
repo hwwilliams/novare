@@ -57,6 +57,10 @@ def test_playbook_and_role_changes_have_all_the_books_hosts(plan):
         ("tasks/alternate.yml", "- block: [{ansible.builtin.include_role: {name: helper}}]"),
         ("handlers/main.yml", "- block: []\n  rescue: [{ansible.legacy.import_role: 'name=helper'}]"),
         ("tasks/main.yml", "- action: include_role name=helper"),
+        ("tasks/main.yml", "- action: include_role role=helper"),
+        ("tasks/main.yml", "- action: {module: include_role, name: helper}"),
+        ("tasks/main.yml", "- local_action: import_role name=helper"),
+        ("tasks/main.yml", "- include_role:\n  args: {name: helper}"),
     ],
 )
 def test_role_dependencies_follow_static_roles_and_cycles(plan, file, text):

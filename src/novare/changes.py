@@ -398,29 +398,14 @@ def _read_role(repo: Repo, role: str) -> _Role:
 
 
 def _includes(value: Any) -> Iterator[str | None]:
-    if isinstance(value, list):
-        for item in value:
-            yield from _includes(item)
-    elif isinstance(value, dict):
-        actions = {"include_role", "import_role"}
-        for key, setting in value.items():
-            if not isinstance(key, str):
-                continue
-            if _module(key) in actions:
-                args = value.get("args")
-                yield _task_role({key: setting}) or (args.get("name") if isinstance(args, dict) else None)
-            elif key in ("action", "local_action"):
-                if isinstance(setting, str):
-                    module, _, args = setting.partition(" ")
-                    if _module(module) in actions:
-                        yield parse_kv(args).get("name")
-                elif isinstance(setting, dict):
-                    module = setting.get("module")
-                    if isinstance(module, str) and _module(module) in actions:
-                        args = setting.get("args")
-                        yield setting.get("name") or (args.get("name") if isinstance(args, dict) else None)
-        for key in ("block", "rescue", "always", "tasks", "handlers", "pre_tasks", "post_tasks"):
-            yield from _includes(value.get(key))
+    for _, task in mappings(value):
+        for key, setting in task.items():
+            if key in ("action", "local_action") and isinstance(setting, str):
+                key, _, setting = setting.partition(" ")
+            elif key == "module":  # action: {module: include_role, name: web}
+                key, setting = setting, task
+            if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
+                yield _task_role({key: setting}) or _task_role({key: task.get("args")})
 
 
 def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
