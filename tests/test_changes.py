@@ -154,6 +154,13 @@ def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
+def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):
+    path = "inventory/group_vars/nobody.yml"
+    result = plan({path: "a: 1 # Changed"}, {path: "a: 1"})
+    assert not result.playbooks
+    assert [item.reason for item in result.untied] == ["The group nobody has no hosts."]
+
+
 def test_role_templates_use_inventory_variables(plan):
     [run] = plan(
         {GROUP: "greeting: Hello"},

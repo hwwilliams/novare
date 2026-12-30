@@ -190,13 +190,14 @@ class _Changes:
             for name, book in self.books.items():
                 if book.hosts:
                     self.add(name, path, book.hosts, "A collection changed.")
-            if not self.targets:
-                self.note(path, "A collection changed, and no playbook has hosts.")
 
     def variables(self, path: str, kind: str, parts: list[str]) -> None:
         host_file = kind == "host_vars"
         owner = re.sub(r"\.(yml|yaml|json)$", "", parts[0])
         hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
+        if not hosts:
+            self.note(path, f"The group {owner} has no hosts.")
+            return
         try:
             changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
@@ -211,9 +212,6 @@ class _Changes:
             return
         if host_file:
             self.settings(path, hosts, CONNECTION if self.connection(changed, hosts) else "")
-            return
-        if not hosts:
-            self.note(path, f"The group {owner} has no hosts.")
             return
         connection = self.connection(changed, hosts)
         if connection:
@@ -264,8 +262,6 @@ class _Changes:
             if reached := book.hosts & hosts:
                 self.add(name, path, reached, reason)
         self.without_run(path, hosts - self.targets)
-        if not hosts:
-            self.note(path, "The variables file has no hosts.")
         self.other_hosts(path, hosts)
 
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
