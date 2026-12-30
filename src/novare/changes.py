@@ -496,7 +496,7 @@ def _read_expressions(expressions: Iterable[str]) -> _Reads:
     for expression in expressions:
         dynamic |= bool(DYNAMIC_VARS.search(expression))
         other_hosts |= bool(OTHER_HOSTS.search(expression))
-        unquoted = re.sub(r"""(['"])(?:\\.|(?!\1).)*\1""", "", expression, flags=re.DOTALL)
+        unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
     return _Reads(frozenset(names), dynamic, other_hosts)
 

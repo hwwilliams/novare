@@ -3,7 +3,7 @@ from textwrap import dedent
 
 import pytest
 
-from novare.changes import Changes, PlaybookChange, find_changes
+from novare.changes import Changes, PlaybookChange, _read_expressions, find_changes
 from novare.repo import Repo
 
 WEB = "web-01.example.com"
@@ -389,3 +389,8 @@ def test_unplaced_paths_are_reported(plan):
 def test_example_loads_for_change_analysis():
     repo = Repo(Path(__file__).parents[1] / "example")
     assert find_changes(repo, repo, []) == Changes((), ())
+
+
+def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
+    # A backslash that the pattern can read two ways doubles the time for each one, so this would never end.
+    assert _read_expressions(["'" + "\\" * 10_000 + " port"]).names == {"port"}
