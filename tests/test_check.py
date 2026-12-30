@@ -27,7 +27,7 @@ def test_the_example_follows_the_layout():
     [
         ({"playbooks/extra.YML": "[]"}, "playbooks/extra.YML", "would miss"),
         ({"playbooks/extra.json": "[]"}, "playbooks/extra.json", "would miss"),
-        ({"playbooks/.extra.yml": "[]"}, "playbooks/.extra.yml", "would miss"),
+        ({"playbooks/.extra.yml": "[]"}, "playbooks/.extra.yml", "start with a dot"),
         ({"playbooks/.later/new.yml": "[]"}, "playbooks/.later", "would miss"),
         ({"playbooks/extra": "[]"}, "playbooks/extra", "would miss"),
         ({"inventory/web.yml": "web: {host: {web-01.example.com: }}"}, "inventory/", "leaves out: Skipping"),

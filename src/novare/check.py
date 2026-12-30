@@ -52,7 +52,8 @@ def _folders(repo: Repo) -> Iterator[Problem]:
     for path in repo.missed_in_playbooks():
         yield Problem(
             path,
-            "Novare only reads the .yml and .yaml files directly in playbooks/, so it would miss this.",
+            "Novare only reads the .yml and .yaml files directly in playbooks/ whose names don't start "
+            "with a dot, so it would miss this.",
             "Rename a playbook or move it up, and move anything else out of playbooks/.",
         )
 
