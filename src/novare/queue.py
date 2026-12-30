@@ -39,7 +39,6 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX one_running ON runs (status) WHERE status = 'running';
 CREATE TABLE failures (
     failed_id INTEGER NOT NULL REFERENCES runs, host TEXT NOT NULL,
-    missing_playbook INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (failed_id, host)
 );
 CREATE TABLE sent (
@@ -49,7 +48,6 @@ CREATE TABLE sent (
 # An older failure isn't news, such as when messages are first turned on.
 NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare stopped during this run."
-MISSING_PLAYBOOK = "A host with an open failure has no playbook at the latest planned commit."
 CRITICAL = "failed on a critical host, so this needs your approval."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
@@ -199,25 +197,20 @@ def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
     held = defaultdict(set)
     origins = defaultdict(set)
     records = defaultdict(list)
-    missing = set()
     # A host is in at most one open or running run, and that run holds the host's failures.
-    for failed_id, holder_id, host, missing_playbook in db.execute(
-        """SELECT failed_id, runs.id, host, missing_playbook FROM failures, runs, json_each(runs.hosts)
+    for failed_id, holder_id, host in db.execute(
+        """SELECT failed_id, runs.id, host FROM failures, runs, json_each(runs.hosts)
            WHERE status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
     ):
         held[failed_id].add(holder_id)
         origins[holder_id].add(failed_id)
         records[holder_id].append((failed_id, host))
-        if missing_playbook:
-            missing.add(holder_id)
     stored = {run_id: _find(db, run_id) for run_id in held.keys() | origins.keys()}
     latest_critical = max((run_id for run_id in held if stored[run_id].critical), default=None)
     holders = sorted(origins, key=lambda run_id: (not stored[run_id].critical, run_id))
 
     def reason(run: QueuedRun) -> str | None:
         own = origins.get(run.id, set())
-        if run.id in missing:
-            return MISSING_PLAYBOOK
         if latest_critical is not None and latest_critical not in own:
             return _failure_reason(latest_critical, held[latest_critical])
         for holder_id in holders:
@@ -339,7 +332,6 @@ class Queue:
         notes: Iterable[UntiedChange] = (),
         critical_hosts: Collection[str] = (),
         unchanged_hosts: Iterable[str] = (),
-        missing_playbooks: Collection[str] = (),
         revision: int | None = None,
         rewrite: str | None = None,
     ) -> bool:
@@ -356,11 +348,13 @@ class Queue:
             failures = defaultdict(set)
             for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
                 failures[host].add(failed_id)
-            unchanged = set(unchanged_hosts) - incoming - failures.keys()
+            unchanged = set(unchanged_hosts)
+            missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
+            unchanged -= incoming | failures.keys()
             for row in _open(db):
                 old = _run(row)
                 # Removing a host or its playbook must not end the stop from its critical failure.
-                still_critical = set(critical_hosts) | set(old.critical_hosts).intersection(missing_playbooks)
+                still_critical = set(critical_hosts) | set(old.critical_hosts) & missing
                 rest = tuple(host for host in old.hosts if host not in incoming | unchanged)
                 critical = tuple(host for host in rest if host in still_critical)
                 if rest == old.hosts:
@@ -396,11 +390,6 @@ class Queue:
                 _save(db, _follow(db, planned, links))
 
             db.executemany(DEPLOYED, ((host, commit) for host in unchanged))
-            db.execute("UPDATE failures SET missing_playbook = 0 WHERE missing_playbook")
-            db.executemany(
-                "UPDATE failures SET missing_playbook = 1 WHERE host = ?",
-                ((host,) for host in missing_playbooks),
-            )
             _save_plan(db, commit, rewrite)
             return True
 
@@ -467,13 +456,7 @@ class Queue:
 
     def retry(self, run_id: int) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            run = _find(db, run_id, "failed")
-            if db.execute(
-                "SELECT 1 FROM failures, json_each(?) WHERE host = value AND missing_playbook",
-                (json.dumps(run.hosts),),
-            ).fetchone():
-                raise QueueError(MISSING_PLAYBOOK)
-            return self._retry(db, run)
+            return self._retry(db, _find(db, run_id, "failed"))
 
     def _retry(self, db: sqlite3.Connection, run: QueuedRun) -> QueuedRun:
         db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run.id,))

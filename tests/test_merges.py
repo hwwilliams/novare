@@ -12,7 +12,7 @@ from conftest import git
 from novare import commits, merges
 from novare.commits import GitReadError
 from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, MergeError, check_merges
-from novare.queue import Queue, QueueError
+from novare.queue import Queue
 from novare.repo import CannotRead
 from novare.settings import Settings
 
@@ -501,64 +501,32 @@ def test_operator_change_during_planning_rejects_the_stale_merge(remote, monkeyp
             assert SKIPPED in new.reasons
 
 
-@pytest.mark.parametrize(
-    ("removed", "repair"), [("host", "failed"), ("playbook", "ready"), ("host", "waiting")]
-)
-def test_missing_playbook_blocks_failed_hosts_until_restored(remote, removed, repair):
+@pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_a_failed_host_that_left_the_repo_still_holds_and_can_be_retried(remote, removed):
     root, save, settings, queue = remote
-    inventory = root / "inventory/hosts.yml"
-    book = root / "playbooks/dns.yml"
-    before_inventory, before_book = inventory.read_text(), book.read_text()
     first = save()
     with queue.service():
         check_merges(settings, queue)
-        put(root, **{DNS_VARS: "value: second"})
-        tip = save(first)
+        put(root, **{"roles/base/tasks/main.yml": "- debug: {msg: shared}"})
+        second = save(first)
         check_merges(settings, queue)
         failed = queue.finish(queue.start_next().id, 1)
-        if repair != "failed":
-            policy = "ask" if repair == "waiting" else "auto"
-            put(root, **{DNS_VARS: f"value: repair\nnovare_policy: {policy}"})
-            tip = save(tip)
-            check_merges(settings, queue)
-        [held] = runs(queue)
-        assert held.status == repair
+        assert failed.hosts == (DNS,)
 
         if removed == "host":
-            inventory.write_text(before_inventory.replace(DNS, DNS2))
+            inventory = root / "inventory/hosts.yml"
+            inventory.write_text(inventory.read_text().replace(DNS, DNS2))
         else:
-            book.unlink()
-        put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
-        missing = save(tip)
-        assert check_merges(settings, queue)
-        blocker = next(item for item in queue.snapshot().opened if DNS in item.run.hosts)
-        assert blocker.run.id == held.id
-        assert blocker.blocking_reason is not None
-        assert "has no playbook" in blocker.blocking_reason
-        if repair == "failed":
-            with pytest.raises(QueueError, match="has no playbook"):
-                queue.retry(failed.id)
-        if repair == "waiting":
-            queue.approve(held.id, "operator")
+            (root / "playbooks/dns.yml").unlink()
+        put(root, **{f"inventory/host_vars/{WIKI}.yml": "value: later"})
+        save(second)
+        check_merges(settings, queue)
+        held = next(item for item in queue.snapshot().opened if WIKI in item.run.hosts)
+        assert held.blocking_reason == f"Run #{failed.id} has an open failure."
         while run := queue.start_next():
-            assert DNS not in run.hosts
+            assert WIKI not in run.hosts
             queue.finish(run.id, 0)
-        assert queue.snapshot().deployed[DNS] == first
-
-        if repair == "waiting":
-            assert queue.skip(held.id).status == "skipped"
-            assert not runs(queue)
-        else:
-            inventory.write_text(before_inventory)
-            book.write_text(before_book)
-            restored = save(missing)
-            assert check_merges(settings, queue)
-            assert queue.snapshot().planned == restored
-            [ready] = runs(queue)
-            if ready.status == "failed":
-                ready = queue.retry(ready.id)
-            assert queue.start_next().id == ready.id
-            assert ready.hosts == (DNS,)
+        assert queue.retry(failed.id).hosts == (DNS,)
 
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])
@@ -857,7 +825,6 @@ def test_seeded_merges_and_operator_actions(history):
         if (run := queue.start_next()) is None:
             return False
         for host in run.hosts:
-            assert host in present
             if run.policy == "ask" or run.reasons:
                 assert (host, run.commit) in permissions
             if exit_code == 0:
