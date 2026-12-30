@@ -7,16 +7,16 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from novare import commands
+from novare import NovareError, commands
 from novare.changes import find_changes
 from novare.check import Problem, check
 from novare.commands import plain
-from novare.commits import GitError, read_commits
+from novare.commits import read_commits
 from novare.plan import make_plan
-from novare.queue import Queue, QueueError
-from novare.repo import CannotRead, Repo
+from novare.queue import Queue
+from novare.repo import Repo
 from novare.service import serve
-from novare.settings import SettingsError, load_settings
+from novare.settings import load_settings
 
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -45,7 +45,7 @@ def main(args: list[str] | None = None) -> int:
     options = parser.parse_args(args)
     try:
         return options.run(options)
-    except (CannotRead, GitError, QueueError, SettingsError, OSError) as err:
+    except (NovareError, OSError) as err:
         print(f"novare: {plain(str(err))}", file=sys.stderr)
         return 2
 

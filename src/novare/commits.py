@@ -9,13 +9,10 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from novare import NovareError
 from novare.repo import CannotRead, Repo
 
 READ_ERROR = "Can't read the Git repo."
-
-
-class GitError(Exception):
-    """Git failed or took too long."""
 
 
 @dataclass(frozen=True)
@@ -52,7 +49,7 @@ def _commit(git_dir: Path, revision: str) -> str:
     try:
         commit = run_git(git_dir, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
         return commit.strip().decode()
-    except GitError as err:
+    except NovareError as err:
         raise CannotRead(repr(revision), "doesn't name a commit Git can read") from err
 
 
@@ -82,11 +79,11 @@ def run_git(
             timeout=30,
         )
     except subprocess.TimeoutExpired:
-        raise GitError(f"{error or READ_ERROR} Git took too long.") from None
+        raise NovareError(f"{error or READ_ERROR} Git took too long.") from None
     if result.returncode:
         reason = os.fsdecode(result.stderr).strip().partition("\n")[0]
         reason = reason or f"Git stopped with code {result.returncode}."
-        raise GitError(error or f"{READ_ERROR} {reason}")
+        raise NovareError(error or f"{READ_ERROR} {reason}")
     return result.stdout
 
 
@@ -125,6 +122,6 @@ def _contents(git_dir: Path, blobs: list[bytes]) -> Iterator[bytes]:
     for blob in blobs:
         header = output.readline().split()  # The ID, the type and the size
         if header[1:2] != [b"blob"]:
-            raise GitError(f"Git has no content for {blob.decode()}.")
+            raise NovareError(f"Git has no content for {blob.decode()}.")
         yield output.read(int(header[2]))
         output.readline()

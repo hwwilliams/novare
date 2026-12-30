@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
+from novare import NovareError
 from novare.queue import INTERRUPTED, Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
@@ -18,10 +19,6 @@ RETRY_AFTER = 60
 SEND_FOR = 15
 # Telegram refuses a message over 4096 characters.
 LONGEST = 4000
-
-
-class MessageError(Exception):
-    """A message couldn't be sent. It never holds the bot's token."""
 
 
 class Messenger:
@@ -76,7 +73,7 @@ class Messenger:
             return False
         try:
             send(self._settings, text)
-        except MessageError as err:
+        except NovareError as err:
             self._hold(str(err))
             return False
         self._failing = False
@@ -100,13 +97,14 @@ def _about(kind: str, run: QueuedRun) -> str:
 
 
 def send(settings: Settings, text: str) -> None:
+    """Send one message. Its errors never hold the bot's token."""
     try:
         token = settings.telegram_token_file.read_text().strip()
     except (OSError, UnicodeError):
-        raise MessageError("Can't read the Telegram token file.") from None
+        raise NovareError("Can't read the Telegram token file.") from None
     # Anything else could end up inside an error message along with the address.
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
-        raise MessageError("The Telegram token file doesn't hold a bot token.")
+        raise NovareError("The Telegram token file doesn't hold a bot token.")
     if len(text) > LONGEST:
         last = text[text.rfind("\n") :][:200]  # the line that says what to do
         text = f"{text[: LONGEST - 2 - len(last)]}\n…{last}"
@@ -115,6 +113,6 @@ def send(settings: Settings, text: str) -> None:
         with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", body, timeout=10):
             pass
     except urllib.error.HTTPError as err:
-        raise MessageError(f"Telegram refused a message with HTTP {err.code}.") from None
+        raise NovareError(f"Telegram refused a message with HTTP {err.code}.") from None
     except (OSError, ValueError, http.client.HTTPException):  # ValueError: a bad proxy setting
-        raise MessageError("Can't reach Telegram.") from None
+        raise NovareError("Can't reach Telegram.") from None

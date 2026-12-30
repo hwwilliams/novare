@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from conftest import git
 
-from novare.commits import GitError, read_commits, run_git
+from novare import NovareError
+from novare.commits import read_commits, run_git
 from novare.repo import CannotRead
 
 
@@ -131,7 +132,7 @@ def test_contacts_nothing_when_a_partial_clone_lacks_a_file(history):
             "fetch.bundleURI": f"http://127.0.0.1:{server.getsockname()[1]}/bundle",
         }.items():
             git(root, "config", key, value)
-        with pytest.raises(GitError, match="no content"), read_commits(root, commit, commit):
+        with pytest.raises(NovareError, match="no content"), read_commits(root, commit, commit):
             pytest.fail("Expected the missing file to be reported")
         with pytest.raises(BlockingIOError):  # Nobody has connected
             server.accept()
@@ -142,5 +143,5 @@ def test_a_git_failure_without_a_message_gives_its_exit_code(monkeypatch):
         return subprocess.CompletedProcess(command, -9, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", killed)
-    with pytest.raises(GitError, match="Git stopped with code -9"):
+    with pytest.raises(NovareError, match="Git stopped with code -9"):
         run_git(None, "--version")

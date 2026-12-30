@@ -7,9 +7,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import git
 
-from novare import cli, service
+from novare import NovareError, cli, service
 from novare.queue import Queue, QueueError
-from novare.runner import RunError
 from novare.service import step
 from novare.settings import Settings
 
@@ -112,7 +111,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
             step(settings, queue, lock, str)
 
         def refuse(*args):
-            raise RunError("Can't check out the commit.")
+            raise NovareError("Can't check out the commit.")
 
         monkeypatch.setattr(service, "run_playbook", refuse)
         said = []

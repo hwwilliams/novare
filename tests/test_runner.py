@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 from conftest import git
 
-from novare import runner
+from novare import NovareError, runner
 from novare.plan import Run
 from novare.queue import PlannedRun, Queue
-from novare.runner import RunError, run_playbook
+from novare.runner import run_playbook
 from novare.settings import Settings
 
 FIRST, SECOND = "app-01.example.com", "app-02.example.com"
@@ -109,7 +109,7 @@ def test_stops_a_run_at_its_time_limit(deploy, monkeypatch, tmp_path):
 
     monkeypatch.setattr(runner.subprocess, "Popen", sleeper)
     monkeypatch.setattr(runner.time, "monotonic", iter([0, 58]).__next__)
-    with pytest.raises(RunError, match="time limit"):
+    with pytest.raises(NovareError, match="time limit"):
         deploy(time_limit_minutes=1)
     with pytest.raises(ProcessLookupError):
         os.kill(int(marker.read_text()), 0)
@@ -165,7 +165,7 @@ def test_installs_only_what_is_listed(deploy, galaxy, requirements, installed):
 
 def test_a_failed_install_stops_the_run(deploy, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "_ansible", lambda *args: 1)
-    with pytest.raises(RunError, match="roles"):
+    with pytest.raises(NovareError, match="roles"):
         deploy({"requirements.yml": REQUIREMENTS})
     assert list((tmp_path / "data" / "novare-requirements").iterdir()) == []
 
@@ -232,7 +232,7 @@ def test_the_time_limit_stops_a_task_that_ignores_sigterm(tmp_path, monkeypatch)
     with (
         (tmp_path / "log").open("w") as log,
         (tmp_path / "lock").open("w") as lock,
-        pytest.raises(RunError, match="time limit"),
+        pytest.raises(NovareError, match="time limit"),
     ):
         deadline = runner.time.monotonic() + 8
         runner._ansible(["playbook", "hang.yml"], tmp_path, env, log, deadline, lock.fileno())

@@ -3,12 +3,11 @@
 import time
 from collections.abc import Callable
 
-from novare.commits import GitError
+from novare import NovareError
 from novare.merges import check_merges
 from novare.messages import Messenger
 from novare.queue import Queue, QueuedRun, QueueError
-from novare.repo import CannotRead
-from novare.runner import RunError, run_playbook
+from novare.runner import run_playbook
 from novare.settings import Settings
 
 
@@ -57,12 +56,12 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         say(f"Run #{run.id}: {run.playbook} on {', '.join(run.hosts)}")
         try:
             code, failure = run_playbook(settings, run, lock), None
-        except (RunError, GitError, CannotRead, OSError) as err:
+        except (NovareError, OSError) as err:
             code, failure = None, str(err)
         done = _save_result(settings, queue, run.id, code, failure, say)
         say(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else ""))
         return True, None
-    except (QueueError, CannotRead, GitError, OSError) as err:
+    except (NovareError, OSError) as err:
         return False, str(err)
 
 

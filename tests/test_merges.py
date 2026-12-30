@@ -10,8 +10,7 @@ from shlex import split
 import pytest
 from conftest import git
 
-from novare import merges
-from novare.commits import GitError
+from novare import NovareError, merges
 from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, check_merges
 from novare.queue import Queue
 from novare.repo import CannotRead
@@ -366,7 +365,7 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(remote, monkeyp
             return real_run(command, **options)
 
         address = "https://git:fake-password@example.com/source"
-        with monkeypatch.context() as patch, pytest.raises(GitError, match="took too long") as error:
+        with monkeypatch.context() as patch, pytest.raises(NovareError, match="took too long") as error:
             patch.setattr(subprocess, "run", timeout)
             check_merges(replace(settings, repo=address), queue)
     assert "fake-password" not in str(error.value)
@@ -800,7 +799,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
                 patch.setattr(subprocess, "run", run)
                 patch.setattr(Path, "open", open_file)
                 patch.setattr(Path, "stat", stat)
-                error = GitError if failure in ("timeout", "git", "blob") else OSError
+                error = NovareError if failure in ("timeout", "git", "blob") else OSError
                 with pytest.raises(error):
                     check_merges(settings, queue)
             assert (queue.snapshot(), queue.history()) == before

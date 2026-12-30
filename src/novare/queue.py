@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from novare import NovareError
 from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
@@ -53,7 +54,7 @@ INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = 
 """
 
 
-class QueueError(Exception):
+class QueueError(NovareError):
     """The queue can't be opened or the requested change can't be made."""
 
 

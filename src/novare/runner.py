@@ -13,20 +13,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import IO
 
-from novare import USER_ENVIRONMENT
-from novare.commits import GitError, run_git
+from novare import USER_ENVIRONMENT, NovareError
+from novare.commits import run_git
 from novare.queue import QueuedRun
-from novare.repo import CannotRead, Repo
+from novare.repo import Repo
 from novare.settings import Settings
 
 STOP_AFTER = 10
 # The names of what Novare makes in the data folder, so it never deletes anything else there
 WORK = "novare-run-"
 REQUIREMENTS = "novare-requirements"
-
-
-class RunError(Exception):
-    """The playbook couldn't be run, or didn't end in time."""
 
 
 def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
@@ -54,7 +50,7 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
             if settings.vault_password_file is not None:
                 command += ["--vault-password-file", str(settings.vault_password_file)]
             return _ansible([*command, "--", run.playbook], folder, env, log, deadline, lock)
-        except (RunError, GitError, CannotRead, OSError) as err:
+        except (NovareError, OSError) as err:
             log.write(f"novare: {err}\n")
             raise
         finally:
@@ -118,7 +114,7 @@ def _install(
             # Galaxy skips a collection it finds elsewhere, such as in the user's home.
             alone = env | {"ANSIBLE_COLLECTIONS_PATH": str(target)}
             if _ansible(command, folder, alone, log, deadline, lock):
-                raise RunError(f"Can't install the {kind}s in requirements.yml.")
+                raise NovareError(f"Can't install the {kind}s in requirements.yml.")
         # A half-finished install is never renamed, so it's never used.
         Path(scratch).rename(installed)
     # Only one run happens at a time, so nothing is using the sets for older versions of the file.
@@ -147,7 +143,7 @@ def _ansible(
         return process.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         _stop(process)
-        raise RunError("The run took longer than its time limit.") from None
+        raise NovareError("The run took longer than its time limit.") from None
     except BaseException:
         _stop(process)
         raise

@@ -5,9 +5,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-
-class SettingsError(Exception):
-    """The settings can't be read or used."""
+from novare import NovareError
 
 
 @dataclass(frozen=True)
@@ -37,35 +35,35 @@ def load_settings(path: Path) -> Settings:
         with path.open("rb") as file:
             values = tomllib.load(file)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-        raise SettingsError("Can't read the settings as TOML.") from None
+        raise NovareError("Can't read the settings as TOML.") from None
 
     for key in values.keys() - {each.name for each in fields(Settings)}:
-        raise SettingsError(f"Unknown setting {key!r}.")
+        raise NovareError(f"Unknown setting {key!r}.")
     for key in ("repo", "data"):
         if key not in values:
-            raise SettingsError(f"The {key} setting is required.")
+            raise NovareError(f"The {key} setting is required.")
     for key in ("repo", "data", "branch", "ssh_key", "vault_password_file", "telegram_token_file"):
         if key in values and (not isinstance(values[key], str) or not values[key].strip()):
-            raise SettingsError(f"The {key} setting must be nonempty text.")
+            raise NovareError(f"The {key} setting must be nonempty text.")
     if "telegram_chat_id" in values:
         chat = values["telegram_chat_id"] = str(values["telegram_chat_id"])
         if not re.fullmatch(r"-?[0-9]+|@\w+", chat):
-            raise SettingsError("The telegram_chat_id setting must be a chat's number or @name.")
+            raise NovareError("The telegram_chat_id setting must be a chat's number or @name.")
     if ("telegram_chat_id" in values) != ("telegram_token_file" in values):
-        raise SettingsError("Set both telegram_token_file and telegram_chat_id, or neither.")
+        raise NovareError("Set both telegram_token_file and telegram_chat_id, or neither.")
     for key, least, unit in (
         ("check_every", 10, "seconds"),
         ("time_limit_minutes", 1, "minute"),
         ("keep_logs_days", 1, "day"),
     ):
         if key in values and (type(values[key]) is not int or values[key] < least):
-            raise SettingsError(f"The {key} setting must be a whole number of at least {least} {unit}.")
+            raise NovareError(f"The {key} setting must be a whole number of at least {least} {unit}.")
 
     anchor = path.absolute().parent
     repo = values["repo"]
     if "://" in repo:
         if not repo.startswith(("https://", "ssh://")):
-            raise SettingsError("The repo setting must be an HTTPS or SSH address or a local path.")
+            raise NovareError("The repo setting must be an HTTPS or SSH address or a local path.")
     elif ":" not in repo.partition("/")[0]:  # Git reads anything else as host:path
         values["repo"] = str(anchor / Path(repo).expanduser())
 
@@ -73,6 +71,6 @@ def load_settings(path: Path) -> Settings:
         if key in values:
             values[key] = anchor / Path(values[key]).expanduser()
     if ":" in str(values["data"]):  # Ansible reads it as the end of one folder in a list
-        raise SettingsError("The data setting can't point to a folder with a colon in its path.")
+        raise NovareError("The data setting can't point to a folder with a colon in its path.")
 
     return Settings(**values)

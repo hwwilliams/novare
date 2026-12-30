@@ -8,8 +8,7 @@ import pytest
 from test_commands import ASK, plan_change, run_step
 from test_service import deploy  # noqa: F401 (a fixture)
 
-from novare import messages, service
-from novare.commits import GitError
+from novare import NovareError, messages, service
 from novare.messages import Messenger
 from novare.queue import Queue, QueueError
 from novare.service import step
@@ -118,7 +117,7 @@ def test_errors_never_show_the_token(telegram, token, error, said):
     path = telegram.settings.telegram_token_file
     path.write_text(token) if token else path.unlink()
     telegram.error = error
-    with pytest.raises(messages.MessageError, match=said) as caught:
+    with pytest.raises(NovareError, match=said) as caught:
         messages.send(telegram.settings, "hello")
     assert "secret" not in str(caught.value)
     # An error from urllib can hold the address, so it mustn't be printed with this one.
@@ -205,7 +204,7 @@ def test_serve_sends_failures_and_lasting_problems(deploy, telegram, monkeypatch
     now = [0]
 
     def broken(*args):
-        raise GitError("Can't fetch the branch.")
+        raise NovareError("Can't fetch the branch.")
 
     def sleep(seconds):
         now[0] += 400
