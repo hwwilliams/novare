@@ -229,7 +229,14 @@ def test_recover_after_service_stops(tmp_path):
             f"{failed.id}.log",
         )
         assert reopened.recover() is None
+
+        retry = reopened.start_next()
+        assert (retry.playbook, retry.commit, retry.follows) == (failed.playbook, "first", failed.id)
+        again = reopened.recover()
+        assert again.id == retry.id
+        assert reopened.recover() is None
         assert reopened.start_next() is None
+        assert sorted(item.run.status for item in reopened.open_runs()) == ["failed", "ready"]
 
 
 def test_service_lock_outlives_the_service(tmp_path):
