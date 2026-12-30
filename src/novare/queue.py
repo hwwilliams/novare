@@ -554,7 +554,7 @@ class Queue:
             return None
 
     def finish(
-        self, run_id: int, exit_code: int, *, failure: str | None = None, log_file: str | None = None
+        self, run_id: int, exit_code: int | None, *, failure: str | None = None, log_file: str | None = None
     ) -> QueuedRun:
         self._require_service()
         with _connect(self.path, write=True) as db:
@@ -663,9 +663,7 @@ class Queue:
 
     def clear_problem(self) -> None:
         with _connect(self.path, write=True) as db:
-            db.execute(
-                "UPDATE state SET problem_commit = NULL, problem_text = NULL WHERE problem_commit <> ''"
-            )
+            db.execute("UPDATE state SET problem_commit = NULL, problem_text = NULL")
 
     def problem(self) -> PlanningProblem | None:
         with _connect(self.path) as db:

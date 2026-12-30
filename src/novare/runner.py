@@ -12,11 +12,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import IO
 
-import yaml
-
 from novare import USER_ENVIRONMENT
-from novare.commits import _run_git
+from novare.merges import MergeError, _git
 from novare.queue import QueuedRun
+from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
 STOP_AFTER = 10
@@ -64,17 +63,16 @@ def _checkout(root: Path, commit: str, folder: Path) -> None:
     """Every file of the commit, with its links and modes, without the history."""
     folder.mkdir(mode=0o700)
     with TemporaryDirectory(prefix="novare-", dir=folder.parent) as scratch:
-        env = {"GIT_INDEX_FILE": str(Path(scratch).absolute() / "index")}
-        env["GIT_WORK_TREE"] = str(folder.absolute())  # checkout-index needs one, even from a bare clone
-        env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-        for command in (
-            ["read-tree", commit],
-            ["checkout-index", "--all"],
-        ):
+        env = {
+            "GIT_INDEX_FILE": str(Path(scratch).absolute() / "index"),
+            # checkout-index needs a work tree, even from a bare clone
+            "GIT_WORK_TREE": str(folder.absolute()),
+        }
+        for command in (["read-tree", commit], ["checkout-index", "--all"]):
             try:
-                _run_git(root, *command, env=env, git_dir=root).check_returncode()
-            except (OSError, subprocess.SubprocessError) as err:
-                raise RunError("Can't check out the commit.") from err
+                _git(root, *command, env=env, error="Can't check out the commit.")
+            except MergeError as err:
+                raise RunError(str(err)) from None
 
 
 def _environment(
@@ -107,7 +105,10 @@ def _install(
     installed.parent.mkdir(mode=0o700, exist_ok=True)
     with TemporaryDirectory(prefix="novare-", dir=installed.parent) as scratch:
         # The older form of the file is a plain list of roles, which the collection command rejects.
-        listed = yaml.safe_load((folder / "requirements.yml").read_bytes())
+        try:
+            listed = Repo(folder).load("requirements.yml")
+        except CannotRead as err:
+            raise RunError(str(err)) from None
         for kind in ("role",) if isinstance(listed, list) else ("role", "collection"):
             target = Path(scratch) / f"{kind}s"
             target.mkdir()
@@ -116,7 +117,10 @@ def _install(
                 raise RunError(f"Can't install the {kind}s in requirements.yml.")
         # A half-finished install is never renamed, so it's never used.
         Path(scratch).rename(installed)
-        Path(scratch).mkdir()
+    # Only one run happens at a time, so nothing is using the sets for older versions of the file.
+    for old in installed.parent.iterdir():
+        if old != installed:
+            shutil.rmtree(old)
     return installed
 
 

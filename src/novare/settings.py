@@ -66,17 +66,17 @@ def load_settings(path: Path) -> Settings:
             raise SettingsError("The repo setting must be an HTTPS or SSH address or a local path.") from None
     elif not re.match(r"^(?:[^/@:]+@)?(?:\[[^\]]+\]|[^/:]+):[^:].*", repo):
         repo = str(anchor / Path(repo).expanduser())
-    ssh_key, vault = (
-        anchor / Path(defaults[key]).expanduser() if defaults[key] is not None else None
-        for key in ("ssh_key", "vault_password_file")
-    )
+
+    def local(key: str) -> Path | None:
+        return anchor / Path(defaults[key]).expanduser() if defaults[key] is not None else None
+
     return Settings(
         repo,
         anchor / Path(values["data"]).expanduser(),
         defaults["branch"],
-        ssh_key,
+        local("ssh_key"),
         defaults["check_every"],
-        vault,
+        local("vault_password_file"),
         defaults["time_limit_minutes"],
         defaults["keep_logs_days"],
     )

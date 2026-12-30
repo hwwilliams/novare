@@ -51,7 +51,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         try:
             code, failure = run_playbook(settings, run, lock), None
         except (RunError, OSError) as err:
-            code, failure = 1, str(err)
+            code, failure = None, str(err)
         done = queue.finish(run.id, code, failure=failure)
         say(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else ""))
         return True, None
