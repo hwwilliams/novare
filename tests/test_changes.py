@@ -148,6 +148,12 @@ def test_a_group_value_that_a_host_overrides_is_not_followed(plan):
     assert (run.playbook, run.hosts) == (BOOK, {PEER})
 
 
+def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
+    path = f"{GROUP}/main.yml"
+    [run] = plan({path: "web_port: 81"}, {path: "web_port: 80"}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+
+
 def test_role_templates_use_inventory_variables(plan):
     [run] = plan(
         {GROUP: "greeting: Hello"},

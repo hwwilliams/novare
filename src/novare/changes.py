@@ -195,9 +195,7 @@ class _Changes:
 
     def variables(self, path: str, kind: str, parts: list[str]) -> None:
         host_file = kind == "host_vars"
-        known = self.inventory.hosts if host_file else self.inventory.groups
-        old_known = self.old_inventory.hosts if host_file else self.old_inventory.groups
-        owner = _vars_owner(parts, known.keys() | old_known.keys())
+        owner = re.sub(r"\.(yml|yaml|json)$", "", parts[0])
         hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
         try:
             changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
@@ -474,14 +472,6 @@ def _through(read: _Reads, aliases: list[tuple[str, _Reads]]) -> _Reads:
         if added <= names:
             return _Reads(frozenset(names), dynamic, other_hosts)
         names.update(added)
-
-
-def _vars_owner(parts: list[str], known: Iterable[str]) -> str:
-    owner = parts[0]
-    if len(parts) == 1 and owner not in known:
-        for extension in (".yml", ".yaml", ".json"):
-            owner = owner.removesuffix(extension)
-    return owner
 
 
 def _vars(repo: Repo, path: str) -> dict:
