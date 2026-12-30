@@ -69,7 +69,7 @@ def run_git(
     settings |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     # Only finding the user's repo needs their settings, which list the folders they trust.
     if git_dir is not None:
-        command.append(f"--git-dir={git_dir.absolute()}")
+        command.append(f"--git-dir={git_dir}")
         settings |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     try:
         result = subprocess.run(

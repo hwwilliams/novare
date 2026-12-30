@@ -43,7 +43,7 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
         # A folder of its own for each run, so leftovers that can't be deleted never block the next one.
         for old in settings.data.glob(f"{WORK}*"):
             shutil.rmtree(old, ignore_errors=True)
-        work = Path(mkdtemp(prefix=WORK, dir=settings.data)).absolute()
+        work = Path(mkdtemp(prefix=WORK, dir=settings.data))
         folder = work / "repo"
         try:
             _checkout(settings.data / "repo.git", run.commit, folder)
@@ -52,7 +52,7 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
             # Ansible splits this value at spaces, commas and colons, so the path stays relative.
             command = ["playbook", "-i", "inventory", "--limit", "@../limit"]
             if settings.vault_password_file is not None:
-                command += ["--vault-password-file", str(settings.vault_password_file.absolute())]
+                command += ["--vault-password-file", str(settings.vault_password_file)]
             return _ansible([*command, "--", run.playbook], folder, env, log, deadline, lock)
         except (RunError, GitError, CannotRead, OSError) as err:
             log.write(f"novare: {err}\n")
@@ -66,9 +66,9 @@ def _checkout(root: Path, commit: str, folder: Path) -> None:
     folder.mkdir(mode=0o700)
     with TemporaryDirectory(prefix="novare-", dir=folder.parent) as scratch:
         env = {
-            "GIT_INDEX_FILE": str(Path(scratch).absolute() / "index"),
+            "GIT_INDEX_FILE": str(Path(scratch) / "index"),
             # checkout-index needs a work tree, even from a bare clone
-            "GIT_WORK_TREE": str(folder.absolute()),
+            "GIT_WORK_TREE": str(folder),
         }
         for command in (["read-tree", commit], ["checkout-index", "--all"]):
             run_git(root, *command, env=env, error="Can't check out the commit.")
@@ -84,9 +84,9 @@ def _environment(
     env |= {"ANSIBLE_INVENTORY_ENABLED": "yaml", "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED": "1"}
     config = folder / "ansible.cfg"
     if config.is_file():
-        env["ANSIBLE_CONFIG"] = str(config.absolute())
+        env["ANSIBLE_CONFIG"] = str(config)
     # Roles come from where Novare reads them when it plans, so a run can't use another copy.
-    roles = [folder.absolute() / "roles"]
+    roles = [folder / "roles"]
     if (folder / "requirements.yml").is_file():
         installed = _install(settings, folder, env, log, deadline, lock)
         roles.append(installed / "roles")  # after the repo's own, which are the ones planning reads
@@ -100,7 +100,7 @@ def _install(
 ) -> Path:
     """Install requirements.yml once for each version of the file."""
     requirements = (folder / "requirements.yml").read_bytes()
-    parent = settings.data.absolute() / REQUIREMENTS
+    parent = settings.data / REQUIREMENTS
     installed = parent / hashlib.sha256(requirements).hexdigest()
     if installed.is_dir():
         return installed
