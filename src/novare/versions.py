@@ -168,25 +168,19 @@ def _image_steps(paths, old, new) -> Iterator[VersionStep]:
             name for name, count in Counter(r.rsplit("/", 1)[-1] for r in repositories).items() if count > 1
         )
 
-    def moved_key(key, value):
-        return tuple(key[0].split("/")[:2]), value
-
-    moves = Counter(moved_key(key, old[key]) for key in old.keys() - new.keys()) & Counter(
-        moved_key(key, new[key]) for key in new.keys() - old.keys()
+    changed = {
+        (old[key], new[key])
+        for key in old.keys() & new.keys()
+        if key[0] in paths and (old[key] != new[key] or old[key] == UNREADABLE)
+    }
+    # An image that only moved within its role is no change, and neither is an empty one.
+    gone, added = (
+        Counter((key[0].split("/")[1], one[key]) for key in one.keys() - other.keys() if key[0] in paths)
+        for one, other in ((old, new), (new, old))
     )
-    removed, added = moves.copy(), moves.copy()
-    for key in old.keys() | new.keys():
-        path = key[0]
-        if path not in paths:
-            continue
-        first, last = old.get(key, ""), new.get(key, "")
-        if first == last and first != UNREADABLE:
-            continue
-        counts = removed if not last else added
-        move = moved_key(key, first or last)
-        if (not first or not last) and counts[move]:
-            counts[move] -= 1
-            continue
+    changed.update((image, "") for _, image in gone - added)
+    changed.update(("", image) for _, image in added - gone)
+    for first, last in changed - {("", "")}:
         repository = _image(first or last)[0]
         name = repository.rsplit("/", 1)[-1]
         refs = _read_expressions(_expressions(repository))
@@ -194,7 +188,7 @@ def _image_steps(paths, old, new) -> Iterator[VersionStep]:
             name = next(iter(refs))
         elif name in collisions:
             name = repository
-        yield _step(name, first, last, image=True, removed=not last and path.startswith("roles/"))
+        yield _step(name, first, last, image=True, removed=not last)
 
 
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
