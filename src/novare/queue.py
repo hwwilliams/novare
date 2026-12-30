@@ -15,7 +15,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 7
+VERSION = 8
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -23,7 +23,10 @@ CREATE TABLE state (
     revision INTEGER NOT NULL DEFAULT 0, problem_commit TEXT, problem_text TEXT
 );
 INSERT INTO state (id) VALUES (1);
-CREATE TABLE merges (id INTEGER PRIMARY KEY, notes TEXT NOT NULL);
+-- Nothing reads commit_id or created_at yet. Keep them for the web page's history of merges.
+CREATE TABLE merges (
+    id INTEGER PRIMARY KEY, commit_id TEXT NOT NULL, created_at REAL NOT NULL, notes TEXT NOT NULL
+);
 CREATE TABLE deployed (host TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
 CREATE TABLE runs (
     id INTEGER PRIMARY KEY, position INTEGER, merge_id INTEGER NOT NULL REFERENCES merges,
@@ -348,7 +351,10 @@ class Queue:
             incoming = {host for item in runs for host in item.run.hosts}
             now = self._clock()
             packed_notes = json.dumps(list(map(asdict, notes)))
-            merge_id = db.execute("INSERT INTO merges (notes) VALUES (?)", (packed_notes,)).lastrowid
+            merge_id = db.execute(
+                "INSERT INTO merges (commit_id, created_at, notes) VALUES (?, ?, ?)",
+                (commit, now, packed_notes),
+            ).lastrowid
             failures = defaultdict(set)
             for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
                 failures[host].add(failed_id)

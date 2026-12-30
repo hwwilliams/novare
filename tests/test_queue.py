@@ -1,3 +1,4 @@
+import json
 import random
 import re
 import sqlite3
@@ -5,6 +6,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import asdict
 from itertools import count
 from threading import Barrier
 
@@ -307,6 +309,14 @@ def test_a_merge_keeps_its_notes(queue):
     notes = (UntiedChange("README.md", "This file needs no deploy."),)
     queue.add_merge("first", [plan(APP)], notes=notes)
     assert queue.merge_notes(queue.history()[0].merge_id) == notes
+
+
+def test_a_merge_without_runs_keeps_its_commit_and_time(queue):
+    note = UntiedChange("ansible.cfg", "No run covers this change.")
+    queue.add_merge("first", [], notes=(note,))
+    with closing(sqlite3.connect(queue.path)) as db:
+        commit, created_at, notes = db.execute("SELECT commit_id, created_at, notes FROM merges").fetchone()
+    assert (commit, created_at, json.loads(notes)) == ("first", 100, [asdict(note)])
 
 
 def test_merge_rolls_back_if_it_stops_partway(queue):
