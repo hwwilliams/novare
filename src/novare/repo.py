@@ -111,9 +111,9 @@ class Repo:
         self._check_inventory_files()
         inventory = InventoryManager(self._loader, parse=False)
         where = path or "inventory/"
+        sources = [path] if path else self.inventory_sources
         display, warnings = Display(), []
         display.warning = lambda msg, *args, **kwargs: warnings.append(msg)  # Instead of printing them
-        sources = [path] if path else self.inventory_sources
         try:
             for source in sources:
                 self.load(source)  # Ansible would hide an error from the disk
