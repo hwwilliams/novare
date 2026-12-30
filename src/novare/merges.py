@@ -152,7 +152,7 @@ def _critical(repo: Repo) -> set[str]:
     for host in repo.inventory.hosts.values():
         values, unreadable = _inventory_variables(repo, host)
         if values.get("novare_critical", False) is not False or any(
-            str(err) != f"{path} is encrypted" for path, err in unreadable.items()
+            not err.encrypted for err in unreadable.values()
         ):
             critical.add(host.name)
     return critical

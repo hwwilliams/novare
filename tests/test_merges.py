@@ -344,6 +344,19 @@ def test_critical_setting_is_metadata_and_uses_inventory_precedence(remote, sett
     }
 
 
+@pytest.mark.parametrize(("text", "critical"), [("$ANSIBLE_VAULT;1.1;AES256\n6162", ()), ("[", (DNS,))])
+def test_a_broken_variables_file_makes_a_host_critical_but_an_encrypted_one_does_not(remote, text, critical):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: text})
+        save(first)
+        check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.hosts, run.critical_hosts) == ((DNS,), critical)
+
+
 def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(remote, monkeypatch):
     root, save, settings, queue = remote
     first = save()

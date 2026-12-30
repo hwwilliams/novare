@@ -27,7 +27,7 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
     errors = {
         f"{path} can't be read and may set the policy or approvals."
         for path, err in unreadable.items()
-        if str(err) != f"{path} is encrypted"
+        if not err.encrypted
     }
     # A file Ansible now skips may have said `ask`, which matters to a run that delegates here.
     # A host missing from the inventory asks anyway, because it has no policy.

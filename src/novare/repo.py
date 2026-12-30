@@ -23,9 +23,9 @@ PLAY_LISTS = {"roles": (str, dict), "pre_tasks": (dict,), "post_tasks": (dict,)}
 class CannotRead(Exception):
     """A file or folder that's missing or that Ansible can't read."""
 
-    def __init__(self, path: str | Path, reason: str):
+    def __init__(self, path: str | Path, reason: str, encrypted: bool = False):
         super().__init__(f"{path} {reason}")
-        self.path = str(path)
+        self.path, self.encrypted = str(path), encrypted
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ class _Loader(DataLoader):
         try:
             data = Path(self.path_dwim(file_name)).read_bytes()
             if is_encrypted(data):
-                raise CannotRead(file_name, "is encrypted")
+                raise CannotRead(file_name, "is encrypted", encrypted=True)
             return data.decode(encoding or "utf-8")
         except OSError as err:
             # Ansible's inventory parser can turn this into a warning.
@@ -78,7 +78,7 @@ class Repo:
         except AnsibleError as err:
             raise CannotRead(path, f"can't be read: {_reason(err)}") from err
         except CannotRead as err:
-            raise CannotRead(path, str(err).removeprefix(f"{err.path} ")) from err
+            raise CannotRead(path, str(err).removeprefix(f"{err.path} "), err.encrypted) from err
 
     def text(self, path: str) -> str:
         return self._loader.get_text_file_contents(path)

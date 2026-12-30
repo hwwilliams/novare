@@ -197,7 +197,7 @@ class _Changes:
         except CannotRead as err:
             reason = (
                 ("" if host_file else "The group's variables file is encrypted.")
-                if str(err) == f"{path} is encrypted"
+                if err.encrypted
                 else "The variables file can't be read."
             )
             self.settings(path, hosts, reason)
@@ -367,7 +367,7 @@ def _read_role(repo: Repo, role: str) -> _Role:
                 expressions.extend(_expressions(file.read_text(errors="replace")))
         except CannotRead as err:
             unreadable_variables.add(path)
-            unreadable |= str(err) != f"{path} is encrypted" or section not in variables
+            unreadable |= not err.encrypted or section not in variables
         except (AttributeError, TypeError, UnicodeError):
             unreadable = True
     return _Role(

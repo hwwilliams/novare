@@ -416,6 +416,12 @@ def test_an_encrypted_file_does_not_make_a_host_ask(plan):
     assert run.steps == (VersionStep("app_image", "web:1.0.1", "web:1.0.2", ()),)
 
 
+@pytest.mark.parametrize(("text", "policy"), [(VAULT, "auto"), ("[", "ask")])
+def test_role_variables_ask_when_broken_but_not_when_encrypted(plan, text, policy):
+    [run] = plan({TASK: "- debug: {msg: changed}"}, {"roles/web/vars/main/extra.yml": text})
+    assert run.policy == policy
+
+
 @pytest.mark.parametrize("old", ["app_tag: !vault abc", VAULT])
 def test_changed_encrypted_version_asks(plan, old):
     [run] = plan(
