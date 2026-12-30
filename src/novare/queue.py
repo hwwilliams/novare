@@ -33,7 +33,7 @@ CREATE TABLE runs (
     status TEXT NOT NULL
         CHECK (status IN ('waiting', 'ready', 'running', 'done', 'failed', 'skipped', 'replaced')),
     follows INTEGER REFERENCES runs,
-    failure_origin INTEGER REFERENCES runs, approved_by TEXT, approved_at REAL,
+    approved_by TEXT, approved_at REAL,
     created_at REAL NOT NULL, started_at REAL, ended_at REAL, failure TEXT, log_file TEXT
 );
 CREATE UNIQUE INDEX one_running ON runs (status) WHERE status = 'running';
@@ -83,7 +83,6 @@ class QueuedRun(Run):
     started_at: float | None = None
     ended_at: float | None = None
     failure: str | None = None
-    failure_origin: int | None = None
     log_file: str | None = None
 
     @property
@@ -389,10 +388,10 @@ class Queue:
                 if rest:
                     critical = tuple(host for host in rest if host in still_critical)
                     remainder = replace(old, hosts=rest, critical_hosts=critical)
-                    if old.status == "failed":
-                        remainder = replace(remainder, failure_origin=old.failure_origin or old.id)
                     links = set().union(*(failures[host] for host in rest))
-                    _save(db, _follow(db, remainder, links), row["position"] or old.id)
+                    kept = _save(db, _follow(db, remainder, links), row["position"] or old.id)
+                    if old.status == "failed":  # Its failure isn't a new one
+                        db.execute("INSERT INTO sent VALUES (?, 'failure')", (kept.id,))
 
             for item in runs:
                 run = item.run
@@ -511,7 +510,6 @@ class Queue:
                 started_at=None,
                 ended_at=None,
                 failure=None,
-                failure_origin=None,
                 log_file=None,
             ),
         )
@@ -569,8 +567,7 @@ class Queue:
             rows = db.execute(
                 """SELECT * FROM runs
                    WHERE (status = 'waiting'
-                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL
-                              AND failure_origin IS NULL AND ended_at >= ?))
+                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL AND ended_at >= ?))
                    AND NOT EXISTS (SELECT 1 FROM sent WHERE run_id = runs.id AND sent.kind =
                        CASE WHEN runs.status = 'waiting' THEN 'approval' ELSE 'failure' END)
                    ORDER BY id""",
