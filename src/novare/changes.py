@@ -189,6 +189,11 @@ class _Changes:
         if not hosts:
             self.note(path, f"The group {owner} has no hosts.")
             return
+        # A skipped file can hold a policy, so this asks without comparing what it says
+        if switched := list(self.switched(kind, owner)):
+            for reason in switched:
+                self.settings(path, hosts, reason)
+            return
         try:
             changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
@@ -209,6 +214,17 @@ class _Changes:
             self.settings(path, hosts, CONNECTION)
         cross_host = self.other_hosts(path, hosts)
         self.group_variables(path, hosts, changed - connection, cross_host)
+
+    def switched(self, kind: str, owner: str) -> Iterator[str]:
+        """The files on both sides of the merge that Ansible reads on only one of them."""
+        old, new = (set(repo.variable_files(kind, owner)) for repo in (self.before, self.after))
+        for paths, other, what, which in (
+            (old - new, self.after, "skips", "is still there"),
+            (new - old, self.before, "reads", "it skipped before"),
+        ):
+            for path in sorted(paths):
+                if S_ISREG(_mode(other.root / path)):
+                    yield f"Ansible now {what} {path}, which {which}."
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
         found = set()
