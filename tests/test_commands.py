@@ -159,12 +159,11 @@ def test_status_shows_what_else_holds_a_failed_run(deploy, novare, monkeypatch):
     queue = deploy[2]
     plan_change(deploy)
     run_step(deploy, monkeypatch, code=4)
+    assert "Held:" not in novare("status")[1]  # Its own failure doesn't hold it
     real = queue.snapshot()
     held = replace(real.opened[0], blocking_reason="Run #9 has an open failure.")
     monkeypatch.setattr(Queue, "snapshot", lambda self: replace(real, opened=(held,)))
     assert "Held: Run #9 has an open failure." in novare("status")[1]
-    monkeypatch.setattr(Queue, "snapshot", lambda self: real)
-    assert "Held:" not in novare("status")[1]
 
 
 def test_a_saved_change_is_reported_when_the_next_read_fails(deploy, monkeypatch):  # noqa: F811
