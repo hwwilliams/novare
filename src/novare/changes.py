@@ -218,13 +218,14 @@ class _Changes:
     def switched(self, kind: str, owner: str) -> Iterator[str]:
         """The files on both sides of the merge that Ansible reads on only one of them."""
         old, new = (set(repo.variable_files(kind, owner)) for repo in (self.before, self.after))
-        for paths, other, what, which in (
-            (old - new, self.after, "skips", "is still there"),
-            (new - old, self.before, "reads", "it skipped before"),
-        ):
-            for path in sorted(paths):
-                if S_ISREG(_mode(other.root / path)):
-                    yield f"Ansible now {what} {path}, which {which}."
+        for path in sorted(old ^ new):
+            skipped = path in old
+            if S_ISREG(_mode((self.after if skipped else self.before).root / path)):
+                yield (
+                    f"Ansible now skips {path}, which is still there."
+                    if skipped
+                    else f"Ansible now reads {path}, which it skipped before."
+                )
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
         found = set()
@@ -386,21 +387,15 @@ def _includes(value: Any) -> Iterator[str | None]:
     for _, task in mappings(value):
         for key, setting in task.items():
             settings = [setting]
-            if key in ("action", "local_action") and isinstance(setting, str):
-                key, settings = _split_module(setting)
-            elif key == "module" and isinstance(setting, str):  # action: {module: include_role, name: web}
-                key, inline = _split_module(setting)
-                settings = [task, *inline]
+            if key in ("action", "local_action", "module") and isinstance(setting, str):
+                # action: {module: include_role, name: web} has settings beside the module too
+                beside = [task] if key == "module" else []
+                key, *inline = setting.split(maxsplit=1) or [""]
+                settings = [*beside, *inline]
             if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
                 # It can be named inline and under `args:`. Two different names ask.
                 named = {_task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
                 yield named.pop() if len(named) == 1 else None
-
-
-def _split_module(text: str) -> tuple[str, list[str]]:
-    """A module written with its settings, as in `include_role name=web`."""
-    module, *settings = text.split(maxsplit=1) or [""]
-    return module, settings
 
 
 def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
