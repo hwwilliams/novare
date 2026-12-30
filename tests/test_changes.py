@@ -161,6 +161,14 @@ def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):
     assert [item.reason for item in result.untied] == ["The group nobody has no hosts."]
 
 
+def test_a_group_setting_does_not_report_hosts_without_a_playbook(plan):
+    source = f"{INVENTORY}\nidle: {{hosts: {{{IDLE}: }}}}"
+    path = "inventory/group_vars/all.yml"
+    result = plan({path: "web_port: 81"}, {path: "web_port: 80", SOURCE: source})
+    assert {run.playbook for run in result.playbooks} == {BOOK}
+    assert not result.untied
+
+
 def test_role_templates_use_inventory_variables(plan):
     [run] = plan(
         {GROUP: "greeting: Hello"},

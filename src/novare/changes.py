@@ -216,8 +216,6 @@ class _Changes:
         connection = self.connection(changed, hosts)
         if connection:
             self.settings(path, hosts, CONNECTION)
-        else:
-            self.without_run(path, hosts - self.targets)
         cross_host = self.other_hosts(path, hosts)
         self.group_variables(path, hosts, changed - connection, cross_host)
 
