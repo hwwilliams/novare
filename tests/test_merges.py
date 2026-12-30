@@ -808,7 +808,7 @@ def test_skipped_change_asks_when_an_identical_host_returns(remote):
 
 
 def test_fetches_after_the_folder_it_started_in_is_deleted(remote, tmp_path, monkeypatch):
-    root, save, settings, queue = remote
+    _, save, settings, queue = remote
     save()
     gone = tmp_path / "gone"
     gone.mkdir()
