@@ -147,9 +147,9 @@ class Repo:
         if not (self.root / "requirements.yml").is_file():
             return {}, []
         content = self.load("requirements.yml") or {}
-        if isinstance(content, list):
-            content = {"roles": content}  # An older form of the file
-        listed = content.get("roles") or [] if isinstance(content, dict) else None
+        if not isinstance(content, dict):
+            content = {"roles": content}  # An older form of the file is a list of roles
+        listed = content.get("roles") or []
         if not _is_list_of((str, dict), listed):
             raise CannotRead("requirements.yml", "doesn't hold a list of roles")
         try:
