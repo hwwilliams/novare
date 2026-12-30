@@ -84,13 +84,8 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             used = set().union(*(names for names, _ in plays))
             old_used = set().union(*(names for hosts, names, _, _ in old if host in hosts))
             errors, allow = policy(host)
-            reasons = set(errors)
-            if change.impacts:
-                paths = {path for member, path, _ in change.impacts if member == host}
-                reasons.update(reason for member, _, reason in change.impacts if member == host and reason)
-            else:
-                paths = set(change.paths)
-                reasons.update(change.reasons)
+            paths = {path for member, path, _ in change.impacts if member == host}
+            reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}
             steps = versions.steps(paths, host, change.playbook, (old_used, used), reasons)
             for step in steps:
                 lifted = set(allow.get("all", [])) | set(allow.get(step.name, []))
@@ -99,17 +94,10 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
                 targets = [target for _, targets in plays for target in targets]
                 targets.extend(target for role in used & roles.keys() for target in roles[role].delegates)
                 reasons.update(_delegates(host, targets, policy))
-            groups[None if serial else bool(reasons)].append((host, reasons, steps))
+            groups[bool(reasons) and not serial].append((host, reasons, steps))
         for batch in groups.values():
-            reasons = tuple(sorted(set().union(*(reason for _, reason, _ in batch))))
-            steps = tuple(sorted(set().union(*(step for _, _, step in batch))))
-            runs.append(
-                Run(
-                    change.playbook,
-                    tuple(item[0] for item in batch),
-                    "ask" if reasons else "auto",
-                    reasons,
-                    steps,
-                )
-            )
+            hosts, reasons, steps = zip(*batch, strict=True)
+            reasons = tuple(sorted(set().union(*reasons)))
+            steps = tuple(sorted(set().union(*steps)))
+            runs.append(Run(change.playbook, hosts, "ask" if reasons else "auto", reasons, steps))
     return tuple(runs)
