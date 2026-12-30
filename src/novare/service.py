@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from novare.commits import GitReadError
 from novare.merges import MergeError, check_merges
-from novare.queue import Queue, QueueError
+from novare.queue import Queue, QueuedRun, QueueError
 from novare.repo import CannotRead
 from novare.runner import RunError, run_playbook
 from novare.settings import Settings
@@ -33,14 +33,15 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
 def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]) -> tuple[bool, str | None]:
     """Plan any new merge and run the next playbook.
 
-    Returns whether a playbook ran, and what stopped Novare from going ahead, if anything did.
+    Returns whether to check again at once, and what stopped Novare from going ahead, if anything did.
     """
     try:
         _remove_old_logs(settings)
         # No playbook of ours is running here, so a run still marked as running was interrupted.
         if interrupted := queue.recover():
             say(f"Run #{interrupted.id} was interrupted.")
-        check_merges(settings, queue)
+        if check_merges(settings, queue) is None:
+            return True, None  # Plan the newest commit again before anything starts
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
         if problem := queue.problem():
             return False, f"Nothing will deploy until {problem.commit[:12]} is fixed:\n{problem.text}"
@@ -52,11 +53,31 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
             code, failure = run_playbook(settings, run, lock), None
         except (RunError, OSError) as err:
             code, failure = None, str(err)
-        done = queue.finish(run.id, code, failure=failure)
+        done = _save_result(settings, queue, run.id, code, failure, say)
         say(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else ""))
         return True, None
     except (MergeError, QueueError, CannotRead, GitReadError, OSError) as err:
         return False, str(err)
+
+
+def _save_result(
+    settings: Settings,
+    queue: Queue,
+    run_id: int,
+    code: int | None,
+    failure: str | None,
+    say: Callable[[str], None],
+) -> QueuedRun:
+    """Keep trying. Going on would mark the run as interrupted and could run its playbook again."""
+    said = False
+    while True:
+        try:
+            return queue.finish(run_id, code, failure=failure)
+        except QueueError as err:
+            if not said:
+                say(f"Can't save the result of run #{run_id}. Trying again. {err}")
+                said = True
+            time.sleep(settings.check_every)
 
 
 def _remove_old_logs(settings: Settings) -> None:

@@ -47,6 +47,7 @@ To see what a machine should be, you open one file. It also means a deploy is al
 - A host with two jobs has one playbook that lists both roles.
 - A playbook can hold several plays, as long as no other playbook targets the same hosts.
 - A host in the inventory without a playbook is fine. Novare leaves it alone.
+- A host's name can't start or end with a space, or hold a line break.
 
 ### 2. Playbooks only list roles
 

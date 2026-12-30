@@ -23,7 +23,7 @@ data = "data"
 | Setting | Default | What it does |
 |---|---|---|
 | `repo` | | The address of your Ansible repo: HTTPS, SSH or a local path |
-| `data` | | The folder for Novare's copy of the repo, its queue and the output of runs |
+| `data` | | The folder for Novare's copy of the repo, its queue and the output of runs. Its path can't hold a colon |
 | `branch` | `main` | The branch to deploy |
 | `ssh_key` | | The key that fetches the repo. Your SSH settings don't apply when it's set |
 | `check_every` | `60` | Seconds between checks for a new merge |

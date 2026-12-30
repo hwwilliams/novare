@@ -15,6 +15,8 @@ from novare.repo import CannotRead, Repo
 from novare.service import serve
 from novare.settings import SettingsError, load_settings
 
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
 
 def main(args: list[str] | None = None) -> int:
     """Returns 0 when all is well, 1 when the repo has problems, and 2 when the command can't run."""
@@ -54,19 +56,25 @@ def run_check(options: argparse.Namespace) -> int:
 
 def run_serve(options: argparse.Namespace) -> int:
     settings = load_settings(options.settings)
-    # systemd and Docker stop a service with SIGTERM. Treat it like Ctrl+C, so the playbook is stopped too.
-    previous = signal.signal(signal.SIGTERM, _interrupt)
+    # systemd and Docker send SIGTERM, and a closed terminal sends SIGHUP. Treat them like Ctrl+C, so
+    # the playbook is stopped too.
+    previous = {number: signal.getsignal(number) for number in STOP_SIGNALS}
     try:
+        for number, handler in previous.items():
+            if handler != signal.SIG_IGN:  # nohup ignores SIGHUP on purpose
+                signal.signal(number, _interrupt)
         serve(settings, _say)
     except KeyboardInterrupt:
         _say("Stopped.")
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
     return 0
 
 
 def _interrupt(number, frame) -> None:
-    signal.signal(number, signal.SIG_IGN)  # A second signal must not cut the cleanup short
+    for other in STOP_SIGNALS:  # A second signal must not cut the cleanup short
+        signal.signal(other, signal.SIG_IGN)
     raise KeyboardInterrupt
 
 

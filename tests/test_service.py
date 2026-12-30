@@ -8,7 +8,7 @@ import pytest
 from conftest import git
 
 from novare import cli, service
-from novare.queue import Queue
+from novare.queue import Queue, QueueError
 from novare.runner import RunError
 from novare.service import step
 from novare.settings import Settings
@@ -149,3 +149,55 @@ def test_serve_stops_cleanly_on_sigterm(tmp_path, monkeypatch, capsys):
 def test_serve_reports_bad_settings(tmp_path, capsys):
     assert cli.main(["serve", str(tmp_path / "missing.toml")]) == 2
     assert "Can't read the settings" in capsys.readouterr().err
+
+
+def test_nothing_starts_until_the_newest_commit_is_planned(deploy, monkeypatch):
+    commit, settings, queue = deploy
+    commit()
+    monkeypatch.setattr(service, "check_merges", lambda *args: None)
+    monkeypatch.setattr(queue, "start_next", lambda: pytest.fail("A run started"))
+    with queue.service() as lock:
+        assert step(settings, queue, lock, str) == (True, None)
+
+
+def test_keeps_a_result_until_it_can_be_saved(deploy, monkeypatch):
+    commit, settings, queue = deploy
+    first = commit()
+    finish, attempts, ran, said = queue.finish, [], [], []
+
+    def locked(*args, **kwargs):
+        attempts.append(args)
+        if len(attempts) < 3:
+            raise QueueError("The queue is locked.")
+        return finish(*args, **kwargs)
+
+    monkeypatch.setattr(queue, "finish", locked)
+    monkeypatch.setattr(service, "run_playbook", lambda *args: ran.append(1) or 0)
+    monkeypatch.setattr(service, "time", SimpleNamespace(time=time.time, sleep=lambda seconds: None))
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        change(commit, first)
+        assert step(settings, queue, lock, said.append) == (True, None)
+    assert (len(attempts), ran) == (3, [1])
+    assert said[1:] == ["Can't save the result of run #1. Trying again. The queue is locked.", "Run #1 done."]
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_a_second_signal_cannot_cut_the_cleanup_short(tmp_path, monkeypatch, number):
+    config = tmp_path / "settings.toml"
+    config.write_text('repo = "none"\ndata = "data"')
+    cleaned = []
+
+    def serve(settings, say):
+        try:
+            signal.raise_signal(number)
+        finally:
+            for again in cli.STOP_SIGNALS:
+                signal.raise_signal(again)
+            cleaned.append(True)
+
+    monkeypatch.setattr(cli, "serve", serve)
+    previous = [signal.getsignal(each) for each in cli.STOP_SIGNALS]
+    assert cli.main(["serve", str(config)]) == 0
+    assert cleaned == [True]
+    assert [signal.getsignal(each) for each in cli.STOP_SIGNALS] == previous

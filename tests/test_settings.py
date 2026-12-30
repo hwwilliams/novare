@@ -55,6 +55,7 @@ def test_addresses_and_custom_settings(tmp_path, address):
         ('repo = "local"\ndata = "data"\ncheck_every = true', "check_every"),
         ('repo = "local"\ndata = "data"\ncheck_every = 10.5', "check_every"),
         ('repo = "local"\ndata = "data"\nextra = 1', "extra"),
+        ('repo = "local"\ndata = "a:b"', "data"),
         ('repo = "local"\ndata = "data"\nvault_password_file = ""', "vault_password_file"),
         ('repo = "local"\ndata = "data"\ntime_limit_minutes = 0', "time_limit_minutes"),
         ('repo = "local"\ndata = "data"\nkeep_logs_days = 1.5', "keep_logs_days"),

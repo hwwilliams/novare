@@ -653,13 +653,15 @@ class Queue:
         with _connect(self.path) as db:
             return db.execute("SELECT planned FROM state").fetchone()[0]
 
-    def set_problem(self, commit: str, text: str, *, revision: int | None = None) -> None:
+    def set_problem(self, commit: str, text: str, *, revision: int | None = None) -> bool:
+        """Returns False when the queue changed after that revision, so nothing was saved."""
         with _connect(self.path, write=True) as db:
-            db.execute(
+            saved = db.execute(
                 "UPDATE state SET problem_commit = ?, problem_text = ? "
                 "WHERE revision = coalesce(?, revision)",
                 (commit, text, revision),
             )
+            return saved.rowcount > 0
 
     def clear_problem(self) -> None:
         with _connect(self.path, write=True) as db:

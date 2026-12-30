@@ -1,6 +1,7 @@
 import os
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from conftest import git
@@ -62,7 +63,7 @@ def test_runs_the_commit_on_only_its_hosts(deploy, tmp_path):
     assert code == 0, log
     assert f"ran on {FIRST} hello" in log
     assert SECOND not in log
-    assert not (tmp_path / "data" / "checkout").exists()
+    assert not list((tmp_path / "data").glob("novare-run-*"))
     assert (tmp_path / "data" / "logs" / "1.log").stat().st_mode & 0o777 == 0o600
 
 
@@ -105,49 +106,129 @@ def test_stops_a_run_at_its_time_limit(deploy, monkeypatch, tmp_path):
     assert "time limit" in (tmp_path / "data" / "logs" / "1.log").read_text()
 
 
-def test_installs_requirements_once_for_each_version(deploy, monkeypatch, tmp_path):
+@pytest.fixture
+def galaxy(monkeypatch):
+    """Stand in for ansible-galaxy and record what it was asked to install."""
     installs = []
     run_ansible = runner._ansible
 
-    def ansible(args, *rest):
-        if args[0] == "galaxy":
-            installs.append(args[1])
-            return 0
-        return run_ansible(args, *rest)
+    def ansible(args, folder, env, *rest):
+        if args[0] != "galaxy":
+            return run_ansible(args, folder, env, *rest)
+        installs.append((args[1], env["ANSIBLE_COLLECTIONS_PATH"] == args[-1]))
+        return 0
 
     monkeypatch.setattr(runner, "_ansible", ansible)
-    code, log = deploy({"requirements.yml": "roles: []"})
-    assert code == 0, log
-    assert installs == ["role", "collection"]
+    return installs
+
+
+REQUIREMENTS = "roles: [{name: example.role}]\ncollections: [{name: example.stuff}]\n"
+
+
+def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     data = tmp_path / "data"
-    settings = Settings("unused", data)
+    older = data / "novare-requirements" / "older"
+    older.mkdir(parents=True)
+    (data / "requirements" / "mine").mkdir(parents=True)
+    code, log = deploy({"requirements.yml": REQUIREMENTS})
+    assert code == 0, log
+    # Each install sees only its own target, so nothing elsewhere counts as installed.
+    assert galaxy == [("role", True), ("collection", True)]
+    assert not older.exists() and (data / "requirements" / "mine").exists()
+    folder = tmp_path / "repo-copy"
+    folder.mkdir()
+    (folder / "requirements.yml").write_text(REQUIREMENTS)
     with (tmp_path / "log").open("w") as output:
-        folder = tmp_path / "repo-copy"
-        folder.mkdir()
-        (folder / "requirements.yml").write_text("roles: []")
-        runner._install(settings, folder, {}, output, 0, 0)
-    assert installs == ["role", "collection"]
-    assert [path.name for path in (data / "requirements").iterdir() if path.name.startswith("novare-")] == []
+        runner._install(Settings("unused", data), folder, {}, output, 0, 0)
+    assert len(galaxy) == 2
+
+
+@pytest.mark.parametrize(
+    ("requirements", "installed"),
+    [("# none yet\n", []), ("---\n", []), ("[]", []), ("roles: []", []), ("[example.role]", ["role"])],
+)
+def test_installs_only_what_is_listed(deploy, galaxy, requirements, installed):
+    code, log = deploy({"requirements.yml": requirements})
+    assert code == 0, log
+    assert [kind for kind, _ in galaxy] == installed
 
 
 def test_a_failed_install_stops_the_run(deploy, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "_ansible", lambda *args: 1)
     with pytest.raises(RunError, match="roles"):
-        deploy({"requirements.yml": "roles: []"})
-    assert list((tmp_path / "data" / "requirements").iterdir()) == []
+        deploy({"requirements.yml": REQUIREMENTS})
+    assert list((tmp_path / "data" / "novare-requirements").iterdir()) == []
 
 
-def test_the_older_requirements_form_installs_only_roles(deploy, monkeypatch):
-    installs = []
+def test_the_repos_own_role_wins_over_an_installed_one(deploy, monkeypatch):
     run_ansible = runner._ansible
 
     def ansible(args, *rest):
-        if args[0] == "galaxy":
-            installs.append(args[1])
-            return 0
-        return run_ansible(args, *rest)
+        if args[0] != "galaxy":
+            return run_ansible(args, *rest)
+        tasks = Path(args[-1]) / "greet" / "tasks"
+        tasks.mkdir(parents=True)
+        (tasks / "main.yml").write_text("- debug: {msg: installed copy}")
+        return 0
 
     monkeypatch.setattr(runner, "_ansible", ansible)
-    code, log = deploy({"requirements.yml": "[]"})
+    code, log = deploy(
+        {
+            "requirements.yml": "roles: [{name: greet}]",
+            "roles/greet/tasks/main.yml": "- debug: {msg: repo copy}",
+            "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [greet]\n",
+        }
+    )
     assert code == 0, log
-    assert installs == ["role"]
+    assert "repo copy" in log and "installed copy" not in log
+
+
+def test_repo_settings_cannot_leave_the_run_without_hosts(deploy):
+    code, log = deploy({"ansible.cfg": "[inventory]\nenable_plugins = ini\n"})
+    assert code == 0, log
+    assert f"ran on {FIRST}" in log
+
+
+def test_a_data_folder_with_spaces_and_commas(deploy, tmp_path):
+    (tmp_path / "data").rename(tmp_path / "moved")
+    data = tmp_path / "my data, here"
+    data.mkdir()
+    (tmp_path / "data").symlink_to(data)
+    code, log = deploy(data=data)
+    assert code == 0, log
+    assert f"ran on {FIRST}" in log
+
+
+def test_leftovers_that_cannot_be_deleted_do_not_fail_runs(deploy, tmp_path):
+    stuck = tmp_path / "data" / "novare-run-old" / "stuck"
+    stuck.mkdir(parents=True)
+    (stuck / "file").touch()
+    stuck.chmod(0o500)
+    try:
+        code, log = deploy()
+        assert code == 0, log
+    finally:
+        stuck.chmod(0o700)
+
+
+def test_the_time_limit_stops_a_task_that_ignores_sigterm(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "STOP_AFTER", 1)
+    pid = tmp_path / "pid"
+    (tmp_path / "hang.yml").write_text(
+        "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+        f"    - shell: \"trap '' TERM; echo $$ > {pid}; sleep 60; true\"\n"
+    )
+    env = dict(runner.USER_ENVIRONMENT)
+    with (
+        (tmp_path / "log").open("w") as log,
+        (tmp_path / "lock").open("w") as lock,
+        pytest.raises(RunError, match="time limit"),
+    ):
+        deadline = runner.time.monotonic() + 8
+        runner._ansible(["playbook", "hang.yml"], tmp_path, env, log, deadline, lock.fileno())
+    state = Path(f"/proc/{int(pid.read_text())}/stat")
+    for _ in range(50):
+        if not state.exists() or state.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            return
+        runner.time.sleep(0.1)
+    pytest.fail("The task is still running")

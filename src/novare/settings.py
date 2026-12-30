@@ -70,9 +70,13 @@ def load_settings(path: Path) -> Settings:
     def local(key: str) -> Path | None:
         return anchor / Path(defaults[key]).expanduser() if defaults[key] is not None else None
 
+    data = anchor / Path(values["data"]).expanduser()
+    if ":" in str(data):  # Ansible reads it as the end of one folder in a list
+        raise SettingsError("The data setting can't point to a folder with a colon in its path.")
+
     return Settings(
         repo,
-        anchor / Path(values["data"]).expanduser(),
+        data,
         defaults["branch"],
         local("ssh_key"),
         defaults["check_every"],
