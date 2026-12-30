@@ -49,7 +49,7 @@ def deploy(tmp_path, history):
         queue = Queue(data / "queue.db")
         queue.set_paused(False)
         with queue.service() as lock:
-            queue.add_merge(commit, [PlannedRun(Run("playbooks/app.yml", hosts, "auto", (), ()), commit, ())])
+            queue.add_merge(commit, [PlannedRun(Run("playbooks/app.yml", hosts, (), ()), commit, ())])
             run = queue.start_next()
             settings = replace(Settings(str(root), data), **changes)
             code = run_playbook(settings, run, lock)

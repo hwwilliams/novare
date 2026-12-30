@@ -19,9 +19,12 @@ ALLOW_REASONS = VERSION_REASONS | {DELEGATED}
 class Run:
     playbook: str
     hosts: tuple[str, ...]
-    policy: str
     reasons: tuple[str, ...]
     steps: tuple[VersionStep, ...]
+
+    @property
+    def policy(self) -> str:
+        return "ask" if self.reasons else "auto"
 
 
 def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
@@ -122,7 +125,6 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
                 Run(
                     change.playbook,
                     tuple(item[0] for item in batch),
-                    "ask" if reasons else "auto",
                     reasons,
                     steps,
                 )

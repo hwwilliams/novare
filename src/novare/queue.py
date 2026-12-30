@@ -14,7 +14,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 6
+VERSION = 7
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -28,7 +28,6 @@ CREATE TABLE runs (
     id INTEGER PRIMARY KEY, position INTEGER, merge_id INTEGER NOT NULL REFERENCES merges,
     commit_id TEXT NOT NULL,
     base TEXT NOT NULL, playbook TEXT NOT NULL, hosts TEXT NOT NULL, critical_hosts TEXT NOT NULL,
-    policy TEXT NOT NULL CHECK (policy IN ('auto', 'ask')),
     reasons TEXT NOT NULL, steps TEXT NOT NULL, paths TEXT NOT NULL,
     status TEXT NOT NULL
         CHECK (status IN ('waiting', 'ready', 'running', 'done', 'failed', 'skipped', 'replaced')),
@@ -86,6 +85,10 @@ class QueuedRun(Run):
     @property
     def plan_reasons(self) -> tuple[str, ...]:
         return tuple(reason for reason in self.reasons if not reason.endswith(CRITICAL))
+
+    @property
+    def policy(self) -> str:
+        return "ask" if self.plan_reasons else "auto"  # A critical failure's line isn't a policy
 
     @property
     def target(self) -> str:
@@ -373,7 +376,6 @@ class Queue:
                     if ask:
                         remainder = replace(
                             remainder,
-                            policy="ask",
                             reasons=tuple(dict.fromkeys((*old.plan_reasons, ask_kept))),
                             status="waiting",
                             approved_by=None,

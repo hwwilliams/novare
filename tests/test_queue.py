@@ -21,7 +21,7 @@ SHARED = "roles/base/tasks/main.yml"
 
 def plan(*hosts, policy="auto", playbook="playbooks/app.yml", paths=(SHARED,), steps=()):
     reasons = ("The host's policy is ask.",) if policy == "ask" else ()
-    return PlannedRun(Run(playbook, hosts, policy, reasons, steps), "base", paths)
+    return PlannedRun(Run(playbook, hosts, reasons, steps), "base", paths)
 
 
 @pytest.fixture
@@ -126,6 +126,7 @@ def test_critical_failure_holds_until_every_host_finishes_or_is_skipped(queue):
     assert rest.run.reasons == ()
     assert (fix.run.status, fix.run.follows, fix.blocking_reason) == ("waiting", first.id, None)
     assert fix.run.reasons == (f"Run #{first.id} {CRITICAL}",)
+    assert fix.run.policy == "auto"  # The line about the failure isn't the host's policy
     assert f"#{first.id}" in other.blocking_reason
     queue.approve(fix.run.id, "operator")
     queue.finish(queue.start_next().id, 0)
@@ -462,7 +463,7 @@ def test_pending_and_skipped_new_hosts_keep_their_initial_base(queue):
 
 def test_rewritten_history_reason_is_saved(queue):
     reason = "The branch history was rewritten."
-    queue.add_merge("first", [PlannedRun(Run("playbooks/app.yml", (APP,), "ask", (reason,), ()), "base", ())])
+    queue.add_merge("first", [PlannedRun(Run("playbooks/app.yml", (APP,), (reason,), ()), "base", ())])
     assert queue.snapshot().opened[0].run.reasons == (reason,)
 
 

@@ -164,7 +164,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     }
     candidates = _ask(candidates, reverted, REVERTED)
     for host in sorted((failed_paths.keys() & targets.keys()) - reached):
-        candidates.append((Run(targets[host], (host,), "ask", (REVERTED,), ()), bases.get(host, planned)))
+        candidates.append((Run(targets[host], (host,), (REVERTED,), ()), bases.get(host, planned)))
         paths[host].update(failed_paths[host])
 
     # A skipped change comes back only when a later one reaches the same host.
@@ -223,7 +223,7 @@ def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str
         rest = tuple(host for host in run.hosts if host not in chosen)
         if asking:
             reasons = (*run.reasons, reason)
-            asked.append((replace(run, hosts=asking, policy="ask", reasons=reasons), base))
+            asked.append((replace(run, hosts=asking, reasons=reasons), base))
         if rest:
             asked.append((replace(run, hosts=rest), base))
     return asked
