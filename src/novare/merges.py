@@ -183,14 +183,11 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     }
     candidates = _ask(candidates, repo.inventory.hosts if rewritten else rewritten_hosts, REWRITTEN)
 
-    serial_asks = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
-    others = {
-        host
-        for run, _ in candidates
-        if run.policy == "auto" and run.playbook in serial_asks
-        for host in run.hosts
-    }
-    candidates = _ask(candidates, others, SERIAL)
+    asking = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
+    candidates = [
+        (replace(run, reasons=(SERIAL,)) if run.policy == "auto" and run.playbook in asking else run, base)
+        for run, base in candidates
+    ]
 
     planned_for = {host: run for run, _ in candidates for host in run.hosts}
     keep = set()

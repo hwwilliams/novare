@@ -23,8 +23,13 @@ class Run:
     steps: tuple[VersionStep, ...]
 
     @property
+    def plan_reasons(self) -> tuple[str, ...]:
+        """Why the plan asks for approval. A queued run can carry more lines than these."""
+        return self.reasons
+
+    @property
     def policy(self) -> str:
-        return "ask" if self.reasons else "auto"
+        return "ask" if self.plan_reasons else "auto"
 
 
 def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:

@@ -87,10 +87,6 @@ class QueuedRun(Run):
         return tuple(reason for reason in self.reasons if not reason.endswith(CRITICAL))
 
     @property
-    def policy(self) -> str:
-        return "ask" if self.plan_reasons else "auto"  # A critical failure's line isn't a policy
-
-    @property
     def target(self) -> str:
         """What runs where, for a line that describes the run."""
         return f"{self.playbook} on {', '.join(self.hosts)} ({self.commit[:12]})"
