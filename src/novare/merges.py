@@ -158,7 +158,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
 
     with ExitStack() as files:
         try:
-            repo = files.enter_context(read_commit(root, tip, scratch=settings.data))
+            repo = files.enter_context(read_commit(root, tip))
             problems = check(repo)
         except CannotRead as err:
             trouble = str(err)
@@ -207,7 +207,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     paths = defaultdict(set)
     candidates = []
     for base, hosts in sorted(groups.items()):
-        with read_commit(root, base, scratch=root.parent) as before:
+        with read_commit(root, base) as before:
             changes = find_changes(before, repo, changed(base))
             comparisons[base] = changes
             playbooks = tuple(
@@ -223,7 +223,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
 
     def compare(base):
         if base not in comparisons:
-            with read_commit(root, base, scratch=root.parent) as before:
+            with read_commit(root, base) as before:
                 comparisons[base] = find_changes(before, repo, changed(base))
         return comparisons[base]
 

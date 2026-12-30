@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,25 +30,17 @@ def read_commits(root: Path, before: str, after: str) -> Iterator[CommitChanges]
     """The repos and paths between two revisions, valid inside the with block."""
     found = run_git(None, "-C", str(root), "rev-parse", "--absolute-git-dir")
     git_dir = Path(os.fsdecode(found.removesuffix(b"\n")))
-    old = _commit(git_dir, before)
-    new = _commit(git_dir, after)
-    paths = _changed_paths(git_dir, old, new)
-    with TemporaryDirectory(prefix="novare-") as folder:
-        first, second = Path(folder) / "before", Path(folder) / "after"
-        _unpack(git_dir, old, first)
-        _unpack(git_dir, new, second)
-        yield CommitChanges(Repo(first), Repo(second), paths)
+    old, new = _commit(git_dir, before), _commit(git_dir, after)
+    with read_commit(git_dir, old) as first, read_commit(git_dir, new) as second:
+        yield CommitChanges(first, second, _changed_paths(git_dir, old, new))
 
 
 @contextmanager
-def read_commit(git_dir: Path, revision: str, *, scratch: Path) -> Iterator[Repo]:
-    """Read one commit from the bare clone. The files live inside the with block."""
-    commit = run_git(git_dir, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
-    commit = commit.strip().decode()
-    with TemporaryDirectory(prefix="novare-", dir=scratch) as folder:
-        tree = Path(folder) / "tree"
-        _unpack(git_dir, commit, tree)
-        yield Repo(tree)
+def read_commit(git_dir: Path, commit: str) -> Iterator[Repo]:
+    """The repo at one commit, by its full ID, valid inside the with block."""
+    with TemporaryDirectory(prefix="novare-") as folder:
+        _unpack(git_dir, commit, Path(folder))
+        yield Repo(Path(folder))
 
 
 def _changed_paths(git_dir: Path, old: str, new: str) -> tuple[str, ...]:
@@ -57,11 +50,9 @@ def _changed_paths(git_dir: Path, old: str, new: str) -> tuple[str, ...]:
 
 def _commit(git_dir: Path, revision: str) -> str:
     try:
-        if not revision or "\0" in revision:
-            raise CannotRead(git_dir, "needs a revision")
         commit = run_git(git_dir, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
         return commit.strip().decode()
-    except (CannotRead, GitError) as err:
+    except GitError as err:
         raise CannotRead(repr(revision), "doesn't name a commit Git can read") from err
 
 
@@ -93,7 +84,6 @@ def run_git(
 
 
 def _unpack(git_dir: Path, commit: str, folder: Path) -> None:
-    folder.mkdir()
     files = []
     entries = run_git(git_dir, "ls-tree", "-rz", "--full-tree", commit)
     for entry in entries.split(b"\0")[:-1]:
@@ -124,16 +114,10 @@ def _is_read(parts: list[str]) -> bool:
 
 def _contents(git_dir: Path, blobs: list[bytes]) -> Iterator[bytes]:
     """Every file's content from one Git command, because one command per file is slow."""
-    output = run_git(git_dir, "cat-file", "--batch", stdin=b"".join(blob + b"\n" for blob in blobs))
-    at = 0
+    output = BytesIO(run_git(git_dir, "cat-file", "--batch", stdin=b"".join(blob + b"\n" for blob in blobs)))
     for blob in blobs:
-        end = output.find(b"\n", at)
-        header = output[at:end].split() if end >= 0 else []
-        if len(header) != 3 or header[:2] != [blob, b"blob"] or not header[2].isdigit():
+        header = output.readline().split()  # The ID, the type and the size
+        if header[1:2] != [b"blob"]:
             raise GitError(f"Git has no content for {blob.decode()}.")
-        start = end + 1
-        stop = start + int(header[2])
-        if output[stop : stop + 1] != b"\n":
-            raise GitError(f"Git returned incomplete content for {blob.decode()}.")
-        yield output[start:stop]
-        at = stop + 1
+        yield output.read(int(header[2]))
+        output.readline()

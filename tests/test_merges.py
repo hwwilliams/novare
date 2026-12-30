@@ -1,4 +1,5 @@
 import subprocess
+import tempfile
 from dataclasses import replace
 from itertools import count
 from json import dumps
@@ -738,6 +739,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
         before = queue.snapshot(), queue.history()
         for failure in ("timeout", "git", "blob", "write", "marker", "inventory", "stat"):
             with monkeypatch.context() as patch:
+                patch.setattr(tempfile, "tempdir", str(settings.data))  # So the files to fail are under it
                 patch.setattr(subprocess, "run", run)
                 patch.setattr(Path, "open", open_file)
                 patch.setattr(Path, "stat", stat)

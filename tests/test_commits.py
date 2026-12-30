@@ -25,7 +25,7 @@ def test_revisions_rename_and_cleanup(history):
         assert change.before.load(old) == change.after.load(new) == {"setting": "before"}
         assert (change.after.root / "unchanged").read_bytes() == b"\xff"
         assert not (change.after.root / "untracked").exists()
-        folder = change.after.root.parent
+        folder = change.after.root
     assert not folder.exists()
 
 
@@ -43,7 +43,7 @@ def test_cleans_up_if_the_reader_fails(history):
     save()
     with pytest.raises(RuntimeError, match="Reader failed"), read_commits(root, "HEAD", "HEAD") as change:
         assert change.paths == ()
-        folder = change.before.root.parent
+        folder = change.before.root
         raise RuntimeError("Reader failed")
     assert not folder.exists()
 
