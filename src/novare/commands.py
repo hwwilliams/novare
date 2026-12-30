@@ -105,12 +105,14 @@ def log(settings: Settings, queue: Queue, run_id: int) -> None:
 
 def approve(queue: Queue, run_id: int) -> None:
     run = queue.approve(run_id, _who())
-    say(f"Approved run #{run.id}. {_when_it_starts(queue, run.id)}")
+    say(f"Approved run #{run.id}.")
+    status(queue)
 
 
 def retry(queue: Queue, run_id: int) -> None:
     run = queue.retry(run_id)
-    say(f"Run #{run_id} is queued again as run #{run.id}. {_when_it_starts(queue, run.id)}")
+    say(f"Run #{run_id} is queued again as run #{run.id}.")
+    status(queue)
 
 
 def skip(queue: Queue, run_id: int) -> None:
@@ -131,19 +133,6 @@ def pause(queue: Queue) -> None:
 def resume(queue: Queue) -> None:
     queue.set_paused(False)
     status(queue)
-
-
-def _when_it_starts(queue: Queue, run_id: int) -> str:
-    """Say what still stands between a ready run and its start."""
-    now = queue.snapshot()
-    if now.paused:
-        return "It starts after `novare resume`."
-    if now.problem:
-        return f"It's held until {now.problem.commit[:12]} is fixed."
-    for item in now.opened:
-        if item.run.id == run_id and item.blocking_reason:
-            return f"It's held: {item.blocking_reason}"
-    return "`novare serve` starts it when its turn comes."
 
 
 def say(line: str) -> None:

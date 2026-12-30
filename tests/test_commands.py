@@ -93,7 +93,7 @@ def test_approves_a_waiting_run(deploy, novare, monkeypatch):  # noqa: F811
     assert run_step(deploy, monkeypatch) == (False, None)
     monkeypatch.setattr("getpass.getuser", lambda: "operator")
     code, out = novare("approve", 1)
-    assert code == 0 and "when its turn comes" in out
+    assert code == 0 and out.startswith("Approved run #1.\nDeploys are on.") and "#1 ready" in out
     assert queue.find_run(1).approved_by == "operator"
     assert "Approved by operator" in novare("show", 1)[1]
     code, out = novare("approve", 1)
@@ -109,7 +109,7 @@ def test_retries_and_skips_a_failed_run(deploy, novare, monkeypatch):  # noqa: F
     _, out = novare("status")
     assert "#1 failed" in out and "exited with code 4" in out
     code, out = novare("retry", 1)
-    assert code == 0 and "queued again as run #2" in out
+    assert code == 0 and "queued again as run #2." in out and "#2 ready" in out
     queue.set_paused(True)
     assert "never started" in novare("log", 2)[1]
     run_id = queue.snapshot().opened[0].run.id
@@ -125,7 +125,9 @@ def test_says_what_holds_an_approved_run(deploy, novare):  # noqa: F811
     with queue.service() as lock:
         step(settings, queue, lock, str)
     assert "Nothing will deploy until" in novare("status")[1]
-    assert "It's held until" in novare("approve", 1)[1]
+    queue.set_paused(True)
+    out = novare("approve", 1)[1]  # Everything that holds the run, not only the first thing
+    assert "Paused" in out and "Nothing will deploy until" in out
 
 
 def test_lost_output_and_unknown_runs(deploy, novare, monkeypatch):  # noqa: F811
