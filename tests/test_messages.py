@@ -62,12 +62,17 @@ def test_a_failure_is_tried_until_it_is_sent(deploy, telegram, monkeypatch):  # 
     queue = deploy[2]
     plan_change(deploy)
     run_step(deploy, monkeypatch, code=4)
-    messenger = telegram.messenger()
+    now = [0]
+    messenger = telegram.messenger(clock=lambda: now[0])
     telegram.error = urllib.error.URLError(f"no route to {TOKEN}")
     messenger.send_runs(queue)
+    now[0] = 60
     messenger.send_runs(queue)
     assert telegram.said == ["Can't reach Telegram. Trying again later."]
     telegram.error = None
+    messenger.send_runs(queue)  # too soon after the last try
+    assert telegram.sent == []
+    now[0] = 120
     queue.retry(1)  # The failure is still news after its run is replaced.
     messenger.send_runs(queue)
     messenger.send_runs(queue)

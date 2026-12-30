@@ -100,6 +100,11 @@ class QueuedRun(Run):
         return self.reasons[: len(self.reasons) - len(self.critical_failures)]
 
     @property
+    def target(self) -> str:
+        """What runs where, for a line that describes the run."""
+        return f"{self.playbook} on {', '.join(self.hosts)} ({self.commit[:12]})"
+
+    @property
     def critical(self) -> bool:
         return bool(self.critical_hosts)
 
@@ -750,12 +755,11 @@ class Queue:
             row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return _run(row) if row is not None else None
 
-    def unsent(self) -> tuple[tuple[str, QueuedRun], ...]:
+    def unsent(self) -> tuple[QueuedRun, ...]:
         """Each run that waits for approval or failed lately, and hasn't had that message."""
         with _connect(self.path) as db:
             rows = db.execute(
-                """SELECT CASE WHEN status = 'waiting' THEN 'approval' ELSE 'failure' END AS kind, id
-                   FROM runs
+                """SELECT * FROM runs
                    WHERE (status = 'waiting'
                           OR (status IN ('failed', 'replaced') AND failure IS NOT NULL
                               AND failure_origin IS NULL AND ended_at >= ?))
@@ -763,8 +767,8 @@ class Queue:
                        CASE WHEN runs.status = 'waiting' THEN 'approval' ELSE 'failure' END)
                    ORDER BY id""",
                 (self._clock() - NEWS_FOR,),
-            ).fetchall()
-            return tuple((row["kind"], _find(db, row["id"])) for row in rows)
+            )
+            return tuple(map(_run, rows))
 
     def mark_sent(self, run_id: int, kind: str) -> None:
         with _connect(self.path, write=True) as db:

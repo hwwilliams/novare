@@ -12,6 +12,8 @@ from novare.queue import Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
 PROBLEM_AFTER = 5 * 60
+# A send that fails can hold up a deploy until its timeout, so don't try at every check.
+RETRY_AFTER = 60
 # Telegram refuses a message over 4096 characters.
 LONGEST = 4000
 
@@ -33,6 +35,7 @@ class Messenger:
         self._say = say
         self._clock = clock
         self._failing = False
+        self._retry_at = 0.0
         self._problem_since: float | None = None
         self._problem_sent = False
 
@@ -41,12 +44,13 @@ class Messenger:
         if self._settings.telegram_chat_id is None:
             return
         try:
-            for kind, run in queue.unsent():
+            for run in queue.unsent():
+                kind = "approval" if run.status == "waiting" else "failure"
                 if not self._try(_about(kind, run)):
                     return  # The rest wait, so a dead network costs one timeout
                 queue.mark_sent(run.id, kind)
-        except QueueError as err:
-            self._say(f"Can't read what to send. {err}")
+        except QueueError as err:  # A message that can't be marked would be sent again
+            self._hold(f"Can't keep track of messages. {err}")
 
     def watch(self, problem: str | None) -> None:
         """Send one message for a problem that lasts, until a check goes through again."""
@@ -61,23 +65,28 @@ class Messenger:
             self._problem_sent = self._try(f"Novare has been stuck for five minutes.\n{problem}")
 
     def _try(self, text: str) -> bool:
+        if self._clock() < self._retry_at:
+            return False
         try:
             send(self._settings, text)
         except MessageError as err:
-            if not self._failing:
-                self._say(f"{err} Trying again later.")
-            self._failing = True
+            self._hold(str(err))
             return False
         self._failing = False
         return True
 
+    def _hold(self, trouble: str) -> None:
+        if not self._failing:
+            self._say(f"{trouble} Trying again later.")
+        self._failing = True
+        self._retry_at = self._clock() + RETRY_AFTER
+
 
 def _about(kind: str, run: QueuedRun) -> str:
-    where = f"{run.playbook} on {', '.join(run.hosts)} ({run.commit[:12]})"
     if kind == "approval":
         why = "\n".join(run.reasons)
-        return f"Run #{run.id} needs your approval: {where}\n{why}\nSee it with `novare show`."
-    return f"Run #{run.id} failed: {where}\n{run.failure}\nRead its output with `novare log`."
+        return f"Run #{run.id} needs your approval: {run.target}\n{why}\nSee it with `novare show`."
+    return f"Run #{run.id} failed: {run.target}\n{run.failure}\nRead its output with `novare log`."
 
 
 def send(settings: Settings, text: str) -> None:
