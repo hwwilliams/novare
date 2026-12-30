@@ -3,7 +3,6 @@
 import os
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
@@ -130,14 +129,16 @@ class Repo:
         self._check_inventory_links()
         inventory = InventoryManager(self._loader, parse=False)
         where = path or "inventory/"
+        display, warnings = Display(), []
+        display.warning = lambda msg, *args, **kwargs: warnings.append(msg)  # Instead of printing them
         try:
-            with _kept_warnings() as warnings:
-                for source in [path] if path else self.inventory_sources:
-                    inventory.parse_source(self._loader.path_dwim(source))
-                inventory.reconcile_inventory()
+            for source in [path] if path else self.inventory_sources:
+                inventory.parse_source(self._loader.path_dwim(source))
+            inventory.reconcile_inventory()
         except AnsibleError as err:
             raise CannotRead(where, f"can't be read: {_reason(err)}") from err
         finally:
+            del display.warning  # The class's own method is back
             if self._loader.io_error is not None:
                 error, self._loader.io_error = self._loader.io_error, None
                 raise error from None
@@ -197,17 +198,6 @@ class Repo:
         except (FileNotFoundError, NotADirectoryError):
             found = []
         return [p for p in found if hidden or not p.name.startswith(".")]
-
-
-@contextmanager
-def _kept_warnings() -> Iterator[list[str]]:
-    """Collects Ansible's warnings instead of printing them."""
-    display, kept = Display(), []
-    display.warning = lambda msg, *args, **kwargs: kept.append(msg)
-    try:
-        yield kept
-    finally:
-        del display.warning  # the class's own method is back
 
 
 def mappings(value: Any, path: tuple = ()) -> Iterator[tuple[tuple, dict]]:
