@@ -1,7 +1,6 @@
 """Fetches the branch and saves its newest deploy plan."""
 
 import os
-import re
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -11,7 +10,7 @@ from shlex import quote
 
 from novare.changes import Changes, _hosts, _inventory_variables, find_changes
 from novare.check import check
-from novare.commits import GitError, _changed_paths, read_commit, run_git
+from novare.commits import _changed_paths, read_commit, run_git
 from novare.plan import Run, make_plan
 from novare.queue import OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
@@ -20,7 +19,6 @@ from novare.settings import Settings
 BRANCH_REF = "refs/novare/branch"
 FETCH_REF = "refs/novare/fetched"
 REWRITE_REF = "refs/novare/rewrite"
-KEEP_REFS = "refs/novare/keep/"
 REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
@@ -87,19 +85,6 @@ def _rewritten(root: Path, before: str) -> bool:
     )
 
 
-def _pin(root: Path, commits: set[str]) -> None:
-    error = "Can't keep the commits the queue needs."
-    if any(not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) for commit in commits):
-        raise GitError(error)
-    refs = run_git(root, "for-each-ref", "--format=%(refname)", KEEP_REFS, error=error)
-    old = set(refs.decode().splitlines())
-    needed = {f"{KEEP_REFS}{commit}": commit for commit in commits}
-    commands = [f"delete {ref}" for ref in sorted(old - needed.keys())]
-    commands.extend(f"update {ref} {needed[ref]}" for ref in sorted(needed.keys() - old))
-    if commands:
-        run_git(root, "update-ref", "--stdin", stdin=("\n".join(commands) + "\n").encode(), error=error)
-
-
 def _critical(repo: Repo) -> set[str]:
     critical = set()
     for host in repo.inventory.hosts.values():
@@ -125,11 +110,6 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
         for host, run in state.skipped.items()
         if state.deployed.get(host, run.base) == run.base
     }
-    needed = {tip, *state.deployed.values(), *state.pending.values(), *skipped.values()}
-    needed.update(commit for item in opened for commit in (item.run.commit, item.run.base))
-    if planned is not None:
-        needed.add(planned)
-    _pin(root, needed)
     if tip == planned:
         if problem is not None:  # The branch went back to the commit that's already planned
             queue.clear_problem()

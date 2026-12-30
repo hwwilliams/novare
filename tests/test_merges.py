@@ -92,7 +92,6 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(remote, monkey
     assert queue.history() == ()
     assert git(bare, "rev-parse", "--is-bare-repository") == "true"
     assert git(bare, "for-each-ref", "--format=%(refname)", "refs/tags", "refs/heads") == ""
-    assert git(bare, "rev-parse", f"refs/novare/keep/{newest}") == newest
 
 
 def test_fetch_uses_the_configured_branch_without_running_hooks(remote):
@@ -297,7 +296,7 @@ def test_serial_propagates_approval_across_bases(remote):
     assert all(run.status == "waiting" and SERIAL in run.reasons for run in runs(queue))
 
 
-def test_rewritten_history_asks_and_old_commits_stay_reachable(remote):
+def test_rewritten_history_asks(remote):
     root, save, settings, queue = remote
     first = save()
     with queue.service():
@@ -319,11 +318,6 @@ def test_rewritten_history_asks_and_old_commits_stay_reachable(remote):
         check_merges(settings, queue)
         assert queue.find_run(approved.id) == approved
         assert len(runs(queue)) == 2
-    bare = settings.data / "repo.git"
-    git(bare, "reflog", "expire", "--expire=now", "--all")
-    git(bare, "prune", "--expire=now")
-    for commit in (first, second, newest):
-        assert git(bare, "rev-parse", f"refs/novare/keep/{commit}") == commit
 
 
 @pytest.mark.parametrize("setting", ["true", "invalid"])
