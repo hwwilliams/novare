@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from stat import S_ISREG
 from typing import Any
 
-from ansible.errors import AnsibleError
 from ansible.inventory.helpers import sort_groups
 from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
@@ -68,7 +67,7 @@ class _Role:
     defaults: list[tuple[str, _Reads]]
     unreadable: bool
     delegates: tuple[Any, ...]
-    variables: dict[str, dict[str, dict]]
+    variables: dict[str, dict[tuple, dict]]
     unreadable_variables: set[str]
     files: list[str]
 
@@ -338,11 +337,7 @@ def _read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
     includes, defaults, expressions, delegates = set(), [], [], []
     unreadable = False
-    variables, unreadable_variables, files = (
-        {"defaults": defaultdict(dict), "vars": defaultdict(dict)},
-        set(),
-        [],
-    )
+    variables, unreadable_variables, files = {"defaults": {}, "vars": {}}, set(), []
     for file in sorted(_paths(folder)):
         parts = list(file.relative_to(folder).parts)
         if not S_ISREG(_mode(file)) or _role_extra(parts):
@@ -351,12 +346,12 @@ def _read_role(repo: Repo, role: str) -> _Role:
         files.append(path)
         section = parts[0]
         try:
-            if section in variables and len(parts) > 1:
+            if section in variables:
                 values = _vars(repo, path)
-                variables[section][parts[1]].update(values)
+                # A folder such as defaults/main/ counts as one file
+                variables[section].setdefault(tuple(parts[1:2]), {}).update(values)
                 defaults.extend(_aliases(values))
-                continue
-            if section in ("tasks", "handlers", "meta"):
+            elif section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
                 if _has_encrypted(value):
                     unreadable = True
@@ -365,18 +360,15 @@ def _read_role(repo: Repo, role: str) -> _Role:
                 delegates.extend(
                     place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
                 )
-                if section == "meta" and isinstance(value, dict):
-                    includes.update(
-                        _role(e) for e in _role_entries({"roles": value.get("dependencies") or []})
-                    )
+                if isinstance(value, dict):  # meta/main.yml
+                    includes.update(map(_role, _role_entries({"roles": value.get("dependencies")})))
                 expressions.extend(_expressions(value))
             else:
                 expressions.extend(_expressions(file.read_text(errors="replace")))
         except CannotRead as err:
-            if section in variables:
-                unreadable_variables.add(path)
+            unreadable_variables.add(path)
             unreadable |= str(err) != f"{path} is encrypted" or section not in variables
-        except (AnsibleError, AttributeError, TypeError, UnicodeError):
+        except (AttributeError, TypeError, UnicodeError):
             unreadable = True
     return _Role(
         includes,
