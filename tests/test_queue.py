@@ -338,10 +338,11 @@ def test_merge_rolls_back_if_it_stops_partway(queue):
 def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
     for name in ("queue.db", "queue.db.lock"):  # Another user who can open the lock could take it
         assert queue.path.with_name(name).stat().st_mode & 0o777 == 0o600
-    with closing(sqlite3.connect(queue.path)) as db:
-        db.execute("PRAGMA user_version = 999")
-    with pytest.raises(QueueError, match="newer Novare"):
-        Queue(queue.path)
+    for version, message in ((7, "queue"), (999, "newer Novare")):  # Version 7 saved no commit or time
+        with closing(sqlite3.connect(queue.path)) as db:
+            db.execute(f"PRAGMA user_version = {version}")
+        with pytest.raises(QueueError, match=message):
+            Queue(queue.path)
     for contents in (b"", b"broken"):
         other = tmp_path / "other.db"
         other.write_bytes(contents)
