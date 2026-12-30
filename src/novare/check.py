@@ -46,18 +46,11 @@ def check(repo: Repo) -> list[Problem]:
 def _folders(repo: Repo) -> Iterator[Problem]:
     if not repo.playbook_paths():
         yield Problem("playbooks/", "There are no playbooks here.", "Add a playbook for each kind of host.")
-    for folder in repo.folders_in_playbooks():
-        yield Problem(
-            f"{folder}/",
-            "Novare only reads the playbooks directly in playbooks/, so it would miss what's in this folder.",
-            "Move finished playbooks up, settings to inventory/, and unfinished work to a branch.",
-        )
-
-    for path in repo.ignored_in_playbooks():
+    for path in repo.missed_in_playbooks():
         yield Problem(
             path,
-            "Novare can't read this as a playbook, so it would miss it.",
-            "Give it a name that ends in .yml, or move it out of playbooks/.",
+            "Novare only reads the .yml and .yaml files directly in playbooks/, so it would miss this.",
+            "Rename a playbook or move it up, and move anything else out of playbooks/.",
         )
 
 

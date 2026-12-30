@@ -92,7 +92,8 @@ class Repo:
         return [Path(path).relative_to(self.root).as_posix() for path in files]
 
     def playbook_paths(self) -> list[str]:
-        return [f"playbooks/{p.name}" for p in self._entries("playbooks") if _is_yaml(p)]
+        found = self._entries("playbooks")
+        return [f"playbooks/{p.name}" for p in found if p.suffix in (".yml", ".yaml") and S_ISREG(_mode(p))]
 
     def playbook(self, path: str) -> Playbook:
         plays = self.load(path)
@@ -111,17 +112,15 @@ class Repo:
                 raise CannotRead(path, "has a play whose `hosts` isn't a name or a list of names")
         return Playbook(path, plays)
 
-    def ignored_in_playbooks(self) -> list[str]:
-        """What looks like a playbook in playbooks/, but isn't a file with a name Novare reads."""
+    def missed_in_playbooks(self) -> list[str]:
+        """What's in playbooks/ that could hold a playbook, but that Novare doesn't read."""
         read = self.playbook_paths()
         return [
-            f"playbooks/{p.name}"
+            path
             for p in self._entries("playbooks", hidden=True)
-            if not S_ISDIR(_mode(p)) and f"playbooks/{p.name}" not in read and _looks_like_playbook(p)
+            if (path := f"playbooks/{p.name}") not in read
+            and (S_ISDIR(_mode(p)) or "." not in p.name or p.suffix.lower() in (".yml", ".yaml", ".json"))
         ]
-
-    def folders_in_playbooks(self) -> list[str]:
-        return [f"playbooks/{p.name}" for p in self._entries("playbooks", hidden=True) if S_ISDIR(_mode(p))]
 
     def hosts(self, pattern: str | list[str]) -> set[str]:
         """The hosts a play targets, worked out by Ansible itself."""
@@ -285,15 +284,6 @@ def _paths(folder: Path) -> Iterator[Path]:
     if S_ISDIR(_mode(folder)):
         for at, dirs, files in folder.walk(on_error=unreadable):
             yield from (at / name for name in dirs + files)
-
-
-def _is_yaml(path: Path) -> bool:
-    return path.suffix in (".yml", ".yaml") and S_ISREG(_mode(path))
-
-
-def _looks_like_playbook(path: Path) -> bool:
-    suffix = path.suffix.lower()
-    return suffix in (".yml", ".yaml", ".json") or (not suffix and not path.name.startswith("."))
 
 
 def _reason(err: Exception) -> str:
