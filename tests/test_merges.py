@@ -779,17 +779,17 @@ def test_skipped_change_asks_when_an_identical_host_returns(remote):
         assert SKIPPED in run.reasons
 
 
-def test_empty_clone_does_not_use_an_outer_bare_repo(remote):
+def test_finishes_a_clone_that_was_cut_short_without_using_an_outer_repo(remote):
     root, save, settings, queue = remote
-    save()
+    tip = save()
     outer = root / ".git" / "outer.git"
     git(root, "init", "--bare", str(outer))
     (outer / "repo.git").mkdir()
-    settings = replace(settings, data=outer)
-    with queue.service(), pytest.raises(GitError, match="Can't open Novare's Git repo"):
-        check_merges(settings, queue)
+    (outer / "repo.git" / "HEAD").write_text("ref: refs/heads/main\n")
+    with queue.service():
+        assert check_merges(replace(settings, data=outer), queue)
+    assert queue.snapshot().planned == tip
     assert git(outer, "for-each-ref") == ""
-    assert queue.snapshot().planned is None
 
 
 def test_new_queue_plans_while_paused_and_stays_enabled_after_reopening(remote):

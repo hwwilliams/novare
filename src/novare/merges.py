@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from shlex import join
+from shlex import quote
 
 from novare.changes import Changes, _hosts, _inventory_variables, find_changes
 from novare.check import check
@@ -28,32 +28,15 @@ SERIAL = "This playbook uses serial and one of its runs needs approval."
 
 
 def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
-    settings.data.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = settings.data / "repo.git"
     error = "Can't open Novare's Git repo."
-    if root.is_symlink():
-        raise GitError(error)
-    if not root.exists():
+    if not (root / "objects").exists():  # Also finishes one that was cut short
         run_git(root, "init", "--bare", "--template=", error=error)
-    if not root.is_dir() or run_git(root, "rev-parse", "--is-bare-repository", error=error) != b"true\n":
-        raise GitError(error)
 
-    source = f"refs/heads/{settings.branch}"
-    run_git(root, "check-ref-format", source, error="The branch setting must name a Git branch.")
-    ssh = ["ssh", "-o", "BatchMode=yes"]
+    ssh = "ssh -o BatchMode=yes"
     if settings.ssh_key is not None:
-        ssh += [
-            "-F",
-            os.devnull,
-            "-o",
-            "IdentityAgent=none",
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-i",
-            str(settings.ssh_key.absolute()),
-        ]
+        options = f"-F {os.devnull} -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+        ssh += f" {options} -i {quote(str(settings.ssh_key))}"
     run_git(
         root,
         "fetch",
@@ -64,11 +47,11 @@ def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
         "--no-auto-maintenance",
         "--",
         settings.repo,
-        f"{source}:{FETCH_REF}",
+        f"refs/heads/{settings.branch}:{FETCH_REF}",
         error="Can't fetch the branch.",
         env={
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
-            "GIT_SSH_COMMAND": join(ssh),
+            "GIT_SSH_COMMAND": ssh,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_ASKPASS": "/bin/false",
             "SSH_ASKPASS": "/bin/false",
@@ -84,9 +67,7 @@ def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
         error="Can't read the branch tip.",
     )
     saved = dict(line.split() for line in refs.decode().splitlines())
-    previous, tip, rewrite = saved.get(BRANCH_REF, ""), saved.get(FETCH_REF), saved.get(REWRITE_REF)
-    if tip is None:
-        raise GitError("Can't read the branch tip.")
+    previous, tip, rewrite = saved.get(BRANCH_REF, ""), saved[FETCH_REF], saved.get(REWRITE_REF)
     if tip != previous:
         commands = [f"update {BRANCH_REF} {tip}"]
         if previous and _rewritten(root, previous):
