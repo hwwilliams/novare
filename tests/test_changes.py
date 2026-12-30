@@ -92,6 +92,19 @@ def test_templated_role_name_is_unsure(plan, where):
     assert run.reasons == {"A role name can't be followed."}
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        "- action: include_role role=web\n  args: {name: helper}",
+        "- action: {module: include_role, role: web, args: {name: helper}}",
+        "- include_role: {role: web}\n  args: {name: helper}",
+    ],
+)
+def test_a_role_with_two_different_names_is_unsure(plan, task):
+    [run] = plan({"roles/helper/tasks/main.yml": "[]"}, {TASKS: task}).playbooks
+    assert run.reasons == {"A role name can't be followed."}
+
+
 def test_a_playbook_change_with_a_templated_role_is_unsure(plan):
     [run] = plan({BOOK: '- {hosts: web, roles: ["{{ chosen_role }}"]}'}).playbooks
     assert run.hosts == {WEB, PEER}

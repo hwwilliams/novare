@@ -374,7 +374,9 @@ def _includes(value: Any) -> Iterator[str | None]:
             elif key == "module":  # action: {module: include_role, name: web}
                 key, setting = setting, task
             if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
-                yield _task_role({key: setting}) or _task_role({key: task.get("args")})
+                # It can be named inline and under `args:`. Two different names ask.
+                named = {_task_role({key: each}) for each in (setting, task.get("args"))} - {None}
+                yield named.pop() if len(named) == 1 else None
 
 
 def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
