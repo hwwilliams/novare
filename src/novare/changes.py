@@ -13,7 +13,6 @@ from ansible.inventory.helpers import sort_groups
 from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
 from ansible.parsing.splitter import parse_kv
-from ansible.parsing.vault import EncryptedString
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
@@ -368,18 +367,15 @@ def _role_extra(parts: list[str]) -> bool:
 def _read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
     includes, defaults, expressions, delegates = set(), [], [], []
-    unreadable = not folder.resolve().is_relative_to(repo.root)
+    unreadable = False
     variables, unreadable_variables, files = (
         {"defaults": defaultdict(dict), "vars": defaultdict(dict)},
         set(),
         [],
     )
-    for file in () if unreadable else sorted(_paths(folder)):
+    for file in sorted(_paths(folder)):
         parts = list(file.relative_to(folder).parts)
         if not S_ISREG(_mode(file)) or _role_extra(parts):
-            continue
-        if file.is_symlink() and not file.resolve().is_relative_to(repo.root):
-            unreadable = True
             continue
         path = file.relative_to(repo.root).as_posix()
         files.append(path)
@@ -455,14 +451,8 @@ def _with_roles(repo: Repo, roles: dict[str, _Role], names: list[str | None]) ->
     dynamic = False
     while names:
         name = names.pop()
-        if (
-            not isinstance(name, str)
-            or not name
-            or name in (".", "..")
-            or "/" in name
-            or TEMPLATE.search(name)
-            or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"))
-        ):
+        plain = isinstance(name, str) and not re.search("[/{]", name)  # Not a path or a template
+        if not plain or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role")):
             dynamic = True
         elif name not in found:
             found.add(name)
@@ -472,8 +462,6 @@ def _with_roles(repo: Repo, roles: dict[str, _Role], names: list[str | None]) ->
 
 
 def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
-    if type(value) is EncryptedString:
-        return
     if isinstance(value, str):
         if bare:
             yield value
@@ -578,14 +566,11 @@ def _inventory_variables(repo: Repo, host: Host | None) -> tuple[dict, dict[str,
     for kind, entity in [*(("group_vars", group) for group in groups), ("host_vars", host)]:
         if entity is host:
             values.update(host.vars)
-        try:
-            for path in repo.variable_files(kind, entity.name):
-                try:
-                    values.update(_vars(repo, path))
-                except CannotRead as err:
-                    unreadable[path] = err
-        except CannotRead as err:
-            unreadable[err.path] = err
+        for path in repo.variable_files(kind, entity.name):
+            try:
+                values.update(_vars(repo, path))
+            except CannotRead as err:
+                unreadable[path] = err
     return values, unreadable
 
 
@@ -595,8 +580,6 @@ def _value(value: Any) -> tuple:
         return "mapping", frozenset((_value(key), _value(item)) for key, item in value.items())
     if isinstance(value, (tuple, list)):
         return type(value).__name__, tuple(map(_value, value))
-    if isinstance(value, set):
-        return "set", frozenset(map(_value, value))
     # The same text marked `!unsafe` is no longer a template
     return "scalar", repr(value), is_trusted_as_template(value)
 
