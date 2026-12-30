@@ -68,9 +68,9 @@ def _add_queue_commands(subcommands: argparse._SubParsersAction) -> None:
         "history", "list recent runs", lambda _, queue, options: commands.history(queue, options.limit)
     )
     command.add_argument("--limit", type=int, default=20, help="how many runs (default: 20)")
-    add_for_run("approve", "let a waiting run start", lambda _, queue, run: commands.approve(queue, run))
-    add_for_run("retry", "run a failed run again", lambda _, queue, run: commands.retry(queue, run))
-    add_for_run("skip", "drop a run that hasn't succeeded", lambda _, queue, run: commands.skip(queue, run))
+    add_for_run("approve", "let a waiting run start", lambda _, queue, num: commands.approve(queue, num))
+    add_for_run("retry", "run a failed run again", lambda _, queue, num: commands.retry(queue, num))
+    add_for_run("skip", "drop a run that hasn't succeeded", lambda _, queue, num: commands.skip(queue, num))
     add("pause", "start no more runs", lambda _, queue, options: commands.pause(queue))
     add("resume", "let runs start again", lambda _, queue, options: commands.resume(queue))
 
