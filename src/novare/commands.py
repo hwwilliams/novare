@@ -14,7 +14,7 @@ LATER = "`novare serve` starts it when its turn comes."
 
 def open_queue(settings: Settings) -> Queue:
     """Open the service's queue. Creating one here would hide a wrong settings file."""
-    path = settings.data / "queue.db"
+    path = settings.queue_file
     if not path.exists():
         raise QueueError(f"There's no queue at {path}. Start `novare serve` with these settings first.")
     return Queue(path)
@@ -26,7 +26,7 @@ def status(queue: Queue, say: Say) -> None:
     else:
         say("Deploys are on.")
     if problem := queue.problem():
-        say(f"Nothing will deploy until {_short(problem.commit)} is fixed:\n{problem.text}")
+        say(problem.message)
     running = queue.running_run()
     opened = queue.open_runs()
     if running is None and not opened:
@@ -61,7 +61,7 @@ def _show_open(item: OpenRun, say: Say) -> None:
 
 
 def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
-    run = _get(queue, run_id)
+    run = queue.find_run(run_id)
     say(_line(run, run.status))
     hosts = (f"{host} (critical)" if host in run.critical_hosts else host for host in run.hosts)
     say(f"Hosts: {', '.join(hosts)}")
@@ -71,11 +71,7 @@ def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
     _show_list("Why", run.reasons, say)
     _show_list(
         "Versions",
-        [
-            f"{step.name}: {step.old or '(none)'} -> {step.new or '(none)'}"
-            + (f" ({', '.join(step.reasons)})" if step.reasons else "")
-            for step in run.steps
-        ],
+        run.steps,
         say,
     )
     _show_list("Changed files", run.paths, say)
@@ -87,7 +83,7 @@ def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
         say(f"Ended: {_time(run.ended_at)}")
     if run.failure:
         say(f"Failure: {run.failure}")
-    if run.log_file and (settings.data / "logs" / run.log_file).is_file():
+    if run.log_file and (settings.logs / run.log_file).is_file():
         say(f"Output: `novare log` with run {run.id}")
 
 
@@ -108,11 +104,11 @@ def history(queue: Queue, limit: int, say: Say) -> None:
 
 
 def log(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
-    run = _get(queue, run_id)
+    run = queue.find_run(run_id)
     if run.log_file is None:
         raise QueueError(f"Run #{run.id} never started, so it has no output.")
     try:
-        with (settings.data / "logs" / run.log_file).open(errors="replace") as file:
+        with (settings.logs / run.log_file).open(errors="replace") as file:
             for line in file:
                 say(line.removesuffix("\n"))
     except FileNotFoundError:
@@ -122,7 +118,7 @@ def log(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
 
 
 def approve(queue: Queue, run_id: int, say: Say) -> None:
-    run = queue.approve(run_id, _get(queue, run_id).commit, _who())
+    run = queue.approve(run_id, queue.find_run(run_id).commit, _who())
     say(f"Approved run #{run.id}. {_when_it_starts(queue, run.id)}")
 
 
@@ -161,13 +157,6 @@ def _when_it_starts(queue: Queue, run_id: int) -> str:
         if item.run.id == run_id and item.blocking_reason:
             return f"It's held: {item.blocking_reason}"
     return LATER
-
-
-def _get(queue: Queue, run_id: int) -> QueuedRun:
-    run = queue.get_run(run_id)
-    if run is None:
-        raise QueueError(f"Run #{run_id} doesn't exist.")
-    return run
 
 
 def _line(run: QueuedRun, state: str) -> str:

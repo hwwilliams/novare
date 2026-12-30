@@ -22,6 +22,14 @@ class Settings:
     time_limit_minutes: int = 60
     keep_logs_days: int = 30
 
+    @property
+    def queue_file(self) -> Path:
+        return self.data / "queue.db"
+
+    @property
+    def logs(self) -> Path:
+        return self.data / "logs"
+
 
 def load_settings(path: Path) -> Settings:
     try:

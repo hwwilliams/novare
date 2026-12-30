@@ -44,9 +44,6 @@ def main(args: list[str] | None = None) -> int:
     options = parser.parse_args(args)
     try:
         return options.run(options)
-    except BrokenPipeError:  # The reader, such as `head`, has all it wants
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return 0
     except (CannotRead, GitReadError, QueueError, SettingsError, OSError) as err:
         print(f"novare: {_plain(str(err))}", file=sys.stderr)
         return 2
@@ -72,7 +69,7 @@ def _add_queue_commands(commands: argparse._SubParsersAction) -> None:
     add(
         "log",
         "print the output of a run",
-        lambda s, queue, o: q.log(s, queue, o.number, _say),
+        lambda s, queue, o: q.log(s, queue, o.number, _print_output),
         takes_run=True,
     )
     command = add("history", "list recent runs", lambda s, queue, o: q.history(queue, o.limit, _say))
@@ -101,7 +98,10 @@ def _add_queue_commands(commands: argparse._SubParsersAction) -> None:
 
 def run_queue_command(options: argparse.Namespace) -> int:
     settings = load_settings(options.settings)
-    options.action(settings, queue_commands.open_queue(settings), options)
+    try:
+        options.action(settings, queue_commands.open_queue(settings), options)
+    except BrokenPipeError:  # The reader, such as `head`, has all it wants
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return 0
 
 
@@ -141,8 +141,13 @@ def _say(message: str) -> None:
     print("\n".join(map(_plain, message.split("\n"))), flush=True)
 
 
+def _print_output(line: str) -> None:
+    """A line of a run's output, which keeps its tabs."""
+    print("\t".join(map(_plain, line.split("\t"))))
+
+
 def _plain(text: str) -> str:
-    return "".join(char if char.isprintable() or char == "\t" else ascii(char)[1:-1] for char in text)
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
 
 
 def _print_problems(problems: list[Problem]) -> int:
@@ -165,9 +170,7 @@ def run_plan(options: argparse.Namespace) -> int:
         for reason in run.reasons:
             print(f"  {_plain(reason)}")
         for step in run.steps:
-            old, new = step.old or "(none)", step.new or "(none)"
-            why = f" ({', '.join(step.reasons)})" if step.reasons else ""
-            print(f"  {_plain(f'{step.name}: {old} -> {new}{why}')}")
+            print(f"  {_plain(str(step))}")
     if changes.untied:
         print("Not part of any run:")
     for item in changes.untied:

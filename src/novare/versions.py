@@ -47,6 +47,10 @@ class VersionStep:
     new: str
     reasons: tuple[str, ...]
 
+    def __str__(self) -> str:
+        why = f" ({', '.join(self.reasons)})" if self.reasons else ""
+        return f"{self.name}: {self.old or '(none)'} -> {self.new or '(none)'}{why}"
+
 
 def _image(value: str) -> tuple[str, str]:
     # Colons and slashes in Jinja expressions do not split an image name.

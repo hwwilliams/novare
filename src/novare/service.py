@@ -14,7 +14,7 @@ from novare.settings import Settings
 def serve(settings: Settings, say: Callable[[str], None]) -> None:
     """Run until interrupted."""
     settings.data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    queue = Queue(settings.data / "queue.db")
+    queue = Queue(settings.queue_file)
     with queue.service() as lock:
         say(f"Watching the {settings.branch} branch.")
         if queue.paused():
@@ -44,7 +44,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
             return True, None  # Plan the newest commit again before anything starts
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
         if problem := queue.problem():
-            return False, f"Nothing will deploy until {problem.commit[:12]} is fixed:\n{problem.text}"
+            return False, problem.message
         run = queue.start_next()
         if run is None:
             return False, None
@@ -82,6 +82,6 @@ def _save_result(
 
 def _remove_old_logs(settings: Settings) -> None:
     oldest = time.time() - settings.keep_logs_days * 24 * 60 * 60
-    for log in (settings.data / "logs").glob("*.log"):
+    for log in settings.logs.glob("*.log"):
         if log.stat().st_mtime < oldest:
             log.unlink(missing_ok=True)

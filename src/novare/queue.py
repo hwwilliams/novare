@@ -127,6 +127,10 @@ class PlanningProblem:
     commit: str
     text: str
 
+    @property
+    def message(self) -> str:
+        return f"Nothing will deploy until {self.commit[:12]} is fixed:\n{self.text}"
+
 
 @dataclass(frozen=True)
 class PlanningState:
@@ -714,6 +718,10 @@ class Queue:
         with _connect(self.path) as db:
             row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return _run(row) if row is not None else None
+
+    def find_run(self, run_id: int) -> QueuedRun:
+        with _connect(self.path) as db:
+            return _find(db, run_id)
 
     def get_merge(self, commit: str | int) -> Merge | None:
         """Get a merge by ID, or the latest one for a commit."""

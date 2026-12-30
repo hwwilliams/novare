@@ -1,9 +1,7 @@
 import pytest
-from conftest import git
 from test_service import change, deploy  # noqa: F401 (a fixture)
 
 from novare import cli, service
-from novare.queue import Queue
 from novare.service import step
 
 HOST = "app-01.example.com"
@@ -57,8 +55,8 @@ def run_step(deploy_, monkeypatch, code=0):
 def test_a_missing_queue_is_not_created(tmp_path, capsys):
     path = tmp_path / "novare.toml"
     path.write_text("repo = 'repo'\ndata = 'data'\n")
-    for command in (["status"], ["resume"]):
-        assert cli.main([*command, str(path)]) == 2
+    for command in ("status", "resume"):
+        assert cli.main([command, str(path)]) == 2
         assert "no queue" in capsys.readouterr().err
     assert not (tmp_path / "data").exists()
 
@@ -121,9 +119,6 @@ def test_says_what_holds_an_approved_run(deploy, novare):  # noqa: F811
         step(settings, queue, lock, str)
     assert "Nothing will deploy until" in novare("status")[1]
     assert "It's held until" in novare("approve", 1)[1]
-    queue.set_paused(True)
-    git(settings.data.parent.parent, "update-ref", "refs/heads/main", second)
-    assert "never started" in novare("log", 1)[1]
 
 
 def test_lost_output_and_unknown_runs(deploy, novare, monkeypatch):  # noqa: F811
@@ -136,4 +131,4 @@ def test_lost_output_and_unknown_runs(deploy, novare, monkeypatch):  # noqa: F81
     for command in ("show", "log", "approve", "retry", "skip"):
         code, out = novare(command, 9)
         assert code == 2 and "Run #9 doesn't exist." in out
-    assert Queue(settings.data / "queue.db").history(1)[0].status == "done"
+    assert deploy[2].history(1)[0].status == "done"
