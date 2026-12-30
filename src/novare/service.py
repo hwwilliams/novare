@@ -18,7 +18,7 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
     with queue.service() as lock:
         say(f"Watching the {settings.branch} branch.")
         if queue.paused():
-            say("The queue is paused, so nothing will deploy.")
+            say("The queue is paused, so nothing will deploy until you run `novare resume`.")
         said = None
         while True:
             busy, trouble = step(settings, queue, lock, say)

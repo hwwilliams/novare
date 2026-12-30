@@ -672,9 +672,10 @@ class Queue:
             commit, text = db.execute("SELECT problem_commit, problem_text FROM state").fetchone()
             return PlanningProblem(commit, text) if commit is not None else None
 
-    def running(self) -> bool:
+    def running_run(self) -> QueuedRun | None:
         with _connect(self.path) as db:
-            return db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone() is not None
+            row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
+            return _run(row) if row is not None else None
 
     def deployed_commits(self) -> dict[str, str]:
         with _connect(self.path) as db:

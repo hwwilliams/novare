@@ -1,11 +1,13 @@
 """The `novare` command."""
 
 import argparse
+import os
 import signal
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
+from novare import commands as queue_commands
 from novare.changes import find_changes
 from novare.check import Problem, check
 from novare.commits import GitReadError, read_commits
@@ -38,12 +40,69 @@ def main(args: list[str] | None = None) -> int:
     command = commands.add_parser("serve", help="watch a branch and run its playbooks")
     command.add_argument("settings", type=Path, help="the settings file (TOML)")
     command.set_defaults(run=run_serve)
+    _add_queue_commands(commands)
     options = parser.parse_args(args)
     try:
         return options.run(options)
+    except BrokenPipeError:  # The reader, such as `head`, has all it wants
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except (CannotRead, GitReadError, QueueError, SettingsError, OSError) as err:
         print(f"novare: {_plain(str(err))}", file=sys.stderr)
         return 2
+
+
+def _add_queue_commands(commands: argparse._SubParsersAction) -> None:
+    def add(name: str, help: str, action, *, takes_run: bool = False) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=help)
+        command.add_argument("settings", type=Path, help="the settings file that `novare serve` uses")
+        if takes_run:
+            command.add_argument("number", type=int, metavar="RUN", help="the run's number")
+        command.set_defaults(run=run_queue_command, action=action)
+        return command
+
+    q = queue_commands
+    add("status", "show what's queued and why it waits", lambda s, queue, o: q.status(queue, _say))
+    add(
+        "show",
+        "show one run's hosts, reasons and changes",
+        lambda s, queue, o: q.show(s, queue, o.number, _say),
+        takes_run=True,
+    )
+    add(
+        "log",
+        "print the output of a run",
+        lambda s, queue, o: q.log(s, queue, o.number, _say),
+        takes_run=True,
+    )
+    command = add("history", "list recent runs", lambda s, queue, o: q.history(queue, o.limit, _say))
+    command.add_argument("--limit", type=int, default=20, help="how many runs (default: 20)")
+    add(
+        "approve",
+        "let a waiting run start",
+        lambda s, queue, o: q.approve(queue, o.number, _say),
+        takes_run=True,
+    )
+    add(
+        "retry",
+        "run a failed run again",
+        lambda s, queue, o: q.retry(queue, o.number, _say),
+        takes_run=True,
+    )
+    add(
+        "skip",
+        "drop a run that hasn't succeeded",
+        lambda s, queue, o: q.skip(queue, o.number, _say),
+        takes_run=True,
+    )
+    add("pause", "start no more runs", lambda s, queue, o: q.pause(queue, _say))
+    add("resume", "let runs start again", lambda s, queue, o: q.resume(queue, _say))
+
+
+def run_queue_command(options: argparse.Namespace) -> int:
+    settings = load_settings(options.settings)
+    options.action(settings, queue_commands.open_queue(settings), options)
+    return 0
 
 
 def run_check(options: argparse.Namespace) -> int:
@@ -83,7 +142,7 @@ def _say(message: str) -> None:
 
 
 def _plain(text: str) -> str:
-    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+    return "".join(char if char.isprintable() or char == "\t" else ascii(char)[1:-1] for char in text)
 
 
 def _print_problems(problems: list[Problem]) -> int:
