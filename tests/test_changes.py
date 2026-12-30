@@ -177,6 +177,14 @@ def test_a_change_in_which_group_wins(plan):
     assert WEB in run.hosts
 
 
+def test_a_new_order_that_changes_which_value_wins_is_a_change(plan):
+    first = f"first: {{hosts: {{{WEB}: {{web_port: 80}}}}}}"
+    second = f"second: {{hosts: {{{WEB}: {{web_port: 81}}}}}}"
+    changed = {SOURCE: f"{INVENTORY}\n{second}\n{first}"}
+    [run] = plan(changed, {SOURCE: f"{INVENTORY}\n{first}\n{second}"}).playbooks
+    assert run.hosts == {WEB}
+
+
 def test_a_template_marked_unsafe_is_a_change(plan):
     [run] = plan({GROUP: 'web_port: !unsafe "{{ a }}"'}, {GROUP: 'web_port: "{{ a }}"'}).playbooks
     assert run.hosts == {WEB, PEER}

@@ -4,7 +4,6 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from stat import S_ISREG
 from typing import Any
 
@@ -301,23 +300,11 @@ class _Changes:
         )
 
     def source(self, path: str) -> None:
-        if Path(path).suffix not in YAML or not (
-            path in self.before.inventory_sources or path in self.after.inventory_sources
-        ):
+        if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
             self.note(path, "Novare can't tell what this inventory file affects.")
             return
-        try:
-            if _value(self.before.load(path)) == _value(self.after.load(path)):
-                return
-        except CannotRead:
-            pass  # One side can be missing.
-        try:
-            old, new = (_source(repo, path) for repo in (self.before, self.after))
-        except CannotRead:
-            self.note(path, "Novare can't tell what this inventory file affects.")
-            return
-        old_hosts, old_groups = old
-        new_hosts, new_groups = new
+        old_hosts, old_groups = _source(self.before, path)
+        new_hosts, new_groups = _source(self.after, path)
         changed_hosts = _changed_keys(old_hosts, new_hosts)
         changed_groups = _changed_keys(old_groups, new_groups)
         if not changed_hosts and not changed_groups:
