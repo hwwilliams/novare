@@ -351,11 +351,12 @@ class Queue:
             unchanged = set(unchanged_hosts)
             missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
             unchanged -= incoming | failures.keys()
+            taken = incoming | unchanged  # open runs lose these hosts to this merge
             for row in _open(db):
                 old = _run(row)
                 # Removing a host or its playbook must not end the stop from its critical failure.
                 still_critical = set(critical_hosts) | set(old.critical_hosts) & missing
-                rest = tuple(host for host in old.hosts if host not in incoming | unchanged)
+                rest = tuple(host for host in old.hosts if host not in taken)
                 critical = tuple(host for host in rest if host in still_critical)
                 if rest == old.hosts:
                     db.execute(
