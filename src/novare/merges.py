@@ -216,6 +216,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
         unchanged_hosts=unchanged,
         revision=state.revision,
         rewrite=rewrite,
+        ask_kept=REWRITTEN if rewritten else None,  # Their commits may have left the branch
     )
     return saved or None
 

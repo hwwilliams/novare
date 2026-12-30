@@ -51,6 +51,15 @@ def runs(queue):
     return [item.run for item in queue.snapshot().opened]
 
 
+def remove_dns(root, what):
+    """Take the DNS host out of the inventory, or delete its playbook."""
+    if what == "host":
+        inventory = root / "inventory/hosts.yml"
+        inventory.write_text(inventory.read_text().replace(DNS, DNS2))
+    else:
+        (root / "playbooks/dns.yml").unlink()
+
+
 def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(remote, monkeypatch):
     root, save, settings, queue = remote
     first = save()
@@ -513,11 +522,7 @@ def test_a_failed_host_that_left_the_repo_still_holds_and_can_be_retried(remote,
         failed = queue.finish(queue.start_next().id, 1)
         assert failed.hosts == (DNS,)
 
-        if removed == "host":
-            inventory = root / "inventory/hosts.yml"
-            inventory.write_text(inventory.read_text().replace(DNS, DNS2))
-        else:
-            (root / "playbooks/dns.yml").unlink()
+        remove_dns(root, removed)
         put(root, **{f"inventory/host_vars/{WIKI}.yml": "value: later"})
         save(second)
         check_merges(settings, queue)
@@ -526,7 +531,49 @@ def test_a_failed_host_that_left_the_repo_still_holds_and_can_be_retried(remote,
         while run := queue.start_next():
             assert WIKI not in run.hosts
             queue.finish(run.id, 0)
-        assert queue.retry(failed.id).hosts == (DNS,)
+        retry = queue.retry(failed.id)
+        assert retry.hosts == (DNS,)
+        assert queue.finish(queue.start_next().id, 0).id == retry.id
+        started = []
+        while run := queue.start_next():
+            started.extend(queue.finish(run.id, 0).hosts)
+        assert WIKI in started
+
+
+@pytest.mark.parametrize("rewritten", [False, True])
+@pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_a_queued_fix_for_a_removed_host_asks_again_only_after_a_rewrite(remote, removed, rewritten):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{"roles/base/tasks/main.yml": "- debug: {msg: shared}"})
+        second = save(first)
+        check_merges(settings, queue)
+        queue.finish(queue.start_next().id, 1)
+        put(root, **{DNS_VARS: "value: fix"})
+        third = save(second)
+        check_merges(settings, queue)
+        fix = next(run for run in runs(queue) if run.commit == third and DNS in run.hosts)
+        assert fix.status == "ready"
+
+        remove_dns(root, removed)
+        save(first if rewritten else third)
+        check_merges(settings, queue)
+        kept = next(run for run in runs(queue) if run.commit == third and DNS in run.hosts)
+        if rewritten:  # Its commit left the branch
+            assert (kept.status, kept.policy) == ("waiting", "ask")
+            assert REWRITTEN in kept.reasons
+            while run := queue.start_next():
+                assert DNS not in run.hosts
+                queue.finish(run.id, 0)
+            queue.approve(kept.id, "me")
+        else:
+            assert kept == fix
+        started = []
+        while run := queue.start_next():
+            started.append(queue.finish(run.id, 0).id)
+        assert kept.id in started
 
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])
@@ -542,11 +589,7 @@ def test_removing_a_critical_failed_host_still_stops_every_run(remote, removed):
         failed = queue.finish(queue.start_next().id, 1)
         assert failed.critical
 
-        if removed == "host":
-            inventory = root / "inventory/hosts.yml"
-            inventory.write_text(inventory.read_text().replace(DNS, DNS2))
-        else:
-            (root / "playbooks/dns.yml").unlink()
+        remove_dns(root, removed)
         put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
         save(second)
         assert check_merges(settings, queue)

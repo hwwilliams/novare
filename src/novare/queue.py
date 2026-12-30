@@ -334,8 +334,12 @@ class Queue:
         unchanged_hosts: Iterable[str] = (),
         revision: int | None = None,
         rewrite: str | None = None,
+        ask_kept: str | None = None,
     ) -> bool:
-        """Save a new branch tip and replace the runs for the affected hosts."""
+        """Save a new branch tip and replace the runs for the affected hosts.
+
+        With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
+        """
         with _connect(self.path, write=True) as db:
             current = db.execute("SELECT revision FROM state").fetchone()[0]
             if revision is not None and revision != current:
@@ -358,7 +362,8 @@ class Queue:
                 still_critical = set(critical_hosts) | set(old.critical_hosts) & missing
                 rest = tuple(host for host in old.hosts if host not in taken)
                 critical = tuple(host for host in rest if host in still_critical)
-                if rest == old.hosts:
+                ask = ask_kept is not None and old.status in ("waiting", "ready") and bool(rest)
+                if rest == old.hosts and not ask:
                     db.execute(
                         "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
                     )
@@ -369,6 +374,15 @@ class Queue:
                 )
                 if rest:
                     remainder = replace(old, hosts=rest, critical_hosts=critical)
+                    if ask:
+                        remainder = replace(
+                            remainder,
+                            policy="ask",
+                            reasons=tuple(dict.fromkeys((*old.plan_reasons, ask_kept))),
+                            status="waiting",
+                            approved_by=None,
+                            approved_at=None,
+                        )
                     links = set().union(*(failures[host] for host in rest))
                     kept = _save(db, _follow(db, remainder, links), row["position"] or old.id)
                     if old.status == "failed":  # Its failure isn't a new one
