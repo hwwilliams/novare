@@ -20,7 +20,7 @@ LONGEST = 4000
 
 
 class Messenger:
-    """Sends each message once, and tries again when it can't. Does nothing without the Telegram settings."""
+    """Sends the messages, and tries again when one can't go. Does nothing without the Telegram settings."""
 
     def __init__(
         self, settings: Settings, say: Callable[[str], None], *, clock: Callable[[], float] = time.monotonic
@@ -95,7 +95,7 @@ def send(settings: Settings, text: str) -> None:
         token = settings.telegram_token_file.read_text().strip()
     except (OSError, UnicodeError):
         raise NovareError("Can't read the Telegram token file.") from None
-    # Anything else could end up inside an error message along with the address.
+    # Say so here, rather than send the contents of a wrong file to Telegram.
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise NovareError("The Telegram token file doesn't hold a bot token.")
     if len(text) > LONGEST:

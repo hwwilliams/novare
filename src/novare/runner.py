@@ -29,8 +29,7 @@ REQUIREMENTS = "novare-requirements"
 def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
     """Run the playbook on the run's hosts and return its exit code.
 
-    The playbook and anything it starts inherit the service lock, so a second service can't
-    start while one of them is still running.
+    Ansible holds the service lock too, so a second service can't start while it's still running.
     """
     logs = settings.logs
     logs.mkdir(mode=0o700, exist_ok=True)
