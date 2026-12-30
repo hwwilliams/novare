@@ -401,7 +401,9 @@ def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
         if bare:
             yield value
         # Also inside another one's quotes or a condition's, where Ansible still fills it in
-        yield from re.findall(f"(?=({TEMPLATE.pattern}))", value, re.DOTALL)
+        for template in TEMPLATE.findall(value):
+            yield template
+            yield from TEMPLATE.findall(template[2:])
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from _expressions(key)
