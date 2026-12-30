@@ -118,21 +118,25 @@ def test_stops_a_run_at_its_time_limit(deploy, monkeypatch, tmp_path):
 
 @pytest.fixture
 def galaxy(monkeypatch):
-    """Stand in for ansible-galaxy and record what it was asked to install."""
+    """Stand in for ansible-galaxy. It installs a role and records the environment it was given."""
     installs = []
     run_ansible = runner._ansible
 
     def ansible(args, env, **rest):
         if args[0] != "galaxy":
             return run_ansible(args, env=env, **rest)
-        installs.append((args[1], env["ANSIBLE_COLLECTIONS_PATH"] == args[-1]))
+        installs.append(env)
+        tasks = Path(env["ANSIBLE_ROLES_PATH"]) / "greet" / "tasks"
+        tasks.mkdir(parents=True)
+        (tasks / "main.yml").write_text("- debug: {msg: installed copy}")
         return 0
 
     monkeypatch.setattr(runner, "_ansible", ansible)
     return installs
 
 
-REQUIREMENTS = "roles: [{name: example.role}]\ncollections: [{name: example.stuff}]\n"
+REQUIREMENTS = "roles: [{name: greet}]\ncollections: [{name: example.stuff}]\n"
+USES_ROLE = "- hosts: app\n  gather_facts: false\n  roles: [greet]\n"
 
 
 def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
@@ -140,52 +144,51 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     older = data / "novare-requirements" / "older"
     older.mkdir(parents=True)
     (data / "requirements" / "mine").mkdir(parents=True)
-    code, log = deploy({"requirements.yml": REQUIREMENTS})
+    code, log = deploy({"requirements.yml": REQUIREMENTS, "playbooks/app.yml": USES_ROLE})
     assert code == 0, log
-    # Each install sees only its own target, so nothing elsewhere counts as installed.
-    assert galaxy == [("role", True), ("collection", True)]
+    assert "installed copy" in log
+    # The install sees only its own folder, so nothing elsewhere counts as installed.
+    assert Path(galaxy[0]["ANSIBLE_COLLECTIONS_PATH"]).parent.parent == data / "novare-requirements"
     assert not older.exists() and (data / "requirements" / "mine").exists()
     folder = tmp_path / "repo-copy"
     folder.mkdir()
     (folder / "requirements.yml").write_text(REQUIREMENTS)
     runner._install(Settings("unused", data), folder, {}, runner._ansible)
-    assert len(galaxy) == 2
+    assert len(galaxy) == 1
 
 
 @pytest.mark.parametrize(
-    ("requirements", "installed"),
-    [("# none yet\n", []), ("---\n", []), ("[]", []), ("roles: []", []), ("[example.role]", ["role"])],
+    ("requirements", "installs"),
+    [
+        ("# none yet\n", 0),
+        ("---\n", 0),
+        ("[]", 0),
+        ("roles: []", 0),
+        ("[example.role]", 1),
+        ("collections: [example.stuff]", 1),
+    ],
 )
-def test_installs_only_what_is_listed(deploy, galaxy, requirements, installed):
+def test_installs_only_when_something_is_listed(deploy, galaxy, requirements, installs, tmp_path):
     code, log = deploy({"requirements.yml": requirements})
     assert code == 0, log
-    assert [kind for kind, _ in galaxy] == installed
+    assert len(galaxy) == installs
+    # With nothing listed, the run isn't pointed at an installed set.
+    assert (tmp_path / "data" / "novare-requirements").exists() == bool(installs)
 
 
 def test_a_failed_install_stops_the_run(deploy, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "_ansible", lambda *args, **options: 1)
-    with pytest.raises(NovareError, match="roles"):
+    with pytest.raises(NovareError, match="Can't install"):
         deploy({"requirements.yml": REQUIREMENTS})
     assert list((tmp_path / "data" / "novare-requirements").iterdir()) == []
 
 
-def test_the_repos_own_role_wins_over_an_installed_one(deploy, monkeypatch):
-    run_ansible = runner._ansible
-
-    def ansible(args, **rest):
-        if args[0] != "galaxy":
-            return run_ansible(args, **rest)
-        tasks = Path(args[-1]) / "greet" / "tasks"
-        tasks.mkdir(parents=True)
-        (tasks / "main.yml").write_text("- debug: {msg: installed copy}")
-        return 0
-
-    monkeypatch.setattr(runner, "_ansible", ansible)
+def test_the_repos_own_role_wins_over_an_installed_one(deploy, galaxy):
     code, log = deploy(
         {
-            "requirements.yml": "roles: [{name: greet}]",
+            "requirements.yml": REQUIREMENTS,
             "roles/greet/tasks/main.yml": "- debug: {msg: repo copy}",
-            "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [greet]\n",
+            "playbooks/app.yml": USES_ROLE,
         }
     )
     assert code == 0, log

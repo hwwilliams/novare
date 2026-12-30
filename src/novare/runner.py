@@ -83,7 +83,7 @@ def _environment(settings: Settings, folder: Path, ansible: Callable[..., int]) 
         env["ANSIBLE_CONFIG"] = str(config)
     # Roles come from where Novare reads them when it plans, so a run can't use another copy.
     roles = [folder / "roles"]
-    if (folder / "requirements.yml").is_file():
+    if any(Repo(folder).requirements):
         installed = _install(settings, folder, env, ansible)
         roles.append(installed / "roles")  # after the repo's own, which are the ones planning reads
         env["ANSIBLE_COLLECTIONS_PATH"] = str(installed / "collections")
@@ -98,21 +98,15 @@ def _install(settings: Settings, folder: Path, env: dict[str, str], ansible: Cal
     installed = parent / hashlib.sha256(requirements).hexdigest()
     if installed.is_dir():
         return installed
-    listed = Repo(folder).load("requirements.yml") or {}
-    # The older form of the file is a plain list of roles.
-    listed = {"roles": listed} if isinstance(listed, list) else listed
     parent.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="novare-", dir=parent) as scratch:
-        for kind in ("role", "collection"):
-            target = Path(scratch) / f"{kind}s"
-            target.mkdir()
-            if not listed.get(f"{kind}s"):
-                continue
-            command = ["galaxy", kind, "install", "-r", "requirements.yml", "-p", str(target)]
-            # Galaxy skips a collection it finds elsewhere, such as in the user's home.
-            alone = env | {"ANSIBLE_COLLECTIONS_PATH": str(target)}
-            if ansible(command, env=alone):
-                raise NovareError(f"Can't install the {kind}s in requirements.yml.")
+        # Only these folders, because Galaxy skips what it finds elsewhere, such as in the user's home.
+        alone = env | {
+            "ANSIBLE_ROLES_PATH": f"{scratch}/roles",
+            "ANSIBLE_COLLECTIONS_PATH": f"{scratch}/collections",
+        }
+        if ansible(["galaxy", "install", "-r", "requirements.yml"], env=alone):
+            raise NovareError("Can't install what requirements.yml lists.")
         # A half-finished install is never renamed, so it's never used.
         Path(scratch).rename(installed)
     # Only one run happens at a time, so nothing is using the sets for older versions of the file.
