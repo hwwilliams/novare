@@ -385,14 +385,22 @@ def _read_role(repo: Repo, role: str) -> _Role:
 def _includes(value: Any) -> Iterator[str | None]:
     for _, task in mappings(value):
         for key, setting in task.items():
+            settings = [setting]
             if key in ("action", "local_action") and isinstance(setting, str):
-                key, _, setting = setting.partition(" ")
-            elif key == "module":  # action: {module: include_role, name: web}
-                key, setting = setting, task
+                key, settings = _split_module(setting)
+            elif key == "module" and isinstance(setting, str):  # action: {module: include_role, name: web}
+                key, inline = _split_module(setting)
+                settings = [task, *inline]
             if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
                 # It can be named inline and under `args:`. Two different names ask.
-                named = {_task_role({key: each}) for each in (setting, task.get("args"))} - {None}
+                named = {_task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
                 yield named.pop() if len(named) == 1 else None
+
+
+def _split_module(text: str) -> tuple[str, list[str]]:
+    """A module written with its settings, as in `include_role name=web`."""
+    module, *settings = text.split(maxsplit=1) or [""]
+    return module, settings
 
 
 def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:

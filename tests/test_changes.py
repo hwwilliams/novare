@@ -60,6 +60,9 @@ def test_playbook_and_role_changes_have_all_the_books_hosts(plan):
         ("tasks/main.yml", "- action: include_role role=helper"),
         ("tasks/main.yml", "- action: {module: include_role, name: helper}"),
         ("tasks/main.yml", "- local_action: import_role name=helper"),
+        ("tasks/main.yml", "- action: |\n    include_role\n    name=helper"),
+        ("tasks/main.yml", "- action: {module: include_role name=helper}"),
+        ("tasks/main.yml", "- local_action: {module: import_role name=helper}"),
         ("tasks/main.yml", "- include_role:\n  args: {name: helper}"),
     ],
 )
@@ -97,6 +100,7 @@ def test_templated_role_name_is_unsure(plan, where):
     [
         "- action: include_role role=web\n  args: {name: helper}",
         "- action: {module: include_role, role: web, args: {name: helper}}",
+        "- action: {module: include_role name=web, name: helper}",
         "- include_role: {role: web}\n  args: {name: helper}",
     ],
 )
