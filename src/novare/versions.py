@@ -55,19 +55,16 @@ class VersionStep:
 
 def _image(value: str) -> tuple[str, str]:
     # Colons and slashes in Jinja expressions do not split an image name.
-    plain = TEMPLATE.sub(lambda m: "x" * len(m[0]), value)
-    end = plain.find("@")
-    end = len(plain) if end < 0 else end
-    colon = plain.rfind(":", plain.rfind("/", 0, end) + 1, end)
-    name = value[: end if colon < 0 else colon]
-    name = re.sub(r"^(?:(?:index\.)?docker\.io/)?(?:library/)?", "", name)
-    return name, value[colon + 1 : end] if colon >= 0 else ""
+    plain = TEMPLATE.sub(lambda m: "x" * len(m[0]), value).split("@")[0]
+    colon = plain.rfind(":", plain.rfind("/") + 1)
+    name, tag = value[: len(plain)], ""
+    if colon >= 0:
+        name, tag = value[:colon], value[colon + 1 : len(plain)]
+    return name.removeprefix("docker.io/").removeprefix("library/"), tag
 
 
 def _literal(value) -> str:
-    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
-        return str(value)
-    return UNREADABLE
+    return str(value) if isinstance(value, (str, int, float)) else UNREADABLE
 
 
 def _step(name: str, old: str, new: str, *, image=False, database=False, removed=False) -> VersionStep:
@@ -78,13 +75,7 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
         reasons.append(DATABASE)
     if removed:
         reasons.append(REMOVED)
-    if (
-        image
-        and old
-        and new
-        and old_name != new_name
-        and not any(TEMPLATE.search(value) or value == UNREADABLE for value in (old_name, new_name))
-    ):
+    if old and new and old_name != new_name:
         reasons.append(IMAGE)
     if not removed:
         first, last = VERSION.fullmatch(old_tag), VERSION.fullmatch(new_tag)
@@ -92,13 +83,11 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
             not last
             or (old and not first)
             or (first and first[2] != last[2])
-            or (image and any(TEMPLATE.search(value) for value in (old_name, new_name)))
+            or TEMPLATE.search(old_name + new_name)
         ):
             reasons.append(UNKNOWN)
         elif first:
             before, after = (tuple(map(int, match[1].split("."))) for match in (first, last))
-            size = max(2, len(before), len(after))
-            before, after = (value + (0,) * (size - len(value)) for value in (before, after))
             major = 2 if before[0] == after[0] == 0 else 1
             if before[:major] != after[:major]:
                 reasons.append(MAJOR)
