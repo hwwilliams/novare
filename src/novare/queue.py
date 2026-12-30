@@ -109,12 +109,6 @@ class OpenRun:
 
 
 @dataclass(frozen=True)
-class Merge:
-    id: int
-    notes: tuple[UntiedChange, ...]
-
-
-@dataclass(frozen=True)
 class PlanningProblem:
     commit: str
     text: str
@@ -604,16 +598,11 @@ class Queue:
         with _connect(self.path) as db:
             return _find(db, run_id)
 
-    def get_merge(self, merge_id: int) -> Merge | None:
+    def merge_notes(self, merge_id: int) -> tuple[UntiedChange, ...]:
+        """What a merge changed that no run covers."""
         with _connect(self.path) as db:
-            row = db.execute("SELECT * FROM merges WHERE id = ?", (merge_id,)).fetchone()
-            if row is None:
-                return None
-            try:
-                notes = tuple(UntiedChange(**note) for note in json.loads(row["notes"]))
-                return Merge(row["id"], notes)
-            except (ValueError, TypeError) as err:
-                raise QueueError("Can't read a merge in the queue.") from err
+            row = db.execute("SELECT notes FROM merges WHERE id = ?", (merge_id,)).fetchone()
+            return tuple(UntiedChange(**note) for note in json.loads(row["notes"]))
 
     def history(self, limit: int = 20) -> tuple[QueuedRun, ...]:
         with _connect(self.path) as db:

@@ -191,9 +191,9 @@ def test_each_host_uses_its_own_deployed_commit_and_notes_use_last_plan(remote, 
         check_merges(settings, queue)
     assert len(bases) == 2
     assert {(run.hosts, run.base) for run in runs(queue)} == {((DNS,), second), ((WIKI, WIKI2), third)}
-    latest = queue.get_merge(runs(queue)[0].merge_id)
-    assert [note.path for note in latest.notes] == ["extra.txt"]
-    assert [note.path for note in queue.get_merge(wiki.merge_id).notes] == ["ansible.cfg"]
+    latest = queue.merge_notes(runs(queue)[0].merge_id)
+    assert [note.path for note in latest] == ["extra.txt"]
+    assert [note.path for note in queue.merge_notes(wiki.merge_id)] == ["ansible.cfg"]
 
 
 def test_new_host_keeps_its_base_through_waiting_and_skipping(remote):

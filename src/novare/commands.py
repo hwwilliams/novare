@@ -81,9 +81,8 @@ def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
         say,
     )
     _show_list("Changed files", run.paths, say)
-    if merge := queue.get_merge(run.merge_id):
-        notes = [f"{note.path}: {note.reason}" for note in merge.notes]
-        _show_list("Also changed by this merge, and tied to no run", notes, say)
+    notes = [f"{note.path}: {note.reason}" for note in queue.merge_notes(run.merge_id)]
+    _show_list("Also changed by this merge, and tied to no run", notes, say)
     if run.approved_by:
         say(f"Approved by {run.approved_by} at {_time(run.approved_at)}")
     if run.started_at:

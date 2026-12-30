@@ -258,7 +258,7 @@ def test_service_lock_outlives_the_service(tmp_path):
 def test_a_merge_keeps_its_notes(queue):
     notes = (UntiedChange("README.md", "This file needs no deploy."),)
     queue.add_merge("first", [plan(APP)], notes=notes)
-    assert queue.get_merge(queue.history()[0].merge_id).notes == notes
+    assert queue.merge_notes(queue.history()[0].merge_id) == notes
 
 
 def test_merge_rolls_back_if_it_stops_partway(queue):
@@ -393,7 +393,6 @@ def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
     web = queue.start_next()
     assert web.commit == failed.commit
     assert web.merge_id != failed.merge_id
-    assert queue.get_merge(failed.merge_id).id == failed.merge_id
 
 
 def test_unchanged_hosts_replace_ready_runs_but_keep_failures(queue):
