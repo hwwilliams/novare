@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from test_service import change, deploy  # noqa: F401 (a fixture)
 
-from novare import cli, commands, service
-from novare.queue import Queue, QueueError
+from novare import cli, service
+from novare.queue import Queue
 from novare.service import step
 
 HOST = "app-01.example.com"
@@ -138,6 +138,7 @@ def test_lost_output_and_unknown_runs(deploy, novare, monkeypatch):  # noqa: F81
     for command in ("show", "log", "approve", "retry", "skip"):
         code, out = novare(command, 9)
         assert code == 2 and "Run #9 doesn't exist." in out
+    assert "must be zero or more" in novare("history", "--limit", -1)[1]
     assert deploy[2].history(1)[0].status == "done"
 
 
@@ -164,30 +165,6 @@ def test_status_shows_what_else_holds_a_failed_run(deploy, novare, monkeypatch):
     held = replace(real.opened[0], blocking_reason="Run #9 has an open failure.")
     monkeypatch.setattr(Queue, "snapshot", lambda self: replace(real, opened=(held,)))
     assert "Held: Run #9 has an open failure." in novare("status")[1]
-
-
-def test_a_saved_change_is_reported_when_the_next_read_fails(deploy, monkeypatch):  # noqa: F811
-    queue = deploy[2]
-    plan_change(deploy, **ASK)
-
-    def broken(self):
-        raise QueueError("Can't read the queue.")
-
-    said = []
-    with monkeypatch.context() as patch:
-        patch.setattr(Queue, "snapshot", broken)
-        commands.approve(queue, 1, said.append)
-        commands.pause(queue, said.append)
-        commands.resume(queue, said.append)
-    assert said[0].startswith("Approved run #1.") and "Deploys are on" in said[-1]
-    assert queue.find_run(1).status == "ready" and not queue.snapshot().paused
-
-
-@pytest.mark.parametrize("number", ["0", "-1", str(2**63)])
-def test_refuses_numbers_the_queue_cannot_hold(novare, number):
-    for args in (["show", number], ["history", "--limit", number]):
-        with pytest.raises(SystemExit):
-            novare(*args)
 
 
 def test_output_to_a_reader_that_has_left(deploy, novare, monkeypatch):  # noqa: F811

@@ -565,5 +565,7 @@ class Queue:
             return tuple(UntiedChange(**note) for note in json.loads(row["notes"]))
 
     def history(self, limit: int = 20) -> tuple[QueuedRun, ...]:
+        if limit < 0:  # SQLite would list every run
+            raise QueueError("The history limit must be zero or more.")
         with _connect(self.path) as db:
             return tuple(map(_run, db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))))
