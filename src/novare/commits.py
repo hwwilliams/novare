@@ -1,4 +1,4 @@
-"""Reads two Git commits without checking them out."""
+"""Runs Git, and reads commits without checking them out."""
 
 import os
 import subprocess

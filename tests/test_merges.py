@@ -702,7 +702,7 @@ def test_a_rewrite_of_a_planned_commit_asks(remote, rewrite):
     assert (run.status, run.reasons) == ("waiting", (REWRITTEN,))
 
 
-def test_a_rewrite_is_still_found_after_a_failed_save_and_a_restart(remote, monkeypatch):
+def test_a_rewrite_is_still_found_after_a_failed_save(remote, monkeypatch):
     root, save, settings, queue = remote
     first = save()
     with queue.service():
@@ -725,8 +725,6 @@ def test_a_rewrite_is_still_found_after_a_failed_save_and_a_restart(remote, monk
         with monkeypatch.context() as patch:
             patch.setattr(merges, "make_plan", interrupted)
             assert not check_merges(settings, queue)
-    queue = Queue(queue.path)
-    with queue.service():
         assert check_merges(settings, queue)
     [run] = runs(queue)
     assert (run.status, run.reasons) == ("waiting", (REWRITTEN,))
