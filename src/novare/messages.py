@@ -15,17 +15,12 @@ from novare.settings import Settings
 PROBLEM_AFTER = 5 * 60
 # A send that fails can hold up a deploy until its timeout, so don't try at every check.
 RETRY_AFTER = 60
-# Sending comes before starting a run, so a long list of messages waits for later checks.
-SEND_FOR = 15
 # Telegram refuses a message over 4096 characters.
 LONGEST = 4000
 
 
 class Messenger:
-    """Sends each message once, and tries again later when it can't.
-
-    Without the Telegram settings it does nothing.
-    """
+    """Sends each message once, and tries again when it can't. Does nothing without the Telegram settings."""
 
     def __init__(
         self, settings: Settings, say: Callable[[str], None], *, clock: Callable[[], float] = time.monotonic
@@ -35,24 +30,17 @@ class Messenger:
         self._clock = clock
         self._failing = False
         self._retry_at = 0.0
-        self._unmarked: set[tuple[int, str]] = set()  # sent, but the queue couldn't record it
         self._problem_since: float | None = None
         self._problem_sent = False
 
     def send_runs(self, queue: Queue) -> None:
         """Send for each run that newly waits for approval or has failed."""
-        if self._settings.telegram_chat_id is None:
-            return
-        stop_at = self._clock() + SEND_FOR
         try:
             for run in queue.unsent():
                 kind = "approval" if run.status == "waiting" else "failure"
-                if (run.id, kind) not in self._unmarked:
-                    if self._clock() >= stop_at or not self._try(_about(kind, run)):
-                        return  # The rest wait, so a dead network costs one timeout
-                    self._unmarked.add((run.id, kind))
+                if not self._try(_about(kind, run)):
+                    return  # The rest wait, so a dead network costs one timeout
                 queue.mark_sent(run.id, kind)
-                self._unmarked.discard((run.id, kind))
         except QueueError as err:  # A message that can't be marked would be sent again
             self._hold(f"Can't keep track of messages. {err}")
 
@@ -61,7 +49,7 @@ class Messenger:
         if problem is None:
             self._problem_since, self._problem_sent = None, False
             return
-        if self._settings.telegram_chat_id is None or self._problem_sent:
+        if self._problem_sent:
             return
         if self._problem_since is None:
             self._problem_since = self._clock()
@@ -69,7 +57,7 @@ class Messenger:
             self._problem_sent = self._try(f"Novare has been stuck for over five minutes.\n{problem}")
 
     def _try(self, text: str) -> bool:
-        if self._clock() < self._retry_at:
+        if self._settings.telegram_chat_id is None or self._clock() < self._retry_at:
             return False
         try:
             send(self._settings, text)
@@ -89,11 +77,11 @@ class Messenger:
 def _about(kind: str, run: QueuedRun) -> str:
     if kind == "approval":
         why = "\n".join(run.reasons)
-        return f"Run #{run.id} needs your approval: {run.target}\n{why}\nSee it with `novare show`."
+        return f"Run #{run.id} needs your approval: {run.target}\nSee it with `novare show`.\n{why}"
     why = run.failure
     if run.failure == INTERRUPTED and run.status == "replaced":
         why += " It's queued again: see `novare status`."
-    return f"Run #{run.id} failed: {run.target}\n{why}\nRead its output with `novare log`."
+    return f"Run #{run.id} failed: {run.target}\nRead its output with `novare log`.\n{why}"
 
 
 def send(settings: Settings, text: str) -> None:
@@ -106,8 +94,7 @@ def send(settings: Settings, text: str) -> None:
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise NovareError("The Telegram token file doesn't hold a bot token.")
     if len(text) > LONGEST:
-        last = text[text.rfind("\n") :][:200]  # the line that says what to do
-        text = f"{text[: LONGEST - 2 - len(last)]}\n…{last}"
+        text = f"{text[: LONGEST - 1]}…"
     body = urllib.parse.urlencode({"chat_id": settings.telegram_chat_id, "text": text}).encode()
     try:
         with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", body, timeout=10):

@@ -58,6 +58,7 @@ def test_a_run_that_waits_is_sent_once(deploy, telegram):  # noqa: F811
     telegram.messenger().send_runs(queue)  # after a restart
     assert len(telegram.sent) == 1
     assert telegram.sent[0].startswith("Run #1 needs your approval: playbooks/app.yml")
+    assert telegram.sent[0].split("\n")[1] == "See it with `novare show`."
     assert queue.find_run(1).reasons[0] in telegram.sent[0]
 
 
@@ -99,9 +100,9 @@ def test_one_message_for_a_problem_that_lasts(telegram):
     assert telegram.sent == ["Novare has been stuck for over five minutes.\nb"]
     messenger.watch(None)
     for now[0] in (1000, 1301):
-        messenger.watch("c" * 5000 + "\nDo this.")
+        messenger.watch("c" * 5000)
     assert len(telegram.sent) == 2 and len(telegram.sent[1]) == messages.LONGEST
-    assert telegram.sent[1].endswith("c\n…\nDo this.")
+    assert telegram.sent[1].endswith("c…")
 
 
 @pytest.mark.parametrize(
@@ -133,32 +134,16 @@ def test_without_the_settings_nothing_is_sent(deploy, telegram):  # noqa: F811
     assert telegram.sent == [] and telegram.said == [] and queue.unsent()
 
 
-def test_a_message_the_queue_cannot_record_is_not_sent_again(deploy, telegram, monkeypatch):  # noqa: F811
+def test_says_when_the_queue_cannot_record_a_message(deploy, telegram, monkeypatch):  # noqa: F811
     queue = deploy[2]
     plan_change(deploy, **ASK)
-    now = [0]
-    messenger = telegram.messenger(clock=lambda: now[0])
 
     def full(self, run_id, kind):
         raise QueueError("The disk is full.")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(Queue, "mark_sent", full)
-        for now[0] in (0, 60, 120):
-            messenger.send_runs(queue)
-    messenger.send_runs(queue)
-    assert len(telegram.sent) == 1 and not queue.unsent()
-
-
-def test_slow_messages_wait_for_the_next_check(deploy, telegram, monkeypatch):  # noqa: F811
-    queue = deploy[2]
-    plan_change(deploy, **ASK)
-    run = queue.unsent()[0]
-    monkeypatch.setattr(Queue, "unsent", lambda self: (run, replace(run, id=2), replace(run, id=3)))
-    monkeypatch.setattr(Queue, "mark_sent", lambda self, run_id, kind: None)
-    now = iter(range(0, 1000, 5))
-    telegram.messenger(clock=lambda: next(now)).send_runs(queue)
-    assert len(telegram.sent) == 1
+    monkeypatch.setattr(Queue, "mark_sent", full)
+    telegram.messenger().send_runs(queue)
+    assert telegram.said == ["Can't keep track of messages. The disk is full. Trying again later."]
 
 
 def test_says_an_interrupted_run_is_queued_again(deploy, telegram, monkeypatch):  # noqa: F811

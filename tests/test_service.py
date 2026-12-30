@@ -104,7 +104,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
 
     with queue.service() as lock:
         step(settings, queue, lock, str)
-        change(commit, first)
+        second = change(commit, first)
         monkeypatch.setattr(service, "run_playbook", interrupt)
         step(settings, queue, lock, str)
         with pytest.raises(KeyboardInterrupt):
@@ -119,7 +119,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
         assert step(settings, queue, lock, said.append) == (True, None)
     assert said == [
         "Run #1 was interrupted.",
-        "Run #2: playbooks/app.yml on app-01.example.com",
+        f"Run #2 started: playbooks/app.yml on app-01.example.com ({second[:12]})",
         "Run #2 failed. Can't check out the commit.",
     ]
 

@@ -53,7 +53,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         run = queue.start_next()
         if run is None:
             return False, None
-        say(f"Run #{run.id}: {run.playbook} on {', '.join(run.hosts)}")
+        say(f"Run #{run.id} started: {run.target}")
         try:
             code, failure = run_playbook(settings, run, lock), None
         except (NovareError, OSError) as err:
