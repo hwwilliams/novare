@@ -84,11 +84,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
     root, tip = _fetch(settings)
     planned, problem, opened = state.planned, state.problem, state.opened
     # A host that moved past the skipped run's base no longer has the change waiting.
-    skipped = {
-        host: run.commit
-        for host, run in state.skipped.items()
-        if state.deployed.get(host, run.base) == run.base
-    }
+    skipped = {host for host, run in state.skipped.items() if state.deployed.get(host, run.base) == run.base}
     if tip == planned:
         if problem is not None:  # The branch went back to the commit that's already planned
             queue.clear_problem()
@@ -124,11 +120,9 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
 
 def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten) -> dict:
     """What `Queue.add_merge` saves for the new tip."""
-    groups = defaultdict(set)
+    groups = defaultdict(set, {planned: set()})  # The planned commit is compared even without hosts
     for host in repo.inventory.hosts:
         groups[bases.get(host, planned)].add(host)
-
-    comparisons = {}
 
     @cache
     def changed(base):
@@ -139,7 +133,8 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     for base, hosts in sorted(groups.items()):
         with read_commit(root, base) as before:
             changes = find_changes(before, repo, changed(base))
-            comparisons[base] = changes
+            if base == planned:
+                latest = changes
             playbooks = tuple(
                 replace(change, hosts=change.hosts & hosts)
                 for change in changes.playbooks
@@ -150,12 +145,6 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
                     if host in hosts:
                         paths[host].add(path)
             candidates.extend((run, base) for run in make_plan(before, repo, Changes(playbooks, ())))
-
-    def compare(base):
-        if base not in comparisons:
-            with read_commit(root, base) as before:
-                comparisons[base] = find_changes(before, repo, changed(base))
-        return comparisons[base]
 
     reached = {host for run, _ in candidates for host in run.hosts}
     targets, serial = {}, set()
@@ -179,11 +168,9 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         paths[host].update(failed_paths[host])
 
     # A skipped change comes back only when a later one reaches the same host.
-    latest = compare(planned)
-    later_hosts = latest.hosts
-    again = {host for host, commit in skipped.items() if host in later_hosts or host in compare(commit).hosts}
+    again = skipped & latest.hosts
     again |= {host for item in opened if SKIPPED in item.run.plan_reasons for host in item.run.hosts}
-    left = skipped.keys() & reached - again
+    left = skipped & reached - again
     candidates = [
         (replace(run, hosts=tuple(host for host in run.hosts if host not in left)), base)
         for run, base in candidates
@@ -205,16 +192,16 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     }
     candidates = _ask(candidates, others, SERIAL)
 
-    planned_for = {host: (run, base) for run, base in candidates for host in run.hosts}
+    planned_for = {host: run for run, _ in candidates for host in run.hosts}
     keep = set()
     if not rewritten:
         for item in opened:
             old = item.run
-            for host in set(old.hosts) - compare(old.commit).hosts:
-                if host in planned_for:
-                    run, base = planned_for[host]
-                    if base == old.base and _signature(run, run.reasons) == _signature(old, old.plan_reasons):
-                        keep.add(host)
+            # A merge that reaches a host replaces its run, so only the newest one is left to check.
+            for host in set(old.hosts) & planned_for.keys() - latest.hosts:
+                run = planned_for[host]
+                if (run.playbook, run.reasons, run.steps) == (old.playbook, old.plan_reasons, old.steps):
+                    keep.add(host)
 
     runs = []
     for run, base in candidates:
@@ -240,7 +227,3 @@ def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str
         if rest:
             asked.append((replace(run, hosts=rest), base))
     return asked
-
-
-def _signature(run, reasons):
-    return run.playbook, run.policy, reasons, run.steps

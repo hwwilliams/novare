@@ -576,6 +576,29 @@ def test_a_queued_fix_for_a_removed_host_asks_again_only_after_a_rewrite(remote,
 
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_a_failed_host_that_comes_back_gets_a_new_run(remote, removed):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "value: second"})
+        second = save(first)
+        check_merges(settings, queue)
+        failed = queue.finish(queue.start_next().id, 1)
+
+        present = {path: (root / path).read_text() for path in ("inventory/hosts.yml", "playbooks/dns.yml")}
+        remove_dns(root, removed)
+        third = save(second)
+        check_merges(settings, queue)
+        put(root, **present)
+        newest = save(third)
+        check_merges(settings, queue)
+    new = next(run for run in runs(queue) if DNS in run.hosts)
+    assert queue.find_run(failed.id).status == "replaced"
+    assert (new.commit, new.follows, new.status) == (newest, failed.id, "ready")
+
+
+@pytest.mark.parametrize("removed", ["host", "playbook"])
 def test_removing_a_critical_failed_host_still_stops_every_run(remote, removed):
     root, save, settings, queue = remote
     put(root, **{DNS_VARS: "value: first\nnovare_critical: true"})
