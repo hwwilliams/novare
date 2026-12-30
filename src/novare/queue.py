@@ -2,16 +2,13 @@
 
 import fcntl
 import json
-import os
 import sqlite3
 import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from threading import get_ident
 
 from novare.changes import UntiedChange
 from novare.plan import Run
@@ -165,20 +162,19 @@ class Snapshot:
 
 
 @contextmanager
-def _connect(path: Path, *, write: bool = False, creating: bool = False) -> Iterator[sqlite3.Connection]:
+def _connect(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5, autocommit=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            if not creating:
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version > VERSION:
-                    raise QueueError(f"The queue at {path} needs a newer Novare.")
-                if version != VERSION:
-                    raise QueueError(f"The queue at {path} is damaged.")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > VERSION:
+                raise QueueError(f"The queue at {path} needs a newer Novare.")
+            if version != VERSION:
+                raise QueueError(f"The queue at {path} is damaged.")
             yield db
-            if write and not creating and db.total_changes:
+            if write and db.total_changes:
                 db.execute("UPDATE state SET revision = revision + 1")
             db.execute("COMMIT")
     except sqlite3.Error as err:
@@ -325,27 +321,6 @@ def _move_failures(db: sqlite3.Connection, old_id: int, run: QueuedRun) -> None:
     )
 
 
-def _valid_failures(db: sqlite3.Connection) -> bool:
-    recorded = defaultdict(set)
-    runs = {}
-    for failed_id, host, holder_id in db.execute("SELECT failed_id, host, holder_id FROM failures"):
-        for run_id in (failed_id, holder_id):
-            if run_id not in runs:
-                runs[run_id] = _find(db, run_id)
-        failed, holder = runs[failed_id], runs[holder_id]
-        if (
-            failed.status not in ("failed", "replaced")
-            or failed.failure is None
-            or host not in failed.hosts
-            or holder.status not in (*OPEN, "running")
-            or host not in holder.hosts
-        ):
-            return False
-        recorded[holder_id, failed_id].add(host)
-    failed_runs = map(_run, db.execute("SELECT * FROM runs WHERE status = 'failed'"))
-    return all(set(run.hosts) == recorded[run.id, run.failure_origin or run.id] for run in failed_runs)
-
-
 def _save_plan(db: sqlite3.Connection, commit: str, rewrite: str | None) -> None:
     db.execute(
         "UPDATE state SET planned = ?, rewrite = ?, problem_commit = NULL, problem_text = NULL",
@@ -377,69 +352,30 @@ class Queue:
     def __init__(self, path: str | Path, *, create: bool = True, clock: Callable[[], float] = time.time):
         self.path = Path(path).absolute()
         self._clock = clock
-        self._service_owner: tuple[int, int] | None = None
         try:
             self.path.lstat()
         except FileNotFoundError:
             if not create:
                 raise QueueError(f"There's no queue at {self.path}. `novare serve` creates it.") from None
-            self._create()
-        except OSError as err:
-            raise QueueError(f"Can't read the queue at {self.path}.") from err
-        try:
-            self.path.chmod(0o600)
-        except OSError as err:
-            raise QueueError(f"Can't protect the queue at {self.path}.") from err
-        with _connect(self.path) as db:
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
-            if (
-                not {"state", "merges", "deployed", "runs", "failures", "sent"} <= tables
-                or db.execute("SELECT id FROM state WHERE id = 1").fetchone() is None
-                or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"
-                or db.execute("PRAGMA foreign_key_check").fetchone() is not None
-                or not _valid_failures(db)
-            ):
-                raise QueueError(f"The queue at {self.path} is damaged.")
+            # Built in memory, so an empty file that's already there is never taken for a new queue,
+            # which would count the newest commit as deployed.
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(f"{SCHEMA} PRAGMA user_version = {VERSION};")
+                self.path.touch(0o600, exist_ok=False)
+                self.path.write_bytes(db.serialize())
+        with _connect(self.path):
+            pass  # Refuses a file it can't use
 
     @contextmanager
     def service(self) -> Iterator[int]:
         """Hold the service lock. Pass the descriptor to the playbook with pass_fds."""
-        lock = self.path.with_name(f"{self.path.name}.lock")
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        except OSError as err:
-            raise QueueError(f"Can't open the service lock at {lock}.") from err
-        try:
+        # A surviving playbook can still hold this open file description.
+        with self.path.with_name(f"{self.path.name}.lock").open("a") as file:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as err:
                 raise QueueError("Another service holds the queue lock.") from err
-            except OSError as err:
-                raise QueueError(f"Can't take the service lock at {lock}.") from err
-            self._service_owner = os.getpid(), get_ident()
-            try:
-                yield fd
-            finally:
-                self._service_owner = None
-        finally:
-            # A surviving playbook can still hold this open file description.
-            os.close(fd)
-
-    def _require_service(self) -> None:
-        if self._service_owner != (os.getpid(), get_ident()):
-            raise QueueError("This change needs the queue's service lock.")
-
-    def _create(self) -> None:
-        # Publish a complete file so an empty existing file always counts as damaged.
-        try:
-            with NamedTemporaryFile(dir=self.path.parent, delete_on_close=False) as file:
-                with _connect(Path(file.name), write=True, creating=True) as db:
-                    db.executescript(SCHEMA)
-                    db.execute(f"PRAGMA user_version = {VERSION}")
-                with suppress(FileExistsError):
-                    os.link(file.name, self.path)
-        except (OSError, QueueError) as err:
-            raise QueueError(f"Can't create the queue at {self.path}.") from err
+            yield file.fileno()
 
     def set_first_commit(
         self, commit: str, hosts: Iterable[str], *, revision: int | None = None, rewrite: str | None = None
@@ -467,7 +403,6 @@ class Queue:
         rewrite: str | None = None,
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts."""
-        self._require_service()
         with _connect(self.path, write=True) as db:
             planned, current = db.execute("SELECT planned, revision FROM state").fetchone()
             if planned == commit or (revision is not None and revision != current):
@@ -566,7 +501,6 @@ class Queue:
             return _find(db, run_id)
 
     def start_next(self) -> QueuedRun | None:
-        self._require_service()
         with _connect(self.path, write=True) as db:
             if (
                 db.execute("SELECT paused FROM state").fetchone()[0]
@@ -587,7 +521,6 @@ class Queue:
     def finish(
         self, run_id: int, exit_code: int | None, *, failure: str | None = None, log_file: str | None = None
     ) -> QueuedRun:
-        self._require_service()
         with _connect(self.path, write=True) as db:
             run = _find(db, run_id, "running")
             if exit_code == 0:
@@ -620,7 +553,6 @@ class Queue:
 
     def recover(self) -> QueuedRun | None:
         """Fail a run that was interrupted, and queue it again if this was its first interruption."""
-        self._require_service()
         with _connect(self.path, write=True) as db:
             row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
             if row is None:

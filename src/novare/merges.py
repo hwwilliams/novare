@@ -163,7 +163,6 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
 
     Returns None when the queue changed during planning, so the newest commit still isn't planned.
     """
-    queue._require_service()
     state = queue.planning_state()
     if state is None:
         return False

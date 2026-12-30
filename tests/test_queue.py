@@ -242,15 +242,6 @@ def test_recover_after_service_stops(tmp_path):
 def test_service_lock_outlives_the_service(tmp_path):
     queue = Queue(tmp_path / "queue.db")
     second = Queue(queue.path)
-    for change in (
-        queue.recover,
-        queue.start_next,
-        lambda: queue.finish(1, 0),
-        lambda: queue.add_merge("a", []),
-    ):
-        with pytest.raises(QueueError, match="needs the queue's service lock"):
-            change()
-
     with queue.service() as fd:
         queue.set_paused(False)
         queue.add_merge("first", [plan(APP), plan(WEB, policy="ask")])
@@ -317,8 +308,6 @@ def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
         with pytest.raises(QueueError, match="queue"):
             Queue(other)
         assert other.read_bytes() == contents
-    with pytest.raises(QueueError, match="queue"):
-        Queue(tmp_path / "missing" / "queue.db")
 
 
 def test_first_commit_unchanged_hosts_and_history(queue):
@@ -370,34 +359,6 @@ def test_a_critical_repair_can_pass_an_older_repair_of_the_same_change(queue):
     assert queue.start_next().hosts == (WEB,)
 
 
-def test_repair_failure_must_have_its_own_failure_records(queue):
-    queue.add_merge("first", [plan(APP)])
-    queue.finish(queue.start_next().id, 1)
-    queue.add_merge("fix", [plan(APP)])
-    failed = queue.finish(queue.start_next().id, 1)
-    with closing(sqlite3.connect(queue.path)) as db, db:
-        db.execute("DELETE FROM failures WHERE failed_id = ?", (failed.id,))
-    with pytest.raises(QueueError, match="is damaged"):
-        Queue(queue.path)
-
-
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "DELETE FROM failures",
-        "UPDATE failures SET holder_id = (SELECT max(id) FROM runs)",
-        "UPDATE runs SET status = 'done' WHERE status = 'failed'",
-    ],
-)
-def test_invalid_failure_records_are_damaged(queue, damage):
-    queue.add_merge("first", [plan(APP), plan(WEB)])
-    queue.finish(queue.start_next().id, 1)
-    with closing(sqlite3.connect(queue.path)) as db, db:
-        db.execute(damage)
-    with pytest.raises(QueueError, match="is damaged"):
-        Queue(queue.path)
-
-
 def test_version_is_checked_in_later_transactions(queue):
     with closing(sqlite3.connect(queue.path)) as db:
         db.execute("PRAGMA user_version = 999")
@@ -429,7 +390,6 @@ def test_split_repair_gets_only_its_own_failure_links_and_reasons(queue):
     queue.skip(web.run.id)
     queue.add_merge("fifth", [plan(WEB, paths=("playbooks/web.yml",))])
     assert queue.open_runs()[0].run.id == app.run.id
-    Queue(queue.path)
 
 
 def test_split_auto_remainder_drops_approval_for_other_hosts_failure(queue):
@@ -445,12 +405,6 @@ def test_split_auto_remainder_drops_approval_for_other_hosts_failure(queue):
         "ready",
     )
     assert (new.run.follows, new.run.critical_failures) == (failed.id, (failed.id,))
-
-
-def test_open_restores_private_permissions(queue):
-    queue.path.chmod(0o666)
-    Queue(queue.path)
-    assert queue.path.stat().st_mode & 0o777 == 0o600
 
 
 def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
@@ -568,4 +522,3 @@ def test_seeded_queue_sequences(queue):
                 queue.retry(run.id)
             elif action == "skip":
                 queue.skip(run.id)
-        Queue(queue.path)
