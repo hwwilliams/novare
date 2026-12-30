@@ -113,6 +113,19 @@ def test_shared_failure_stays_open_through_a_failing_fix(queue):
     assert queue.start_next().hosts == (WEB,)
 
 
+@pytest.mark.parametrize("critical", [(), (WEB,)], ids=["neither critical", "the broken host critical"])
+def test_fix_for_one_host_of_a_failed_run_starts_while_the_other_stays_failed(queue, critical):
+    queue.add_merge("first", [plan(APP, WEB)], critical_hosts=critical)
+    failed = queue.finish(queue.start_next().id, 1)
+    queue.add_merge("fix", [plan(APP)])
+    rest, fix = queue.snapshot().opened
+    assert (rest.run.hosts, rest.run.status, fix.blocking_reason) == ((WEB,), "failed", None)
+    if critical:
+        queue.approve(fix.run.id, "operator")
+    started = queue.start_next()
+    assert (started.hosts, started.follows) == ((APP,), failed.id)
+
+
 def test_critical_failure_holds_until_every_host_finishes_or_is_skipped(queue):
     queue.set_first_commit("base", (APP, WEB, DNS))
     queue.add_merge("first", [plan(APP, WEB), plan(DNS, paths=("playbooks/dns.yml",))], critical_hosts=(APP,))
