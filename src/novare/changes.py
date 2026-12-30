@@ -16,11 +16,11 @@ from ansible.utils.collection_loader import AnsibleCollectionRef
 from novare.check import _module, _role, _role_entries, _task_role
 from novare.repo import CannotRead, Repo, _has_encrypted, _mode, _paths, mappings
 
-TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
-DYNAMIC_VARS = re.compile(
-    r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)|(?<![\w.'"])vars\b"""
+TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
+VARS_LOOKUP = re.compile(
+    r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)"""
 )
-OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
+OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_\w+")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
@@ -54,17 +54,10 @@ class Changes:
 
 
 @dataclass(frozen=True)
-class _Reads:
-    names: frozenset[str]
-    dynamic: bool
-    other_hosts: bool
-
-
-@dataclass(frozen=True)
 class _Role:
     includes: set[str | None]
-    reads: _Reads
-    defaults: list[tuple[str, _Reads]]
+    reads: set[str]
+    defaults: list[tuple[str, set[str]]]
     unreadable: bool
     delegates: tuple[Any, ...]
     variables: dict[str, dict[tuple, dict]]
@@ -76,7 +69,7 @@ class _Role:
 class _Book:
     hosts: set[str]
     roles: set[str]
-    reads: _Reads
+    reads: set[str]
     doubts: tuple[str, ...]  # why its roles may do more than Novare can see
 
 
@@ -223,11 +216,11 @@ class _Changes:
             if host not in hosts:
                 continue
             book = self.books[name]
-            used = keys & reads.names
+            used = keys & reads
             reasons = []
             if book.roles - self.roles.keys():
                 reasons.extend(f"An installed role might use {key}." for key in keys - used)
-            if reads.dynamic:
+            if "vars" in reads:
                 reasons.append("It can look up a variable by a name built at run time.")
             if reasons or book.doubts:
                 used = keys  # It may use any of them
@@ -243,8 +236,7 @@ class _Changes:
         used = set()
         for host in hosts:
             aliases = self.aliases.get(host, [])
-            names = frozenset(key for key, _ in aliases if key.startswith("ansible_"))
-            used |= _through(_Reads(names, False, False), aliases).names
+            used |= _through({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
     def moved_connection(self, host: str) -> bool:
@@ -262,24 +254,16 @@ class _Changes:
 
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
         found = False
-        for (name, host), read in self.reads.items():
-            if read.other_hosts and (inventory or changed - {host}):
+        for (name, host), reads in self.reads.items():
+            if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
                 self.add(name, path, {host}, "It reads settings from the inventory or another host.")
                 found = True
         return found
 
-    def book_reads(self, book: _Book, host: str) -> _Reads:
+    def book_reads(self, book: _Book, host: str) -> set[str]:
         roles = [self.roles[role] for role in book.roles & self.roles.keys()]
-        reads = [book.reads, *(role.reads for role in roles)]
         aliases = [*self.aliases.get(host, []), *(item for role in roles for item in role.defaults)]
-        return _through(
-            _Reads(
-                frozenset().union(*(read.names for read in reads)),
-                any(read.dynamic for read in reads),
-                any(read.other_hosts for read in reads),
-            ),
-            aliases,
-        )
+        return _through(book.reads.union(*(role.reads for role in roles)), aliases)
 
     def source(self, path: str) -> None:
         if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
@@ -414,8 +398,8 @@ def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
     if isinstance(value, str):
         if bare:
             yield value
-        else:
-            yield from (match[0] for match in TEMPLATE.finditer(value))
+        # Also inside another one's quotes or a condition's, where Ansible still fills it in
+        yield from re.findall(f"(?=({TEMPLATE.pattern}))", value, re.DOTALL)
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from _expressions(key)
@@ -425,36 +409,30 @@ def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
             yield from _expressions(item, bare)
 
 
-def _read_expressions(expressions: Iterable[str]) -> _Reads:
+def _read_expressions(expressions: Iterable[str]) -> set[str]:
+    """The names they use. A lookup that finds a variable by its name counts as `vars`."""
     names = set()
-    dynamic = other_hosts = False
     for expression in expressions:
-        dynamic |= bool(DYNAMIC_VARS.search(expression))
-        other_hosts |= bool(OTHER_HOSTS.search(expression))
+        if VARS_LOOKUP.search(expression):
+            names.add("vars")
         unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
-    return _Reads(frozenset(names), dynamic, other_hosts)
+    return names
 
 
-def _aliases(values: dict) -> Iterator[tuple[str, _Reads]]:
+def _aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
         if isinstance(key, str):
             yield key, _read_expressions(_expressions(value))
 
 
-def _through(read: _Reads, aliases: list[tuple[str, _Reads]]) -> _Reads:
-    names = set(read.names)
-    dynamic, other_hosts = read.dynamic, read.other_hosts
+def _through(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:
+    """These names, and the ones their own values use."""
     while True:
-        added = set()
-        for key, value in aliases:
-            if key in names:
-                added.update(value.names)
-                dynamic |= value.dynamic
-                other_hosts |= value.other_hosts
-        if added <= names:
-            return _Reads(frozenset(names), dynamic, other_hosts)
-        names.update(added)
+        found = names.union(*(reads for key, reads in aliases if key in names))
+        if found == names:
+            return names
+        names = found
 
 
 def _vars(repo: Repo, path: str) -> dict:

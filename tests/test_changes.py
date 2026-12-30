@@ -176,6 +176,18 @@ def test_printing_a_setting_is_no_reason_to_run(plan, task):
     assert [item.path for item in result.untied] == [GROUP]
 
 
+@pytest.mark.parametrize(
+    ("where", "text"),
+    [
+        (TASKS, "- {debug: {msg: hello}, when: \"'{{ greeting }}' == 'Hello'\"}"),
+        ("roles/web/templates/index.j2", "{% if lookup('pipe', 'echo {{ greeting }}') %}{% endif %}"),
+    ],
+)
+def test_a_template_inside_quotes_uses_its_variables(plan, where, text):
+    [run] = plan({GROUP: "greeting: Hello"}, {where: text}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+
+
 def test_role_templates_use_inventory_variables(plan):
     [run] = plan(
         {GROUP: "greeting: Hello"},
@@ -283,6 +295,7 @@ def test_an_unused_value_is_reported_even_when_another_value_reaches_a_host(plan
         (TASKS, "vars.get(key)"),
         (TASKS, "query('varnames', key)"),
         (BOOK, "q('vars', key)"),
+        (BOOK, "\"'{{ vars[key] }}' == '81'\""),
     ],
 )
 def test_names_built_at_run_time_make_variable_changes_unsure(plan, where, expression):
@@ -445,4 +458,4 @@ def test_example_loads_for_change_analysis():
 
 def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
     # A backslash that the pattern can read two ways doubles the time for each one, so this would never end.
-    assert _read_expressions(["'" + "\\" * 10_000 + " port"]).names == {"port"}
+    assert _read_expressions(["'" + "\\" * 10_000 + " port"]) == {"port"}

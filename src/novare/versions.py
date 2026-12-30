@@ -154,10 +154,10 @@ def _image_variables(values, images):
     names = {name for name in values if name.endswith(SUFFIXES)}
     databases, whole_images = set(), set()
     for value in [*images.values(), *(_literal(values[name]) for name in names if name.endswith("_image"))]:
-        refs = _through(_read_expressions(_expressions(value)), aliases).names
+        refs = _through(_read_expressions(_expressions(value)), aliases)
         names.update(refs)
         repository = _image(value)[0]
-        repo_refs = _through(_read_expressions(_expressions(repository)), aliases).names
+        repo_refs = _through(_read_expressions(_expressions(repository)), aliases)
         if DATABASES.search(repository) or any(
             DATABASES.search(_image(_literal(values.get(name)))[0]) for name in repo_refs
         ):
@@ -197,7 +197,7 @@ def _image_steps(paths, old, new) -> Iterator[VersionStep]:
             continue
         repository = _image(first or last)[0]
         name = repository.rsplit("/", 1)[-1]
-        refs = _read_expressions(_expressions(repository)).names
+        refs = _read_expressions(_expressions(repository))
         if len(refs) == 1:
             name = next(iter(refs))
         elif name in collisions:
