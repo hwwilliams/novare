@@ -144,8 +144,8 @@ def _role_variables(roles, section):
 def _image_variables(values, images):
     aliases = list(_aliases(values))
     names = {name for name in values if name.endswith(SUFFIXES)}
-    databases, whole_images = set(), set()
-    for value in [*images.values(), *(_literal(values[name]) for name in names if name.endswith("_image"))]:
+    databases, whole_images = set(), {name for name in names if name.endswith("_image")}
+    for value in [*images.values(), *(_literal(values[name]) for name in whole_images)]:
         refs = _through(_read_expressions(_expressions(value)), aliases)
         names.update(refs)
         repository = _image(value)[0]
@@ -258,15 +258,7 @@ class Versions:
         for name in (names & _changed_keys(*values)) - default_conflicts - role_conflicts:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             if first != last or first == UNREADABLE:
-                steps.add(
-                    _step(
-                        name,
-                        first,
-                        last,
-                        image=name.endswith("_image") or name in whole_images,
-                        database=name in databases,
-                    )
-                )
+                steps.add(_step(name, first, last, image=name in whole_images, database=name in databases))
         if "requirements.yml" in paths:
             before, after = self.repos
             steps.update(_requirement_steps(before.requirements[0], after.requirements[0], used[0] | used[1]))

@@ -251,6 +251,26 @@ def test_database_image_uses_version_aliases_and_names_without_suffixes(
     assert run.policy == "ask"
 
 
+@pytest.mark.parametrize(
+    ("image", "old", "new", "reasons"),
+    [
+        ("{{ app }}", "app: web:1.2", "app: web:1.3", ()),
+        ("{{ app }}", "app: web:1.2", "app: web:2.0", ("major version",)),
+        ("{{ app }}", "app: web", "app: other", ("another image", "versions can't be compared")),
+        ("{{ app }}", "", "app: web:1.2", ()),
+        (
+            "{{ registry | default('docker.io') }}/web:1.2",
+            "",
+            "registry: 192.0.2.5:5000",
+            ("versions can't be compared",),
+        ),
+    ],
+)
+def test_variable_that_holds_a_whole_image_or_a_registry(plan, image, old, new, reasons):
+    [run] = plan({DEFAULTS: new}, {DEFAULTS: old, TASK: f'- docker_container: {{image: "{image}"}}'})
+    assert [step.reasons for step in run.steps] == [reasons]
+
+
 @pytest.mark.parametrize("override", [False, True])
 def test_roles_with_conflicting_version_defaults_ask(plan, override):
     [run] = plan(
