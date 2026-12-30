@@ -64,7 +64,7 @@ def test_runs_the_commit_on_only_its_hosts(deploy, tmp_path):
     assert f"ran on {FIRST} hello" in log
     assert SECOND not in log
     assert not list((tmp_path / "data").glob("novare-run-*"))
-    assert (tmp_path / "data" / "logs" / "1.log").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "data" / "logs").stat().st_mode & 0o777 == 0o700
 
 
 def test_the_log_says_why_the_checkout_failed(deploy, monkeypatch, tmp_path):
@@ -122,9 +122,9 @@ def galaxy(monkeypatch):
     installs = []
     run_ansible = runner._ansible
 
-    def ansible(args, folder, env, *rest):
+    def ansible(args, env, **rest):
         if args[0] != "galaxy":
-            return run_ansible(args, folder, env, *rest)
+            return run_ansible(args, env=env, **rest)
         installs.append((args[1], env["ANSIBLE_COLLECTIONS_PATH"] == args[-1]))
         return 0
 
@@ -148,8 +148,7 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     folder = tmp_path / "repo-copy"
     folder.mkdir()
     (folder / "requirements.yml").write_text(REQUIREMENTS)
-    with (tmp_path / "log").open("w") as output:
-        runner._install(Settings("unused", data), folder, {}, output, 0, 0)
+    runner._install(Settings("unused", data), folder, {}, runner._ansible)
     assert len(galaxy) == 2
 
 
@@ -164,7 +163,7 @@ def test_installs_only_what_is_listed(deploy, galaxy, requirements, installed):
 
 
 def test_a_failed_install_stops_the_run(deploy, monkeypatch, tmp_path):
-    monkeypatch.setattr(runner, "_ansible", lambda *args: 1)
+    monkeypatch.setattr(runner, "_ansible", lambda *args, **options: 1)
     with pytest.raises(NovareError, match="roles"):
         deploy({"requirements.yml": REQUIREMENTS})
     assert list((tmp_path / "data" / "novare-requirements").iterdir()) == []
@@ -173,9 +172,9 @@ def test_a_failed_install_stops_the_run(deploy, monkeypatch, tmp_path):
 def test_the_repos_own_role_wins_over_an_installed_one(deploy, monkeypatch):
     run_ansible = runner._ansible
 
-    def ansible(args, *rest):
+    def ansible(args, **rest):
         if args[0] != "galaxy":
-            return run_ansible(args, *rest)
+            return run_ansible(args, **rest)
         tasks = Path(args[-1]) / "greet" / "tasks"
         tasks.mkdir(parents=True)
         (tasks / "main.yml").write_text("- debug: {msg: installed copy}")
