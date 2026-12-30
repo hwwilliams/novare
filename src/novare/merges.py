@@ -208,17 +208,9 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             for run, base in candidates
             for batch, asks in _split(run, rewritten_hosts)
         ]
-    critical_failure_hosts = {host for item in opened for failed, host in item.failures if failed.critical}
-    serial_asks = {
-        run.playbook
-        for run, _ in candidates
-        if run.policy == "ask" or critical_failure_hosts.intersection(run.hosts)
-    } & serial
-    counts = defaultdict(int)
-    for run, _ in candidates:
-        counts[run.playbook] += 1
+    serial_asks = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
     candidates = [
-        (_ask(run, SERIAL) if run.playbook in serial_asks and counts[run.playbook] > 1 else run, base)
+        (_ask(run, SERIAL) if run.policy == "auto" and run.playbook in serial_asks else run, base)
         for run, base in candidates
     ]
 

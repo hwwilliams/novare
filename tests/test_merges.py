@@ -290,11 +290,14 @@ def test_serial_propagates_approval_across_bases(remote):
         put(root, **{DNS2_VARS: "novare_policy: ask\ndns_value: new"})
         second = save(first)
         check_merges(settings, queue)
+        approved = queue.approve(runs(queue)[0].id, "operator")
         put(root, **{DNS_VARS: "dns_value: new"})
         save(second)
         check_merges(settings, queue)
-    assert {(run.hosts, run.base) for run in runs(queue)} == {((DNS,), second), ((DNS2,), first)}
-    assert all(run.status == "waiting" and SERIAL in run.reasons for run in runs(queue))
+    # The run that asks for itself keeps its reasons, and with them its approval.
+    assert queue.find_run(approved.id) == approved
+    other = next(run for run in runs(queue) if run.hosts == (DNS,))
+    assert (other.base, other.status, other.reasons) == (second, "waiting", (SERIAL,))
 
 
 def test_rewritten_history_asks(remote):
