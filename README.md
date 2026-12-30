@@ -38,7 +38,7 @@ Novare starts nothing while it can't fetch the branch, or while the newest commi
 
 ## Messages
 
-With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been stuck for five minutes, such as when it can't fetch the branch or write to its queue. A restart starts that count again. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks.
+With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been stuck for five minutes, such as when it can't fetch the branch or write to its queue. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks.
 
 A message that can't be sent is tried again at later checks. If a message goes out but Novare can't record that, it repeats about once a minute until the queue can be written again. Novare doesn't send for a failure that is more than a day old.
 
