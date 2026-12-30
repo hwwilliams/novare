@@ -145,12 +145,8 @@ class Repo:
     @cached_property
     def inventory_sources(self) -> list[str]:
         folder = Path(self._loader.path_dwim("inventory"))
-        files = sorted(file.relative_to(folder).parts for file in _paths(folder) if S_ISREG(_mode(file)))
-        return [
-            Path("inventory", *parts).as_posix()
-            for parts in files
-            if not any(IGNORED.search(os.fsencode(part)) for part in parts)
-        ]
+        files = sorted(p.relative_to(folder.parent) for p in _paths(folder) if S_ISREG(_mode(p)))
+        return [str(f) for f in files if not any(IGNORED.search(os.fsencode(part)) for part in f.parts)]
 
     def read_inventory(self, path: str | None = None, *, allow_empty: bool = False) -> InventoryManager:
         """Read YAML sources without looking up files based on host or group names."""
