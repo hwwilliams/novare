@@ -103,33 +103,26 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
             trouble = str(err)
         else:
             trouble = "\n".join(f"{p.where}\n{p.what}\n{p.fix}" for p in problems)
-        if not trouble:
-            hosts = tuple(repo.inventory.hosts)
-            if planned is not None:
-                critical = _critical(repo)
-                rewritten = _rewritten(root, planned)
-                runs, unchanged, notes = _plan(
-                    root, repo, planned, tip, state.pending | state.deployed, opened, skipped, rewritten
-                )
-
-    if trouble:
-        return False if queue.set_problem(tip, trouble, revision=state.revision) else None
-    if planned is None:
-        queue.set_first_commit(tip, hosts)
-        return True
-    saved = queue.add_merge(
-        tip,
-        runs,
-        notes=notes,
-        critical_hosts=critical,
-        unchanged_hosts=unchanged,
-        revision=state.revision,
-        ask_kept=REWRITTEN if rewritten else None,  # Their commits may have left the branch
-    )
-    return saved or None
+        if trouble:
+            return False if queue.set_problem(tip, trouble, revision=state.revision) else None
+        if planned is None:
+            queue.set_first_commit(tip, repo.inventory.hosts)
+            return True
+        rewritten = _rewritten(root, planned)
+        bases = state.pending | state.deployed
+        plan = _plan(root, repo, planned, tip, bases, opened, skipped, rewritten)
+        saved = queue.add_merge(
+            tip,
+            critical_hosts=_critical(repo),
+            revision=state.revision,
+            ask_kept=REWRITTEN if rewritten else None,  # Their commits may have left the branch
+            **plan,
+        )
+        return saved or None
 
 
-def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten):
+def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten) -> dict:
+    """What `Queue.add_merge` saves for the new tip."""
     groups = defaultdict(set)
     for host in repo.inventory.hosts:
         groups[bases.get(host, planned)].add(host)
@@ -249,7 +242,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
         planned_for.keys() | left
     )
-    return runs, unchanged, latest.untied
+    return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged}
 
 
 def _split(run: Run, chosen: set[str]) -> Iterator[tuple[Run, bool]]:
