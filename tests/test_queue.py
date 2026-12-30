@@ -382,6 +382,14 @@ def test_split_auto_remainder_drops_approval_for_other_hosts_failure(queue):
     assert (new.run.follows, new.run.reasons) == (failed.id, (f"Run #{failed.id} {CRITICAL}",))
 
 
+def test_a_split_failed_run_is_reported_once(queue):
+    queue.add_merge("first", [plan(APP, WEB)])
+    failed = queue.finish(queue.start_next().id, 1)
+    queue.add_merge("fix", [plan(APP)])
+    queue.add_merge("another", [plan(APP)])
+    assert [run.id for run in queue.unsent()] == [failed.id]
+
+
 def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
     queue.add_merge("first", [plan(APP)])
     failed = queue.finish(queue.start_next().id, 1)
