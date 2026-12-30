@@ -166,6 +166,13 @@ def test_a_link_out_of_the_repo(write_repo, tmp_path, link, target, what):
     assert what in problem.what
 
 
+def test_an_inventory_file_named_like_a_set_variable_is_refused(write_repo, monkeypatch):
+    # Ansible would read hosts.yml in this file's place
+    monkeypatch.setenv("NOVARE_EXAMPLE", "hosts")
+    [problem] = check(Repo(write_repo({"inventory/$NOVARE_EXAMPLE.yml": "extra: {hosts: {extra: }}"})))
+    assert (problem.where, "environment variable" in problem.what) == ("inventory/", True)
+
+
 @pytest.mark.parametrize("name", [".", "..", "../../playbooks/wiki"])
 def test_a_host_name_never_finds_files_outside_its_own(write_repo, name):
     repo = Repo(write_repo({"inventory/host_vars/wiki-01.example.com.yml": "a: 1"}))

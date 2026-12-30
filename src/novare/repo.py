@@ -113,8 +113,9 @@ class Repo:
         where = path or "inventory/"
         display, warnings = Display(), []
         display.warning = lambda msg, *args, **kwargs: warnings.append(msg)  # Instead of printing them
+        sources = [path] if path else self.inventory_sources
         try:
-            for source in [path] if path else self.inventory_sources:
+            for source in sources:
                 self.load(source)  # Ansible would hide an error from the disk
                 inventory.parse_source(str(self.root / source))
             inventory.reconcile_inventory()
@@ -126,8 +127,8 @@ class Repo:
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:
             raise CannotRead(where, f"has a part that Ansible leaves out: {skipped[0]}")
-        # Ansible fills in such a name when it looks for variables, so it would skip that name's files
-        for name in [*inventory.groups, *inventory.hosts]:
+        # Ansible fills such a name in when it looks for the file or for a name's variables
+        for name in [*sources, *inventory.groups, *inventory.hosts]:
             if os.path.expandvars(name) != name:
                 raise CannotRead(where, f"has the name `{name}`, which holds an environment variable")
         return inventory
