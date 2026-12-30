@@ -126,4 +126,4 @@ Delegation can also require approval. A `delegate_to` target is exempt if it is 
 An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask.
 
 Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy` and defaults to `false`.
-An invalid value counts as critical. Deploying is still planned.
+An invalid value counts as critical.

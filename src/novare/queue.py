@@ -127,6 +127,10 @@ class PlanningProblem:
     commit: str
     text: str
 
+    @property
+    def message(self) -> str:
+        return f"Nothing will deploy until {self.commit[:12]} is fixed:\n{self.text}"
+
 
 @dataclass(frozen=True)
 class PlanningState:
@@ -138,6 +142,16 @@ class PlanningState:
     pending: dict[str, str]
     opened: tuple[OpenRun, ...]
     skipped: dict[str, QueuedRun]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """What the queue holds at one moment."""
+
+    paused: bool
+    problem: PlanningProblem | None
+    running: QueuedRun | None
+    opened: tuple[OpenRun, ...]
 
 
 @contextmanager
@@ -264,9 +278,14 @@ def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[Ope
         )
 
 
+def own_failure(run_id: int) -> str:
+    """The reason a failed run has when nothing but its own failure holds it."""
+    return f"Run #{run_id} has an open failure."
+
+
 def _failure_reason(failed_id: int, holders: set[int]) -> str:
     if failed_id in holders:
-        return f"Run #{failed_id} has an open failure."
+        return own_failure(failed_id)
     return f"Run #{min(holders)} still has an open failure from run #{failed_id}."
 
 
@@ -345,13 +364,15 @@ def _skipped_runs(db: sqlite3.Connection) -> dict[str, QueuedRun]:
 
 
 class Queue:
-    def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
+    def __init__(self, path: str | Path, *, create: bool = True, clock: Callable[[], float] = time.time):
         self.path = Path(path).absolute()
         self._clock = clock
         self._service_owner: tuple[int, int] | None = None
         try:
             self.path.lstat()
         except FileNotFoundError:
+            if not create:
+                raise QueueError(f"There's no queue at {self.path}. `novare serve` creates it.") from None
             self._create()
         except OSError as err:
             raise QueueError(f"Can't read the queue at {self.path}.") from err
@@ -672,9 +693,19 @@ class Queue:
             commit, text = db.execute("SELECT problem_commit, problem_text FROM state").fetchone()
             return PlanningProblem(commit, text) if commit is not None else None
 
-    def running(self) -> bool:
+    def snapshot(self) -> Snapshot:
+        """Read it all at once, so a run that starts meanwhile is never missed or listed twice."""
         with _connect(self.path) as db:
-            return db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone() is not None
+            paused, commit, text = db.execute(
+                "SELECT paused, problem_commit, problem_text FROM state"
+            ).fetchone()
+            row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
+            return Snapshot(
+                bool(paused),
+                PlanningProblem(commit, text) if commit is not None else None,
+                _run(row) if row is not None else None,
+                tuple(_blockers(db, map(_run, _open(db)))),
+            )
 
     def deployed_commits(self) -> dict[str, str]:
         with _connect(self.path) as db:
@@ -713,6 +744,10 @@ class Queue:
         with _connect(self.path) as db:
             row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return _run(row) if row is not None else None
+
+    def find_run(self, run_id: int) -> QueuedRun:
+        with _connect(self.path) as db:
+            return _find(db, run_id)
 
     def get_merge(self, commit: str | int) -> Merge | None:
         """Get a merge by ID, or the latest one for a commit."""

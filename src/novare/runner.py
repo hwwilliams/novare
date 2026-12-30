@@ -35,7 +35,7 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
     The playbook and anything it starts inherit the service lock, so a second service can't
     start while one of them is still running.
     """
-    logs = settings.data / "logs"
+    logs = settings.logs
     logs.mkdir(mode=0o700, exist_ok=True)
     deadline = time.monotonic() + settings.time_limit_minutes * 60
     descriptor = os.open(logs / run.log_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
