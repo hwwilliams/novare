@@ -176,7 +176,7 @@ class _Changes:
         new_roles, new_collections = self.after.requirements
         for role in _changed_keys(old_roles, new_roles):
             self.role(path, role)
-        if _value(old_collections or []) != _value(new_collections or []):
+        if _value(old_collections) != _value(new_collections):
             for name, book in self.books.items():
                 if book.hosts:
                     self.add(name, path, book.hosts, "A collection changed.")

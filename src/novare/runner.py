@@ -108,17 +108,15 @@ def _install(
     if installed.is_dir():
         return installed
     try:
-        listed = Repo(folder).load("requirements.yml") or {}
+        listed = dict(zip(("role", "collection"), Repo(folder).requirements, strict=True))
     except CannotRead as err:
         raise RunError(str(err)) from None
-    # The older form of the file is a plain list of roles.
-    listed = {"roles": listed} if isinstance(listed, list) else listed
     parent.mkdir(mode=0o700, exist_ok=True)
     with TemporaryDirectory(prefix="novare-", dir=parent) as scratch:
         for kind in ("role", "collection"):
             target = Path(scratch) / f"{kind}s"
             target.mkdir()
-            if not listed.get(f"{kind}s"):
+            if not listed[kind]:
                 continue
             command = ["galaxy", kind, "install", "-r", "requirements.yml", "-p", str(target)]
             # Galaxy skips a collection it finds elsewhere, such as in the user's home.

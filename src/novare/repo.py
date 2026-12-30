@@ -183,8 +183,9 @@ class Repo:
         if not S_ISREG(_mode(self.root / "requirements.yml")):
             return {}, []
         content = self.load("requirements.yml") or {}
-        # An older form of the file is a plain list of roles
-        listed = content.get("roles") or [] if isinstance(content, dict) else content
+        if isinstance(content, list):
+            content = {"roles": content}  # An older form of the file
+        listed = content.get("roles") or [] if isinstance(content, dict) else None
         if not _is_list_of((str, dict), listed):
             raise CannotRead("requirements.yml", "doesn't hold a list of roles")
         try:
@@ -192,8 +193,7 @@ class Repo:
             names = [role["name"] for role in roles]
             if len(set(names)) < len(names):
                 raise CannotRead("requirements.yml", "lists the same role twice")
-            collections = content.get("collections") or [] if isinstance(content, dict) else []
-            return {role["name"]: role for role in roles}, collections
+            return {role["name"]: role for role in roles}, content.get("collections") or []
         except (AnsibleError, KeyError, TypeError, AttributeError) as err:
             raise CannotRead("requirements.yml", f"has a role that can't be read: {_reason(err)}") from err
 
