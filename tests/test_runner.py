@@ -125,6 +125,8 @@ def galaxy(monkeypatch):
     def ansible(args, env, **rest):
         if args[0] != "galaxy":
             return run_ansible(args, env=env, **rest)
+        # Naming a type or a folder here would make Galaxy skip the other type.
+        assert args == ["galaxy", "install", "-r", "requirements.yml"]
         installs.append(env)
         tasks = Path(env["ANSIBLE_ROLES_PATH"]) / "greet" / "tasks"
         tasks.mkdir(parents=True)
