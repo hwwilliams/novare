@@ -29,10 +29,18 @@ data = "data"
 | `vault_password_file` | | The password file for your Ansible Vault values |
 | `time_limit_minutes` | `60` | Novare stops a run that takes longer, and marks it failed |
 | `keep_logs_days` | `30` | How long the output of a run is kept |
+| `telegram_token_file` | | A file that holds your Telegram bot's token. Set it together with the next one |
+| `telegram_chat_id` | | The number or `@name` of the chat that gets messages |
 
 Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
 
 Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it stops during a run, it runs that playbook once more when it starts again.
+
+## Messages
+
+With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been unable to fetch or plan the branch for five minutes. A restart starts that count again. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks.
+
+A message that can't be sent is tried again at later checks. Novare doesn't send for a failure that is more than a day old.
 
 ## Control the queue
 
@@ -56,9 +64,8 @@ A new installation reads the branch's newest commit as already deployed, and pla
 
 ## Planned
 
-- **Messages.** Telegram will notify you when a run fails or needs approval. Novare shows problems fetching or planning merges in the dashboard and sends one Telegram alert if the problem lasts five minutes.
 - **Installation.** Run Novare as a systemd service or with Docker Compose. Releases will include a Python wheel and a matching container image. A fresh install uses the current branch tip as its starting point and plans new merges from there. The queue starts paused until you enable deploys. The [installation and operations guide](https://github.com/hwwilliams/novare/issues/16) will cover both methods.
-- **A web page.** See the queue, saved run output and each host's last successful Novare deploy. A trusted reverse proxy signs in one operator group. Members can view runs and logs and can approve, retry or skip a run. Authentik will be the first documented example. Track the [web queue and history](https://github.com/hwwilliams/novare/issues/13).
+- **A web page.** See the queue, problems fetching or planning merges, saved run output and each host's last successful Novare deploy. A trusted reverse proxy signs in one operator group. Members can view runs and logs and can approve, retry or skip a run. Authentik will be the first documented example. Track the [web queue and history](https://github.com/hwwilliams/novare/issues/13).
 
 The first dashboard shows each host's deploy history from Novare's own runs. It shows the commit and time of the last successful run, or says when the host has yet to complete one. Use this view to see what Novare deployed.
 

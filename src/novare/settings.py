@@ -21,6 +21,8 @@ class Settings:
     vault_password_file: Path | None = None
     time_limit_minutes: int = 60
     keep_logs_days: int = 30
+    telegram_token_file: Path | None = None
+    telegram_chat_id: str | None = None
 
     @property
     def queue_file(self) -> Path:
@@ -45,18 +47,27 @@ def load_settings(path: Path) -> Settings:
         "vault_password_file": None,
         "time_limit_minutes": 60,
         "keep_logs_days": 30,
+        "telegram_token_file": None,
+        "telegram_chat_id": None,
     }
     for key in values.keys() - {"repo", "data", *defaults}:
         raise SettingsError(f"Unknown setting {key!r}.")
     for key in ("repo", "data"):
         if key not in values:
             raise SettingsError(f"The {key} setting is required.")
-    for key in ("repo", "data", "branch", "ssh_key", "vault_password_file"):
+    for key in ("repo", "data", "branch", "ssh_key", "vault_password_file", "telegram_token_file"):
         if key in values and (
             not isinstance(values[key], str) or not values[key].strip() or "\0" in values[key]
         ):
             raise SettingsError(f"The {key} setting must be nonempty text.")
     defaults.update(values)
+    chat = defaults["telegram_chat_id"]
+    if type(chat) is int:
+        chat = str(chat)
+    if chat is not None and (not isinstance(chat, str) or not re.fullmatch(r"-?[0-9]+|@\w+", chat)):
+        raise SettingsError("The telegram_chat_id setting must be a chat's number or @name.")
+    if (chat is None) != (defaults["telegram_token_file"] is None):
+        raise SettingsError("Set both telegram_token_file and telegram_chat_id, or neither.")
     if type(defaults["check_every"]) is not int or defaults["check_every"] < 10:
         raise SettingsError("The check_every setting must be a whole number of at least 10 seconds.")
     for key, unit in (("time_limit_minutes", "minute"), ("keep_logs_days", "day")):
@@ -91,4 +102,6 @@ def load_settings(path: Path) -> Settings:
         local("vault_password_file"),
         defaults["time_limit_minutes"],
         defaults["keep_logs_days"],
+        local("telegram_token_file"),
+        chat,
     )

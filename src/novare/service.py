@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from novare.commits import GitReadError
 from novare.merges import MergeError, check_merges
+from novare.messages import Messenger
 from novare.queue import Queue, QueuedRun, QueueError
 from novare.repo import CannotRead
 from novare.runner import RunError, run_playbook
@@ -19,9 +20,13 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
         say(f"Watching the {settings.branch} branch.")
         if queue.paused():
             say("The queue is paused, so nothing will deploy until you run `novare resume`.")
+        messenger = Messenger(settings, say)
         said = None
         while True:
-            busy, trouble = step(settings, queue, lock, say)
+            busy, trouble = step(settings, queue, lock, say, messenger)
+            messenger.send_runs(queue)
+            if not busy:  # A check cut short says nothing about whether the problem is gone
+                messenger.watch(trouble)
             # The same trouble comes back on every check, so say it once.
             if trouble and trouble != said:
                 say(trouble)
@@ -30,7 +35,13 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
                 time.sleep(settings.check_every)
 
 
-def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]) -> tuple[bool, str | None]:
+def step(
+    settings: Settings,
+    queue: Queue,
+    lock: int,
+    say: Callable[[str], None],
+    messenger: Messenger | None = None,
+) -> tuple[bool, str | None]:
     """Plan any new merge and run the next playbook.
 
     Returns whether to check again at once, and what stopped Novare from going ahead, if anything did.
@@ -42,6 +53,8 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
             say(f"Run #{interrupted.id} was interrupted.")
         if check_merges(settings, queue) is None:
             return True, None  # Plan the newest commit again before anything starts
+        if messenger:  # Before a run, which can take an hour
+            messenger.send_runs(queue)
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
         if problem := queue.problem():
             return False, problem.message

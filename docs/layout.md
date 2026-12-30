@@ -93,7 +93,7 @@ You can put variables in one file, such as `group_vars/web.yml`, or in a folder,
 
 When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to an `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
 
-Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory.
+Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. They don't make any run ask for approval.
 
 ## Which hosts deploy by themselves
 

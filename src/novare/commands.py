@@ -182,7 +182,7 @@ def _when_it_starts(queue: Queue, run_id: int) -> str:
 
 
 def _line(run: QueuedRun, state: str) -> str:
-    return f"#{run.id} {state}: {run.playbook} on {', '.join(run.hosts)} ({_short(run.commit)})"
+    return f"#{run.id} {state}: {run.target}"
 
 
 def _short(commit: str) -> str:
