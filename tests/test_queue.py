@@ -12,7 +12,7 @@ import pytest
 
 from novare.changes import UntiedChange
 from novare.plan import Run
-from novare.queue import PlannedRun, Queue, QueueError
+from novare.queue import CRITICAL, PlannedRun, Queue, QueueError
 from novare.versions import VersionStep
 
 APP, WEB, DNS, API = ("app.example.com", "web.example.com", "dns.example.com", "api.example.com")
@@ -124,7 +124,7 @@ def test_critical_failure_holds_until_every_host_finishes_or_is_skipped(queue):
     rest, other, fix = queue.snapshot().opened
     assert (rest.run.hosts, rest.run.status, rest.run.critical) == ((WEB,), "failed", False)
     assert (fix.run.status, fix.run.follows, fix.blocking_reason) == ("waiting", first.id, None)
-    assert "Critical failure" in fix.run.reasons[-1]
+    assert fix.run.reasons == (f"Run #{first.id} {CRITICAL}",)
     assert f"#{first.id}" in other.blocking_reason
     queue.approve(fix.run.id, "operator")
     queue.finish(queue.start_next().id, 0)
@@ -348,22 +348,19 @@ def test_version_is_checked_in_later_transactions(queue):
 
 def test_split_repair_gets_only_its_own_failure_links_and_reasons(queue):
     queue.add_merge("first", [plan(APP)], critical_hosts=(APP,))
-    first = queue.finish(queue.start_next().id, 1)
+    queue.finish(queue.start_next().id, 1)
     queue.add_merge("second", [plan(APP, WEB)], critical_hosts=(WEB,))
     repair = queue.snapshot().opened[0].run
     queue.approve(repair.id, "operator")
     second = queue.finish(queue.start_next().id, 1)
     queue.add_merge("third", [plan(APP, WEB)])
     repair = queue.snapshot().opened[0].run
-    assert repair.follows == second.id
-    assert repair.critical_failures == (first.id, second.id)
+    # One line, about the newest critical failure
+    assert (repair.follows, repair.reasons) == (second.id, (f"Run #{second.id} {CRITICAL}",))
     queue.add_merge("fourth", [plan(WEB)])
     app, web = queue.snapshot().opened
-    assert app.run.follows == second.id
-    assert app.run.critical_failures == (first.id, second.id)
-    assert web.run.follows == second.id
-    assert web.run.critical_failures == (second.id,)
-    assert all(f"#{first.id}" not in reason for reason in web.run.reasons)
+    for item in (app, web):
+        assert (item.run.follows, item.run.reasons) == (second.id, (f"Run #{second.id} {CRITICAL}",))
 
     queue.skip(web.run.id)
     queue.add_merge("fifth", [plan(WEB, paths=("playbooks/web.yml",))])
@@ -382,7 +379,7 @@ def test_split_auto_remainder_drops_approval_for_other_hosts_failure(queue):
         (),
         "ready",
     )
-    assert (new.run.follows, new.run.critical_failures) == (failed.id, (failed.id,))
+    assert (new.run.follows, new.run.reasons) == (failed.id, (f"Run #{failed.id} {CRITICAL}",))
 
 
 def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):

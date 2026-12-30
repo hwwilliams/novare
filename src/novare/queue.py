@@ -32,7 +32,7 @@ CREATE TABLE runs (
     reasons TEXT NOT NULL, steps TEXT NOT NULL, paths TEXT NOT NULL,
     status TEXT NOT NULL
         CHECK (status IN ('waiting', 'ready', 'running', 'done', 'failed', 'skipped', 'replaced')),
-    follows INTEGER REFERENCES runs, critical_failures TEXT NOT NULL,
+    follows INTEGER REFERENCES runs,
     failure_origin INTEGER REFERENCES runs, approved_by TEXT, approved_at REAL,
     created_at REAL NOT NULL, started_at REAL, ended_at REAL, failure TEXT, log_file TEXT
 );
@@ -50,6 +50,7 @@ CREATE TABLE sent (
 NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare stopped during this run."
 MISSING_PLAYBOOK = "A host with an open failure has no playbook at the latest planned commit."
+CRITICAL = "failed on a critical host, so this needs your approval."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
 """
@@ -77,7 +78,6 @@ class QueuedRun(Run):
     status: str
     created_at: float
     follows: int | None = None
-    critical_failures: tuple[int, ...] = ()
     approved_by: str | None = None
     approved_at: float | None = None
     started_at: float | None = None
@@ -88,7 +88,7 @@ class QueuedRun(Run):
 
     @property
     def plan_reasons(self) -> tuple[str, ...]:
-        return self.reasons[: len(self.reasons) - len(self.critical_failures)]
+        return tuple(reason for reason in self.reasons if not reason.endswith(CRITICAL))
 
     @property
     def target(self) -> str:
@@ -157,7 +157,7 @@ def _run(row: sqlite3.Row) -> QueuedRun:
     fields = dict(row)
     del fields["position"]
     fields["commit"] = fields.pop("commit_id")
-    for name in ("hosts", "critical_hosts", "reasons", "paths", "critical_failures"):
+    for name in ("hosts", "critical_hosts", "reasons", "paths"):
         fields[name] = tuple(json.loads(fields[name]))
     fields["steps"] = tuple(
         VersionStep(step["name"], step["old"], step["new"], tuple(step["reasons"]))
@@ -171,7 +171,7 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
     del fields["id"]
     fields["commit_id"] = fields.pop("commit")
     fields["position"] = position
-    for name in ("hosts", "critical_hosts", "reasons", "steps", "paths", "critical_failures"):
+    for name in ("hosts", "critical_hosts", "reasons", "steps", "paths"):
         fields[name] = json.dumps(fields[name])
     columns = ", ".join(fields)
     placeholders = ", ".join("?" for _ in fields)
@@ -264,18 +264,14 @@ def _shares_change(left: QueuedRun, right: QueuedRun) -> bool:
 
 
 def _follow(db: sqlite3.Connection, run: QueuedRun, links: set[int]) -> QueuedRun:
-    critical = tuple(failed_id for failed_id in sorted(links) if _find(db, failed_id).critical)
-    reasons = run.plan_reasons + tuple(
-        f"Critical failure in run #{failed_id} needs approval." for failed_id in critical
-    )
+    critical = max((failed_id for failed_id in links if _find(db, failed_id).critical), default=None)
+    reasons = run.plan_reasons
+    if critical is not None:
+        reasons += (f"Run #{critical} {CRITICAL}",)
     status = run.status
-    if status == "waiting" and run.policy == "auto" and not critical:
+    if status == "waiting" and run.policy == "auto" and critical is None:
         status = "ready"
-    elif status == "ready" and critical and not run.approved_by and run.follows is None:
-        status = "waiting"
-    return replace(
-        run, follows=max(links, default=None), reasons=reasons, critical_failures=critical, status=status
-    )
+    return replace(run, follows=max(links, default=None), reasons=reasons, status=status)
 
 
 def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
@@ -413,7 +409,7 @@ class Queue:
                     base=item.base,
                     paths=item.paths,
                     critical_hosts=tuple(host for host in run.hosts if host in critical_hosts),
-                    status="waiting" if run.policy == "ask" else "ready",
+                    status="waiting",
                     created_at=now,
                 )
                 _save(db, _follow(db, planned, links))
