@@ -66,6 +66,10 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
             play(pre_tasks=[{"block": [{"import_role": {"name": "base"}}], "environment": {"A": "1"}}]),
             "in `pre_tasks` settings",
         ),
+        (
+            play(pre_tasks=[{"block": [{"import_role": {"name": "base"}, "vars": {"a": 1}}]}]),
+            "in `pre_tasks` settings",
+        ),
         (play(roles=["../gone"]), "the role `../gone`"),
         (play(roles=["../../gone.old"]), "the role `../../gone.old`"),
         (play(roles="base"), "`roles` isn't a list"),

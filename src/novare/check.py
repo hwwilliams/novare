@@ -132,9 +132,9 @@ def _contents(repo: Repo, plays: Plays) -> Iterator[Problem]:
                 yield Problem(path, f"{_name(play)} has settings in `{key}`.", to_inventory)
         for key in ("pre_tasks", "post_tasks"):
             tasks = _tasks(play, key)
-            if any(_has_settings(task) for task in play.get(key) or []):
+            if any(map(_has_settings, tasks)):
                 yield Problem(path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory)
-            if any(_task_role(task) is None for task in tasks):
+            if any(_task_role(task) is None and not _inside(task) for task in tasks):
                 yield Problem(
                     path,
                     f"{_name(play)} has a task in `{key}` that doesn't bring in a role.",
@@ -181,15 +181,11 @@ def _role(entry: dict[str, Any]) -> str:
 
 
 def _tasks(play: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    """A play's tasks, with the ones inside a block on their own."""
-    found, waiting = [], list(play.get(key) or [])
-    while waiting:
-        task = waiting.pop(0)
-        inside = _inside(task)
-        waiting = inside + waiting
-        if not inside:
-            found.append(task)
-    return found
+    """A play's tasks, and the ones inside their blocks."""
+    tasks = list(play.get(key) or [])
+    for task in tasks:
+        tasks += _inside(task)
+    return tasks
 
 
 def _inside(task: dict[str, Any]) -> list[dict[str, Any]]:
@@ -198,12 +194,10 @@ def _inside(task: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _has_settings(task: dict[str, Any]) -> bool:
-    """Whether a task, or one inside it, gives a role settings."""
+    """Whether a task gives a role settings."""
     applied = [value.get("apply") for value in task.values() if isinstance(value, dict)]
     places = [task, *(each for each in applied if isinstance(each, dict))]
-    return any(key in place for place in places for key in ROLE_SETTINGS) or any(
-        map(_has_settings, _inside(task))
-    )
+    return any(key in place for place in places for key in ROLE_SETTINGS)
 
 
 def _task_role(task: dict[str, Any]) -> str | None:
