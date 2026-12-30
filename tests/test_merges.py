@@ -117,7 +117,7 @@ def test_skips_intermediate_commits(remote):
         put(root, **{WIKI_TASKS: "- debug: {msg: third}"})
         third = save(second)
         assert check_merges(settings, queue)
-        assert queue.get_merge(second) is None
+        assert queue.planned_commit() == third
         assert not check_merges(settings, queue)
         assert queue.start_next().commit == third
 
@@ -178,7 +178,7 @@ def test_each_host_uses_its_own_deployed_commit_and_notes_use_last_plan(remote, 
         queue.skip(runs(queue)[0].id)
         # Keep a deployed commit older than the last plan for DNS.
         put(root, **{WIKI_TASKS: "- debug: {msg: newer}", DNS_VARS: "dns_value: b", "extra.txt": "example"})
-        fourth = save(third)
+        save(third)
         make_plan = merges.make_plan
         bases = []
 
@@ -190,8 +190,9 @@ def test_each_host_uses_its_own_deployed_commit_and_notes_use_last_plan(remote, 
         check_merges(settings, queue)
     assert len(bases) == 2
     assert {(run.hosts, run.base) for run in runs(queue)} == {((DNS,), second), ((WIKI, WIKI2), third)}
-    assert [note.path for note in queue.get_merge(fourth).notes] == ["extra.txt"]
-    assert [note.path for note in queue.get_merge(second).notes] == ["ansible.cfg"]
+    latest = queue.get_merge(runs(queue)[0].merge_id)
+    assert [note.path for note in latest.notes] == ["extra.txt"]
+    assert [note.path for note in queue.get_merge(wiki.merge_id).notes] == ["ansible.cfg"]
 
 
 def test_new_host_keeps_its_base_through_waiting_and_skipping(remote):
@@ -491,7 +492,6 @@ def test_operator_change_during_planning_rejects_the_stale_merge(remote, monkeyp
             patch.setattr(merges, "make_plan", plan)
             assert not check_merges(settings, queue)
         assert after_action == (queue.planning_state(), queue.history())
-        assert queue.get_merge(third) is None
         assert check_merges(settings, queue)
         [new] = runs(queue)
         assert new.commit == third
@@ -733,7 +733,6 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
                 with pytest.raises(error):
                     check_merges(settings, queue)
             assert (queue.planning_state(), queue.history()) == before
-            assert queue.get_merge(second) is None
         assert check_merges(settings, queue)
         assert runs(queue)[0].commit == second
 

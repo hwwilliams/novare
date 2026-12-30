@@ -14,7 +14,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 4
+VERSION = 5
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -22,9 +22,7 @@ CREATE TABLE state (
     revision INTEGER NOT NULL DEFAULT 0, rewrite TEXT, problem_commit TEXT, problem_text TEXT
 );
 INSERT INTO state (id) VALUES (1);
-CREATE TABLE merges (
-    id INTEGER PRIMARY KEY, commit_id TEXT NOT NULL, created_at REAL NOT NULL, notes TEXT NOT NULL
-);
+CREATE TABLE merges (id INTEGER PRIMARY KEY, notes TEXT NOT NULL);
 CREATE TABLE deployed (host TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
 CREATE TABLE runs (
     id INTEGER PRIMARY KEY, position INTEGER, merge_id INTEGER NOT NULL REFERENCES merges,
@@ -36,17 +34,15 @@ CREATE TABLE runs (
         CHECK (status IN ('waiting', 'ready', 'running', 'done', 'failed', 'skipped', 'replaced')),
     follows INTEGER REFERENCES runs, critical_failures TEXT NOT NULL,
     failure_origin INTEGER REFERENCES runs, approved_by TEXT, approved_at REAL,
-    created_at REAL NOT NULL, started_at REAL, ended_at REAL, exit_code INTEGER, failure TEXT, log_file TEXT
+    created_at REAL NOT NULL, started_at REAL, ended_at REAL, failure TEXT, log_file TEXT
 );
 CREATE UNIQUE INDEX one_running ON runs (status) WHERE status = 'running';
-CREATE INDEX run_status ON runs (status, id);
 CREATE TABLE failures (
     failed_id INTEGER NOT NULL REFERENCES runs, host TEXT NOT NULL,
     holder_id INTEGER NOT NULL REFERENCES runs,
     missing_playbook INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (failed_id, host)
 );
-CREATE INDEX failure_holder ON failures (holder_id);
 CREATE TABLE sent (
     run_id INTEGER NOT NULL REFERENCES runs, kind TEXT NOT NULL, PRIMARY KEY (run_id, kind)
 );
@@ -87,7 +83,6 @@ class QueuedRun(Run):
     approved_at: float | None = None
     started_at: float | None = None
     ended_at: float | None = None
-    exit_code: int | None = None
     failure: str | None = None
     failure_origin: int | None = None
     log_file: str | None = None
@@ -112,20 +107,10 @@ class OpenRun:
     blocking_reason: str | None
     failures: tuple[tuple[QueuedRun, str], ...] = ()
 
-    @property
-    def failure_hosts(self) -> frozenset[str]:
-        return frozenset(host for _, host in self.failures)
-
-    @property
-    def critical_failure_hosts(self) -> frozenset[str]:
-        return frozenset(host for failed, host in self.failures if failed.critical)
-
 
 @dataclass(frozen=True)
 class Merge:
     id: int
-    commit: str
-    created_at: float
     notes: tuple[UntiedChange, ...]
 
 
@@ -393,10 +378,7 @@ class Queue:
             incoming = {host for item in runs for host in item.run.hosts}
             now = self._clock()
             packed_notes = json.dumps(list(map(asdict, notes)))
-            merge_id = db.execute(
-                "INSERT INTO merges (commit_id, created_at, notes) VALUES (?, ?, ?)",
-                (commit, now, packed_notes),
-            ).lastrowid
+            merge_id = db.execute("INSERT INTO merges (notes) VALUES (?)", (packed_notes,)).lastrowid
             failures = defaultdict(set)
             for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
                 failures[host].add(failed_id)
@@ -487,9 +469,7 @@ class Queue:
                     return _find(db, run.id)
             return None
 
-    def finish(
-        self, run_id: int, exit_code: int | None, *, failure: str | None = None, log_file: str | None = None
-    ) -> QueuedRun:
+    def finish(self, run_id: int, exit_code: int | None, *, failure: str | None = None) -> QueuedRun:
         with _connect(self.path, write=True) as db:
             run = _find(db, run_id, "running")
             if exit_code == 0:
@@ -497,15 +477,10 @@ class Queue:
                 db.execute("DELETE FROM failures WHERE holder_id = ?", (run_id,))
             else:
                 failure = failure or f"The playbook exited with code {exit_code}."
-            return self._finish(db, run, exit_code, failure, log_file)
+            return self._finish(db, run, exit_code, failure)
 
     def _finish(
-        self,
-        db: sqlite3.Connection,
-        run: QueuedRun,
-        exit_code: int | None,
-        failure: str | None,
-        log_file: str | None = None,
+        self, db: sqlite3.Connection, run: QueuedRun, exit_code: int | None, failure: str | None
     ) -> QueuedRun:
         status = "done" if exit_code == 0 else "failed"
         if status == "failed":
@@ -514,9 +489,8 @@ class Queue:
                 ((run.id, host, run.id) for host in run.hosts),
             )
         db.execute(
-            """UPDATE runs SET status = ?, ended_at = ?, exit_code = ?, failure = ?,
-               log_file = coalesce(?, log_file) WHERE id = ?""",
-            (status, self._clock(), exit_code, failure if status == "failed" else None, log_file, run.id),
+            "UPDATE runs SET status = ?, ended_at = ?, failure = ? WHERE id = ?",
+            (status, self._clock(), failure, run.id),
         )
         return _find(db, run.id)
 
@@ -554,7 +528,6 @@ class Queue:
                 approved_at=None,
                 started_at=None,
                 ended_at=None,
-                exit_code=None,
                 failure=None,
                 failure_origin=None,
                 log_file=None,
@@ -677,18 +650,14 @@ class Queue:
         with _connect(self.path) as db:
             return _find(db, run_id)
 
-    def get_merge(self, commit: str | int) -> Merge | None:
-        """Get a merge by ID, or the latest one for a commit."""
+    def get_merge(self, merge_id: int) -> Merge | None:
         with _connect(self.path) as db:
-            column = "id" if isinstance(commit, int) else "commit_id"
-            row = db.execute(
-                f"SELECT * FROM merges WHERE {column} = ? ORDER BY id DESC LIMIT 1", (commit,)
-            ).fetchone()
+            row = db.execute("SELECT * FROM merges WHERE id = ?", (merge_id,)).fetchone()
             if row is None:
                 return None
             try:
                 notes = tuple(UntiedChange(**note) for note in json.loads(row["notes"]))
-                return Merge(row["id"], row["commit_id"], row["created_at"], notes)
+                return Merge(row["id"], notes)
             except (ValueError, TypeError) as err:
                 raise QueueError("Can't read a merge in the queue.") from err
 

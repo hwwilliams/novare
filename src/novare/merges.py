@@ -307,7 +307,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             for run, base in candidates
             for batch, asks in _split(run, rewritten_hosts)
         ]
-    critical_failure_hosts = frozenset().union(*(item.critical_failure_hosts for item in opened))
+    critical_failure_hosts = {host for item in opened for failed, host in item.failures if failed.critical}
     serial_asks = {
         run.playbook
         for run, _ in candidates

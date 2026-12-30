@@ -89,7 +89,7 @@ def test_shared_failure_stays_open_through_a_failing_fix(queue):
     queue.add_merge("first", [plan(APP), plan(WEB), plan(DNS, paths=("inventory/hosts.yml",))])
     first = queue.start_next()
     failed = queue.finish(first.id, 1, failure="The playbook failed.")
-    assert (failed.status, failed.exit_code, failed.failure) == ("failed", 1, "The playbook failed.")
+    assert (failed.status, failed.failure) == ("failed", "The playbook failed.")
     assert queue.open_runs()[1].blocking_reason == f"Run #{first.id} has an open failure."
     unrelated = queue.start_next()
     assert unrelated.hosts == (DNS,)
@@ -184,13 +184,8 @@ def test_finish_records_deployed_commit_and_run_details(queue):
     )
     with pytest.raises(QueueError, match="doesn't exist"):
         queue.finish(run.id + 1, 0)
-    finished = queue.finish(run.id, 0, log_file="example.log")
-    assert (finished.status, finished.exit_code, finished.ended_at, finished.log_file) == (
-        "done",
-        0,
-        102,
-        "example.log",
-    )
+    finished = queue.finish(run.id, 0)
+    assert (finished.status, finished.ended_at, finished.log_file) == ("done", 102, f"{run.id}.log")
     assert queue.deployed_commits() == {APP: "first", WEB: "first"}
     with pytest.raises(QueueError, match="must be running"):
         queue.finish(run.id, 1)
@@ -220,10 +215,9 @@ def test_recover_after_service_stops(tmp_path):
     with reopened.service():
         assert reopened.start_next() is None
         failed = reopened.recover()
-        assert (failed.status, failed.failure, failed.exit_code, failed.log_file) == (
+        assert (failed.status, failed.failure, failed.log_file) == (
             "failed",
             "Novare stopped during this run.",
-            None,
             f"{failed.id}.log",
         )
         assert reopened.recover() is None
@@ -264,7 +258,7 @@ def test_service_lock_outlives_the_service(tmp_path):
 def test_a_merge_keeps_its_notes(queue):
     notes = (UntiedChange("README.md", "This file needs no deploy."),)
     queue.add_merge("first", [plan(APP)], notes=notes)
-    assert queue.get_merge("first").notes == notes
+    assert queue.get_merge(queue.history()[0].merge_id).notes == notes
 
 
 def test_merge_rolls_back_if_it_stops_partway(queue):
@@ -279,7 +273,6 @@ def test_merge_rolls_back_if_it_stops_partway(queue):
         queue.add_merge("second", [plan(APP)], unchanged_hosts=interrupted())
     reopened = Queue(queue.path)
     assert reopened.history() == (original,)
-    assert reopened.get_merge("second") is None
     assert reopened.deployed_commits() == {}
     assert reopened.planned_commit() == "first"
 
@@ -401,7 +394,6 @@ def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
     assert web.commit == failed.commit
     assert web.merge_id != failed.merge_id
     assert queue.get_merge(failed.merge_id).id == failed.merge_id
-    assert queue.get_merge("first").id == web.merge_id
 
 
 def test_unchanged_hosts_replace_ready_runs_but_keep_failures(queue):
