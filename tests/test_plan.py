@@ -120,6 +120,13 @@ def test_compose_fallback_asks_about_images_written_elsewhere(plan, template):
     assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
 
 
+def test_compose_fallback_asks_when_a_yaml_alias_may_pick_the_image(plan):
+    anchors = "x-16: &db16\n  image: postgres:16\nx-17: &db17\n  image: postgres:17\n"
+    template = anchors + "services:\n  db:\n    ports: !reset []\n    <<: *db16\n"
+    [run] = plan({COMPOSE: template.replace("*db16", "*db17")}, {COMPOSE: template})
+    assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
+
+
 @pytest.mark.parametrize(
     "template",
     [
@@ -417,6 +424,12 @@ def test_changed_encrypted_version_asks(plan, old):
     )
     assert run.policy == "ask"
     assert any("can't be read" in reason or "can't be compared" in reason for reason in run.reasons)
+
+
+def test_a_boolean_rewritten_as_text_still_asks(plan):
+    compose = "services: {web: {image: 'postgres:{{ 16 if flag is true else 17 }}'}}"
+    [run] = plan({HOST: "flag: 'True'"}, {HOST: "flag: true", COMPOSE: compose})
+    assert run.policy == "ask"
 
 
 @pytest.mark.parametrize(

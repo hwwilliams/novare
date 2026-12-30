@@ -36,6 +36,7 @@ VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
 # Only a value that starts like an image or a template. Others can go on after this line.
 IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).*?)\1\s*(?:\s+#.*)?$""", re.M)
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
+YAML_ALIAS = re.compile(r"(?<![^\s\[{,])\*[^\s,\[\]{}]")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 UNREADABLE = "<unreadable>"
 SUFFIXES = ("_version", "_tag", "_image")
@@ -109,7 +110,9 @@ def _images(repo: Repo, path: str) -> dict[tuple, str]:
         # A compose template can contain Jinja statements between YAML lines.
         content = re.sub(r"(?m)^[ \t]*#.*$", "", repo.text(path))
         found = list(IMAGE_LINE.finditer(content))
-        if task or len(IMAGE_KEY.findall(content)) != len(found):
+        # Without Jinja, switching to another YAML alias changes an image and no image line.
+        alias = found and YAML_ALIAS.search(content) and not TEMPLATE.search(content)
+        if task or alias or len(IMAGE_KEY.findall(content)) != len(found):
             raise
         return {(index,): match[2].strip() for index, match in enumerate(found)}
     images = {}
@@ -226,7 +229,8 @@ class Versions:
         steps = set(_image_steps(paths, *images))
         for name in (names & _changed_keys(*values)) - default_conflicts - role_conflicts:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
-            if first != last or first == UNREADABLE:
+            # A boolean rewritten as text reads the same here, but a template can tell them apart.
+            if first != last or first in (UNREADABLE, "True", "False"):
                 steps.add(_step(name, first, last, image=name in whole_images, database=name in databases))
         if "requirements.yml" in paths:
             before, after = self.repos
