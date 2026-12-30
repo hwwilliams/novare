@@ -33,7 +33,8 @@ VERSION_REASONS = {MAJOR, OLDER, IMAGE, DATABASE, REMOVED, UNKNOWN}
 YAML = {"", ".yml", ".yaml", ".json"}
 DATABASES = re.compile(r"postgres|pgvector|timescale|mariadb|mysql|mssql|mongo|redis|valkey", re.I)
 VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
-IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:\s*(['"]?)(.+?)\1\s*(?:\s+#.*)?$""", re.M)
+# Only a value that starts like an image or a template. Others can go on after this line.
+IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).*?)\1\s*(?:\s+#.*)?$""", re.M)
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 UNREADABLE = "<unreadable>"
@@ -109,34 +110,25 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
 def _images(repo: Repo, path: str) -> dict[tuple, str]:
     if not S_ISREG(_mode(repo.root / path)):
         return {}
-    section = path.split("/")[2] if path.startswith("roles/") else ""
-    task = section in ("tasks", "handlers") or path.startswith("playbooks/")
-    suffix = Path(path.removesuffix(".j2")).suffix
-    if not task and (
-        section not in ("files", "templates") or (suffix not in YAML and not path.endswith(".j2"))
-    ):
+    section = path.split("/")[2] if path.startswith("roles/") else "tasks"
+    task = section in ("tasks", "handlers")
+    if not task and (section not in ("files", "templates") or Path(path).suffix not in {*YAML, ".j2"}):
         return {}
     try:
         value = repo.load(path)
     except CannotRead:
-        if task:
-            raise
         # A compose template can contain Jinja statements between YAML lines.
         content = re.sub(r"(?m)^[ \t]*#.*$", "", repo.text(path))
         found = list(IMAGE_LINE.finditer(content))
-        if len(IMAGE_KEY.findall(content)) != len(found) or (found and not TEMPLATE.search(content)):
+        if task or len(IMAGE_KEY.findall(content)) != len(found):
             raise
         return {(index,): match[2].strip() for index, match in enumerate(found)}
     images = {place: _literal(item["image"]) for place, item in mappings(value) if "image" in item}
-    if task:
-        try:
-            for place, item in mappings(value):
-                for key in ("docker_container", "community.docker.docker_container"):
-                    args = item.get(key)
-                    if isinstance(args, str) and "image" in (options := parse_kv(args)):
-                        images[(*place, key)] = _literal(options["image"])
-        except AnsibleError as err:
-            raise CannotRead(path, "has unreadable container arguments") from err
+    for place, item in mappings(value):
+        for key in ("docker_container", "community.docker.docker_container"):
+            args = item.get(key)
+            if isinstance(args, str) and "image" in (options := parse_kv(args)):
+                images[(*place, key)] = _literal(options["image"])
     return images
 
 
@@ -229,8 +221,8 @@ class Versions:
         for path in [book, *(file for role in roles for file in role.files)]:
             try:
                 images.update({(path, *place): value for place, value in self.images(repo, path).items()})
-            except CannotRead as err:
-                errors.add(f"{err.path} can't be read for version changes.")
+            except (AnsibleError, CannotRead):
+                errors.add(f"{path} can't be read for version changes.")
         return images
 
     def steps(self, paths, host, book, used, errors) -> set[VersionStep]:

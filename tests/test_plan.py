@@ -102,6 +102,34 @@ def test_compose_fallback_asks_about_images_it_misses(plan):
     assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "x: &web postgres:16\nweb:\n  ports: !reset []\n  image: *web\n",
+        "web:\n  ports: !reset []\n  image: >-\n    postgres:16\n",
+        "web:\n  ports: !reset []\n  image: # pinned\n    postgres:16\n",
+        'web:\n  ports: !reset []\n  image: "postgres:\\\n    16"\n',
+        "web:\n  ports: !reset []\n  image:\n    repository: postgres\n    tag: 16\n",
+    ],
+)
+def test_compose_fallback_asks_about_images_written_elsewhere(plan, template):
+    [run] = plan({COMPOSE: template.replace("16", "17")}, {COMPOSE: template})
+    assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "services:\n  web:\n    ports: !reset []\n    image: example.com/web:1.2\n",
+        "services:\n  web:\n    image: example.com/web:1.2\n---\nservices: {}\n",
+    ],
+)
+def test_compose_files_ansible_cannot_parse_are_compared_line_by_line(plan, template):
+    [run] = plan({COMPOSE: template.replace("1.2", "1.3")}, {COMPOSE: template})
+    assert run.steps == (VersionStep("web", "example.com/web:1.2", "example.com/web:1.3", ()),)
+    assert run.policy == "auto"
+
+
 def test_free_form_docker_container_image(plan):
     task = "- community.docker.docker_container: name=app image=web:"
     [run] = plan({TASK: task + "2"}, {TASK: task + "1"})
