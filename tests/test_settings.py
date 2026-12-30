@@ -1,0 +1,69 @@
+from dataclasses import FrozenInstanceError
+
+import pytest
+
+from novare.settings import SettingsError, load_settings
+
+
+def test_defaults_and_local_paths(tmp_path):
+    config = tmp_path / "settings.toml"
+    config.write_text('repo = "./source"\ndata = "data"\n')
+    settings = load_settings(config)
+    assert settings.repo == str(tmp_path / "source")
+    assert (settings.data, settings.branch, settings.ssh_key, settings.check_every) == (
+        tmp_path / "data",
+        "main",
+        None,
+        60,
+    )
+    with pytest.raises(FrozenInstanceError):
+        settings.branch = "other"
+
+
+@pytest.mark.parametrize(
+    "address", ["ssh://git@example.com/source", "git@example.com:source", "https://example.com/source"]
+)
+def test_addresses_and_custom_settings(tmp_path, address):
+    config = tmp_path / "settings.toml"
+    config.write_text(
+        f'repo = "{address}"\ndata = "data"\nbranch = "stable"\nssh_key = "key"\ncheck_every = 10'
+    )
+    settings = load_settings(config)
+    assert (settings.repo, settings.branch, settings.ssh_key, settings.check_every) == (
+        address,
+        "stable",
+        tmp_path / "key",
+        10,
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "key"),
+    [
+        ('data = "data"', "repo"),
+        ('repo = "local"', "data"),
+        ('repo = 1\ndata = "data"', "repo"),
+        ('repo = "local"\ndata = false', "data"),
+        ('repo = "local"\ndata = "data"\nssh_key = []', "ssh_key"),
+        ('repo = "local"\ndata = "data"\nbranch = false', "branch"),
+        ('repo = "local"\ndata = "data"\ncheck_every = 9', "check_every"),
+        ('repo = "local"\ndata = "data"\ncheck_every = true', "check_every"),
+        ('repo = "local"\ndata = "data"\ncheck_every = 10.5', "check_every"),
+        ('repo = "local"\ndata = "data"\nextra = 1', "extra"),
+    ],
+)
+def test_invalid_settings_name_the_key(tmp_path, source, key):
+    config = tmp_path / "settings.toml"
+    config.write_text(source)
+    with pytest.raises(SettingsError, match=key):
+        load_settings(config)
+
+
+def test_address_errors_and_repr_hide_passwords(tmp_path):
+    config = tmp_path / "settings.toml"
+    config.write_text('repo = "http://git:fake-password@example.com/source"\ndata = "data"')
+    with pytest.raises(SettingsError, match="repo") as error:
+        load_settings(config)
+    assert "fake-password" not in str(error.value)
+    config.write_text('repo = "https://git:fake-password@example.com/source"\ndata = "data"')
+    assert "fake-password" not in repr(load_settings(config))

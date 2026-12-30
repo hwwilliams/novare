@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 from ansible.errors import AnsibleError
@@ -17,7 +18,7 @@ from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
 from novare.check import _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo, _has_encrypted, mappings
+from novare.repo import CannotRead, Repo, _has_encrypted, _mode, _paths, mappings
 
 YAML = {"", ".yml", ".yaml", ".json"}
 TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
@@ -26,7 +27,7 @@ DYNAMIC_VARS = re.compile(
 )
 OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
-PLAN_SETTINGS = {"novare_policy", "novare_allow"}
+PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
 UNKNOWN_ROLE = "A role name can't be followed."
@@ -53,6 +54,10 @@ class UntiedChange:
 class Changes:
     playbooks: tuple[PlaybookChange, ...]
     untied: tuple[UntiedChange, ...]
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        return frozenset().union(*(change.hosts for change in self.playbooks))
 
 
 @dataclass(frozen=True)
@@ -369,9 +374,9 @@ def _read_role(repo: Repo, role: str) -> _Role:
         set(),
         [],
     )
-    for file in () if unreadable else sorted(folder.rglob("*")):
+    for file in () if unreadable else sorted(_paths(folder)):
         parts = list(file.relative_to(folder).parts)
-        if not file.is_file() or _role_extra(parts):
+        if not S_ISREG(_mode(file)) or _role_extra(parts):
             continue
         if file.is_symlink() and not file.resolve().is_relative_to(repo.root):
             unreadable = True
@@ -405,7 +410,7 @@ def _read_role(repo: Repo, role: str) -> _Role:
             if section in variables:
                 unreadable_variables.add(path)
             unreadable |= str(err) != f"{path} is encrypted" or section not in variables
-        except (AnsibleError, OSError, AttributeError, TypeError, UnicodeError):
+        except (AnsibleError, AttributeError, TypeError, UnicodeError):
             unreadable = True
     return _Role(
         includes,
@@ -526,9 +531,9 @@ def _inventory_aliases(repo: Repo, inventory: InventoryManager) -> dict[str, lis
     for kind in ("group_vars", "host_vars"):
         folder = repo.root / "inventory" / kind
         known = inventory.groups if kind == "group_vars" else inventory.hosts
-        for file in sorted(folder.rglob("*")):
+        for file in sorted(_paths(folder)):
             parts = list(file.relative_to(folder).parts)
-            if not file.is_file() or any(part.startswith(".") or part.endswith("~") for part in parts):
+            if not S_ISREG(_mode(file)) or any(part.startswith(".") or part.endswith("~") for part in parts):
                 continue
             if len(parts) > 1 and file.suffix not in YAML:
                 continue
@@ -554,7 +559,7 @@ def _vars_owner(parts: list[str], known: Iterable[str]) -> str:
 
 
 def _vars(repo: Repo, path: str) -> dict:
-    value = repo.load(path) if (repo.root / path).is_file() else {}
+    value = repo.load(path) if S_ISREG(_mode(repo.root / path)) else {}
     if value is None:
         return {}
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
@@ -644,6 +649,6 @@ def _changed_settings(old: dict, new: dict, host: str) -> set[str]:
 
 
 def _source(repo: Repo, path: str) -> tuple[dict, dict]:
-    if not (repo.root / path).is_file():
+    if not S_ISREG(_mode(repo.root / path)):
         return {}, {}
     return _inventory_state(repo.read_inventory(path))

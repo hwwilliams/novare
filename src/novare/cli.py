@@ -7,7 +7,7 @@ from pathlib import Path
 
 from novare.changes import find_changes
 from novare.check import Problem, check
-from novare.commits import read_commits
+from novare.commits import GitReadError, read_commits
 from novare.plan import make_plan
 from novare.repo import CannotRead, Repo
 
@@ -32,7 +32,7 @@ def main(args: list[str] | None = None) -> int:
     options = parser.parse_args(args)
     try:
         return options.run(options)
-    except CannotRead as err:
+    except (CannotRead, GitReadError, OSError) as err:
         print(f"novare: {_plain(str(err))}", file=sys.stderr)
         return 2
 

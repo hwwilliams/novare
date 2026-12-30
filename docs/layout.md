@@ -88,7 +88,7 @@ Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merg
 | A collection in `requirements.yml` | Every playbook, after approval |
 | `operations/`, documentation, and a role's tests | Nothing |
 
-You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, `novare_policy`, or `novare_allow` alone call for no run.
+You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run.
 
 When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to an `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
 
@@ -123,3 +123,6 @@ novare_allow: {all: [major version], app_version: [database]}
 Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 
 An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask.
+
+Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy` and defaults to `false`.
+An invalid value counts as critical. Deploying is still planned.

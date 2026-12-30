@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 from typing import Any
 
 from ansible.errors import AnsibleError
@@ -37,6 +38,7 @@ class _Loader(DataLoader):
     def __init__(self, root: Path):
         super().__init__()
         self.root = root
+        self.io_error: OSError | None = None
 
     def path_dwim(self, given: str) -> str:
         # DataLoader normally expands environment variables in file names.
@@ -51,20 +53,24 @@ class _Loader(DataLoader):
             if is_encrypted(data):
                 raise CannotRead(file_name, "is encrypted")
             return data.decode(encoding or "utf-8")
-        except (OSError, UnicodeError) as err:
+        except OSError as err:
+            # Ansible's inventory parser can turn this into a warning.
+            self.io_error = err
+            raise
+        except UnicodeError as err:
             raise CannotRead(file_name, f"can't be read ({_reason(err)})") from err
 
 
 class Repo:
     def __init__(self, root: Path):
-        if not root.is_dir():
+        if not S_ISDIR(_mode(root)):
             raise CannotRead(root, "isn't a folder")
         self.root = root.resolve()
         self._loader = _Loader(self.root)
 
     def load(self, path: str) -> Any:
         """A YAML file's content. Encrypted values stay encrypted."""
-        if not (self.root / path).is_file():
+        if not S_ISREG(_mode(self.root / path)):
             raise CannotRead(path, "doesn't exist")
         try:
             # Trusting it only marks which values are templates, and nothing here fills one in
@@ -82,10 +88,7 @@ class Repo:
         # Only literal file names beneath the variables folder can name an owner.
         if name in (".", "..") or "/" in name or "\0" in name:
             return []
-        try:
-            files = self._loader.find_vars_files(str(folder), name)
-        except OSError as err:
-            raise CannotRead(folder.relative_to(self.root), "can't be read") from err
+        files = self._loader.find_vars_files(str(folder), name)
         return [Path(path).relative_to(self.root).as_posix() for path in files]
 
     def playbook_paths(self) -> list[str]:
@@ -114,11 +117,11 @@ class Repo:
         return [
             f"playbooks/{p.name}"
             for p in self._entries("playbooks", hidden=True)
-            if not p.is_dir() and f"playbooks/{p.name}" not in read and _looks_like_playbook(p)
+            if not S_ISDIR(_mode(p)) and f"playbooks/{p.name}" not in read and _looks_like_playbook(p)
         ]
 
     def folders_in_playbooks(self) -> list[str]:
-        return [f"playbooks/{p.name}" for p in self._entries("playbooks", hidden=True) if p.is_dir()]
+        return [f"playbooks/{p.name}" for p in self._entries("playbooks", hidden=True) if S_ISDIR(_mode(p))]
 
     def hosts(self, pattern: str | list[str]) -> set[str]:
         """The hosts a play targets, worked out by Ansible itself."""
@@ -143,7 +146,7 @@ class Repo:
     @cached_property
     def inventory_sources(self) -> list[str]:
         folder = Path(self._loader.path_dwim("inventory"))
-        files = sorted(file.relative_to(folder).parts for file in folder.rglob("*") if file.is_file())
+        files = sorted(file.relative_to(folder).parts for file in _paths(folder) if S_ISREG(_mode(file)))
         return [
             Path("inventory", *parts).as_posix()
             for parts in files
@@ -162,6 +165,10 @@ class Repo:
                 inventory.reconcile_inventory()
         except AnsibleError as err:
             raise CannotRead(where, f"can't be read: {_reason(err)}") from err
+        finally:
+            if self._loader.io_error is not None:
+                error, self._loader.io_error = self._loader.io_error, None
+                raise error from None
         if not any(parsed) and (sources or not allow_empty):
             raise CannotRead(where, "has no readable inventory source")
         # Ansible only warns about a part it leaves out, such as a misspelled `hosts`
@@ -177,12 +184,12 @@ class Repo:
 
     @cached_property
     def own_roles(self) -> set[str]:
-        return {p.name for p in self._entries("roles") if p.is_dir()}
+        return {p.name for p in self._entries("roles") if S_ISDIR(_mode(p))}
 
     @cached_property
     def requirements(self) -> tuple[dict[str, dict], list]:
         """The roles in requirements.yml by name, and its collections."""
-        if not (self.root / "requirements.yml").is_file():
+        if not S_ISREG(_mode(self.root / "requirements.yml")):
             return {}, []
         content = self.load("requirements.yml") or {}
         # An older form of the file is a plain list of roles
@@ -202,22 +209,23 @@ class Repo:
     def _check_inventory_links(self) -> None:
         """Ansible reads everything in here, so a link could take it out of the repo or round in circles."""
         folder = self.root / "inventory"
-        if not folder.exists():
+        if not _mode(folder):
             return
-        for path in [folder, *(at / name for at, dirs, files in folder.walk() for name in dirs + files)]:
+        for path in [folder, *_paths(folder)]:
             name = str(path.relative_to(self.root))
-            if path.is_symlink() and path.is_dir():
+            mode = _mode(path)
+            if path.is_symlink() and S_ISDIR(mode):
                 raise CannotRead(name, "is a link to a folder, which Novare doesn't follow")
-            if not path.is_dir() and not path.is_file():
+            if not (S_ISDIR(mode) or S_ISREG(mode)):
                 raise CannotRead(name, "isn't a file or a folder")
             self._loader.path_dwim(name)
 
     def _entries(self, folder: str, hidden: bool = False) -> list[Path]:
         path = self.root / folder
         try:
-            found = sorted(path.iterdir()) if path.is_dir() else []
-        except OSError as err:
-            raise CannotRead(f"{folder}/", f"can't be read: {err.strerror}") from err
+            found = sorted(path.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            found = []
         return [p for p in found if hidden or not p.name.startswith(".")]
 
 
@@ -263,8 +271,24 @@ def _has_encrypted(value: Any) -> bool:
     return any(map(_has_encrypted, value)) if isinstance(value, list) else isinstance(value, EncryptedString)
 
 
+def _mode(path: Path) -> int:
+    try:
+        return path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
+
+
+def _paths(folder: Path) -> Iterator[Path]:
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    if S_ISDIR(_mode(folder)):
+        for at, dirs, files in folder.walk(on_error=unreadable):
+            yield from (at / name for name in dirs + files)
+
+
 def _is_yaml(path: Path) -> bool:
-    return path.is_file() and path.suffix in (".yml", ".yaml")
+    return path.suffix in (".yml", ".yaml") and S_ISREG(_mode(path))
 
 
 def _looks_like_playbook(path: Path) -> bool:

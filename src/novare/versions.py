@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from stat import S_ISREG
 
 from ansible.errors import AnsibleError
 from ansible.parsing.splitter import parse_kv
@@ -20,7 +21,7 @@ from novare.changes import (
     _read_expressions,
     _through,
 )
-from novare.repo import CannotRead, Repo, mappings
+from novare.repo import CannotRead, Repo, _mode, mappings
 
 MAJOR = "major version"
 OLDER = "older version"
@@ -102,7 +103,7 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
 
 
 def _images(repo: Repo, path: str) -> dict[tuple, str]:
-    if not (repo.root / path).is_file():
+    if not S_ISREG(_mode(repo.root / path)):
         return {}
     section = path.split("/")[2] if path.startswith("roles/") else ""
     task = section in ("tasks", "handlers") or path.startswith("playbooks/")
