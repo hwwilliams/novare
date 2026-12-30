@@ -78,6 +78,7 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(remote, monkey
         if "fetch" in command:
             assert {"--no-recurse-submodules", "--no-tags", "--no-auto-maintenance"} <= set(command)
             assert env["GIT_TERMINAL_PROMPT"] == "0"
+            assert env["GIT_ASKPASS"] == env["SSH_ASKPASS"] == "/bin/false"
             ssh = split(env["GIT_SSH_COMMAND"])
             assert {"IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"} <= set(ssh)
             assert ssh[-2:] == ["-i", str(key)]
