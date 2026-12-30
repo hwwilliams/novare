@@ -6,13 +6,13 @@ from urllib.parse import parse_qs
 
 import pytest
 from test_commands import ASK, plan_change, run_step
+from test_queue import plan
 from test_service import deploy  # noqa: F401 (a fixture)
 
 from novare import NovareError, messages, service
 from novare import queue as queue_module
 from novare.messages import Messenger
-from novare.plan import Run
-from novare.queue import PlannedRun, Queue, QueueError
+from novare.queue import Queue, QueueError
 from novare.service import step
 
 TOKEN = "123:secret-token"
@@ -213,8 +213,8 @@ def test_a_result_that_cannot_be_saved_is_reported_and_run_again(deploy, telegra
     queue = deploy[2]
     second = plan_change(deploy)
     if unrecorded:  # A message that goes out, and that the queue then can't record
-        waiting = Run("playbooks/dns.yml", ("dns-01.example.com",), ("A change.",), ())
-        queue.add_merge(second, [PlannedRun(waiting, second, ())])
+        waiting = plan("dns-01.example.com", policy="ask", playbook="playbooks/dns.yml")
+        queue.add_merge(second, [waiting])
     now, ran, full_until = [0], [], 1200
     connect, mark_sent = queue_module._connect, Queue.mark_sent
 

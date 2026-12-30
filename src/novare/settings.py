@@ -42,7 +42,8 @@ def load_settings(path: Path) -> Settings:
     for key in ("repo", "data"):
         if key not in values:
             raise NovareError(f"The {key} setting is required.")
-    for key in ("repo", "data", "branch", "ssh_key", "vault_password_file", "telegram_token_file"):
+    paths = ("data", "ssh_key", "vault_password_file", "telegram_token_file")
+    for key in ("repo", "branch", *paths):
         if key in values and (not isinstance(values[key], str) or not values[key].strip()):
             raise NovareError(f"The {key} setting must be nonempty text.")
     if "telegram_chat_id" in values:
@@ -67,7 +68,7 @@ def load_settings(path: Path) -> Settings:
     elif ":" not in repo.partition("/")[0]:  # Git reads anything else as host:path
         values["repo"] = str(anchor / Path(repo).expanduser())
 
-    for key in ("data", "ssh_key", "vault_password_file", "telegram_token_file"):
+    for key in paths:
         if key in values:
             values[key] = anchor / Path(values[key]).expanduser()
     if ":" in str(values["data"]):  # Ansible reads it as the end of one folder in a list
