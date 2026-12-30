@@ -111,6 +111,19 @@ def test_other_ways_to_bring_in_a_role(write_repo, task):
     assert check(Repo(write_repo({"playbooks/wiki.yml": play(pre_tasks=[task])}))) == []
 
 
+def test_a_broken_requirements_file_is_reported_when_every_role_is_from_a_collection(write_repo):
+    changes = {
+        "requirements.yml": "roles: 5",
+        "playbooks/wiki.yml": play(roles=["example.tools.wiki"]),
+        "playbooks/dns.yml": None,
+    }
+    [problem] = check(Repo(write_repo(changes)))
+    assert (problem.where, problem.what) == (
+        "requirements.yml",
+        "requirements.yml doesn't hold a list of roles.",
+    )
+
+
 def test_hosts_in_two_playbooks(write_repo):
     repo = Repo(write_repo({"playbooks/agent.yml": "- {hosts: docker_hosts, roles: [base]}"}))
     assert [(problem.where, problem.what) for problem in check(repo)] == [

@@ -162,8 +162,7 @@ def _roles(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
             names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
             for name in dict.fromkeys(names):
                 # Ansible finds a role in a collection by itself
-                in_collection = AnsibleCollectionRef.is_valid_fqcr(name or "", "role")
-                if name and not in_collection and name not in repo.roles:
+                if name and name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"):
                     yield Problem(
                         playbook.path,
                         f"{_name(play)} uses the role `{name}`, which isn't in roles/ or requirements.yml.",
