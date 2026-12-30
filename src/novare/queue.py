@@ -345,7 +345,9 @@ class Queue:
     def service(self) -> Iterator[int]:
         """Hold the service lock. Pass the descriptor to the playbook with pass_fds."""
         # Only close it, never unlock: a surviving playbook can still hold this open file description.
-        with self.path.with_name(f"{self.path.name}.lock").open("a") as file:
+        lock = self.path.with_name(f"{self.path.name}.lock")
+        lock.touch(0o600)  # Another user who can open it could take the lock
+        with lock.open("a") as file:
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as err:
