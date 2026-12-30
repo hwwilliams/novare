@@ -67,6 +67,16 @@ def test_runs_the_commit_on_only_its_hosts(deploy, tmp_path):
     assert (tmp_path / "data" / "logs" / "1.log").stat().st_mode & 0o777 == 0o600
 
 
+def test_the_log_says_why_the_checkout_failed(deploy, monkeypatch, tmp_path):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("No such file or directory: 'git'")
+
+    monkeypatch.setattr(runner, "run_git", missing)
+    with pytest.raises(FileNotFoundError):
+        deploy()
+    assert "No such file or directory: 'git'" in (tmp_path / "data" / "logs" / "1.log").read_text()
+
+
 def test_reports_a_failed_playbook(deploy):
     code, log = deploy({"playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  tasks: [{fail: }]\n"})
     assert code == 2, log

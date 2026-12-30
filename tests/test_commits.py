@@ -1,10 +1,11 @@
 import os
+import socket
 from pathlib import Path
 
 import pytest
 from conftest import git
 
-from novare.commits import read_commits
+from novare.commits import GitError, read_commits
 from novare.repo import CannotRead
 
 
@@ -112,3 +113,24 @@ def test_reads_literal_blobs_without_hooks_filters_or_diff_drivers(history, monk
         assert change.after.load(unusual) == {"setting": "after"}
         assert not os.access(change.after.root / unusual, os.X_OK)
     assert not marker.exists()
+
+
+def test_contacts_nothing_when_a_partial_clone_lacks_a_file(history):
+    root, save = history
+    (root / "novare.yml").write_text("layout: 1")
+    commit = save()
+    blob = git(root, "rev-parse", "HEAD:novare.yml")
+    (root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.setblocking(False)
+        for key, value in {
+            "core.repositoryFormatVersion": "1",
+            "extensions.partialClone": "origin",
+            "remote.origin.url": str(root),
+            "fetch.bundleURI": f"http://127.0.0.1:{server.getsockname()[1]}/bundle",
+        }.items():
+            git(root, "config", key, value)
+        with pytest.raises(GitError, match="no content"), read_commits(root, commit, commit):
+            pytest.fail("Expected the missing file to be reported")
+        with pytest.raises(BlockingIOError):  # Nobody has connected
+            server.accept()

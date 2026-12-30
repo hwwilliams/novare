@@ -9,7 +9,7 @@ from test_commands import ASK, plan_change, run_step
 from test_service import deploy  # noqa: F401 (a fixture)
 
 from novare import messages, service
-from novare.merges import MergeError
+from novare.commits import GitError
 from novare.messages import Messenger
 from novare.queue import Queue, QueueError
 from novare.service import step
@@ -195,7 +195,7 @@ def test_serve_sends_failures_and_lasting_problems(deploy, telegram, monkeypatch
     now = [0]
 
     def broken(*args):
-        raise MergeError("Can't fetch the branch.")
+        raise GitError("Can't fetch the branch.")
 
     def sleep(seconds):
         now[0] += 400

@@ -1,17 +1,17 @@
+import subprocess
 from dataclasses import replace
 from itertools import count
 from json import dumps
 from pathlib import Path
 from random import Random
 from shlex import split
-from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 from conftest import git
 
-from novare import commits, merges
-from novare.commits import GitReadError
-from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, MergeError, check_merges
+from novare import merges
+from novare.commits import GitError
+from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, check_merges
 from novare.queue import Queue
 from novare.repo import CannotRead
 from novare.settings import Settings
@@ -69,26 +69,26 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(remote, monkey
     newest = save(first)
     key = root / "a key"
     settings = replace(settings, ssh_key=key)
-    run_git = merges._run_git
+    bare = settings.data / "repo.git"
+    real_run = subprocess.run
 
-    def fetch(root, *args, env, **kwargs):
-        assert kwargs["git_dir"] == settings.data / "repo.git"
-        if args[0] == "fetch":
-            assert {"--no-recurse-submodules", "--no-tags", "--no-auto-maintenance"} <= set(args)
+    def run(command, env, **options):
+        assert f"--git-dir={bare}" in command
+        if "fetch" in command:
+            assert {"--no-recurse-submodules", "--no-tags", "--no-auto-maintenance"} <= set(command)
             assert env["GIT_TERMINAL_PROMPT"] == "0"
-            command = split(env["GIT_SSH_COMMAND"])
-            assert {"IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"} <= set(command)
-            assert command[-2:] == ["-i", str(key)]
-        return run_git(root, *args, env=env, **kwargs)
+            ssh = split(env["GIT_SSH_COMMAND"])
+            assert {"IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"} <= set(ssh)
+            assert ssh[-2:] == ["-i", str(key)]
+        return real_run(command, env=env, **options)
 
-    monkeypatch.setattr(merges, "_run_git", fetch)
-    with queue.service():
+    with queue.service(), monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", run)
         assert check_merges(settings, queue)
         assert not check_merges(settings, queue)
     assert queue.snapshot().planned == newest
     assert queue.snapshot().deployed == dict.fromkeys((WIKI, WIKI2, DNS), newest)
     assert queue.history() == ()
-    bare = settings.data / "repo.git"
     assert git(bare, "rev-parse", "--is-bare-repository") == "true"
     assert git(bare, "for-each-ref", "--format=%(refname)", "refs/tags", "refs/heads") == ""
     assert git(bare, "rev-parse", f"refs/novare/keep/{newest}") == newest
@@ -359,16 +359,16 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(remote, monkeyp
         second = save(first)
         check_merges(settings, queue)
         before = queue.history(), queue.snapshot().deployed, queue.snapshot().problem
-        real_git = merges._run_git
+        real_run = subprocess.run
 
-        def timeout(root, *args, **kwargs):
-            if args[0] == "fetch":
-                raise TimeoutExpired(args, 30)
-            return real_git(root, *args, **kwargs)
+        def timeout(command, **options):
+            if "fetch" in command:
+                raise subprocess.TimeoutExpired(command, 30)
+            return real_run(command, **options)
 
-        monkeypatch.setattr(merges, "_run_git", timeout)
         address = "https://git:fake-password@example.com/source"
-        with pytest.raises(MergeError, match="took too long") as error:
+        with monkeypatch.context() as patch, pytest.raises(GitError, match="took too long") as error:
+            patch.setattr(subprocess, "run", timeout)
             check_merges(replace(settings, repo=address), queue)
     assert "fake-password" not in str(error.value)
     assert (queue.history(), queue.snapshot().deployed, queue.snapshot().problem) == before
@@ -705,16 +705,16 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
     root, save, settings, queue = remote
     first = save()
 
-    def run_git(root, *args, **kwargs):
-        if args[0] == "ls-tree":
+    def run(command, **options):
+        if "ls-tree" in command:
             if failure == "timeout":
-                raise TimeoutExpired(args, 30)
+                raise subprocess.TimeoutExpired(command, 30)
             if failure == "git":
-                return CompletedProcess(args, 128, b"", b"can't read tree")
-        if args[0] == "cat-file" and failure == "blob":
-            blob = kwargs["stdin"].splitlines()[0]
-            return CompletedProcess(args, 0, blob + b" missing\n", b"")
-        return real_git(root, *args, **kwargs)
+                return subprocess.CompletedProcess(command, 128, b"", b"can't read tree")
+        if "cat-file" in command and failure == "blob":
+            blob = options["input"].splitlines()[0]
+            return subprocess.CompletedProcess(command, 0, blob + b" missing\n", b"")
+        return real_run(command, **options)
 
     def open_file(path, mode="r", *args, **kwargs):
         if path.is_relative_to(settings.data) and (
@@ -730,7 +730,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
             raise OSError("The disk couldn't read the file metadata.")
         return real_stat(path, *args, **kwargs)
 
-    real_git, real_open, real_stat = commits._run_git, Path.open, Path.stat
+    real_run, real_open, real_stat = subprocess.run, Path.open, Path.stat
     with queue.service():
         check_merges(settings, queue)
         put(root, **{WIKI_TASKS: "- debug: {msg: new}"})
@@ -738,10 +738,10 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
         before = queue.snapshot(), queue.history()
         for failure in ("timeout", "git", "blob", "write", "marker", "inventory", "stat"):
             with monkeypatch.context() as patch:
-                patch.setattr(commits, "_run_git", run_git)
+                patch.setattr(subprocess, "run", run)
                 patch.setattr(Path, "open", open_file)
                 patch.setattr(Path, "stat", stat)
-                error = GitReadError if failure in ("timeout", "git", "blob") else OSError
+                error = GitError if failure in ("timeout", "git", "blob") else OSError
                 with pytest.raises(error):
                     check_merges(settings, queue)
             assert (queue.snapshot(), queue.history()) == before
@@ -784,7 +784,7 @@ def test_empty_clone_does_not_use_an_outer_bare_repo(remote):
     git(root, "init", "--bare", str(outer))
     (outer / "repo.git").mkdir()
     settings = replace(settings, data=outer)
-    with queue.service(), pytest.raises(MergeError, match="Can't open Novare's Git repo"):
+    with queue.service(), pytest.raises(GitError, match="Can't open Novare's Git repo"):
         check_merges(settings, queue)
     assert git(outer, "for-each-ref") == ""
     assert queue.snapshot().planned is None

@@ -10,9 +10,11 @@ from tempfile import TemporaryDirectory
 
 from novare.repo import CannotRead, Repo
 
+READ_ERROR = "Can't read the Git repo."
 
-class GitReadError(Exception):
-    """Git couldn't read the repository data."""
+
+class GitError(Exception):
+    """Git failed or took too long."""
 
 
 @dataclass(frozen=True)
@@ -25,111 +27,75 @@ class CommitChanges:
 @contextmanager
 def read_commits(root: Path, before: str, after: str) -> Iterator[CommitChanges]:
     """The repos and paths between two revisions, valid inside the with block."""
-    old = _commit(root, before)
-    new = _commit(root, after)
-    paths = _changed_paths(root, old, new)
+    found = run_git(None, "-C", str(root), "rev-parse", "--absolute-git-dir")
+    git_dir = Path(os.fsdecode(found.removesuffix(b"\n")))
+    old = _commit(git_dir, before)
+    new = _commit(git_dir, after)
+    paths = _changed_paths(git_dir, old, new)
     with TemporaryDirectory(prefix="novare-") as folder:
         first, second = Path(folder) / "before", Path(folder) / "after"
-        _unpack(root, old, first)
-        _unpack(root, new, second)
+        _unpack(git_dir, old, first)
+        _unpack(git_dir, new, second)
         yield CommitChanges(Repo(first), Repo(second), paths)
 
 
 @contextmanager
-def read_commit(root: Path, revision: str, *, scratch: Path) -> Iterator[Repo]:
+def read_commit(git_dir: Path, revision: str, *, scratch: Path) -> Iterator[Repo]:
     """Read one commit from the bare clone. The files live inside the with block."""
-    commit = (
-        _git(root, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}", git_dir=root)
-        .strip()
-        .decode()
-    )
+    commit = run_git(git_dir, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
+    commit = commit.strip().decode()
     with TemporaryDirectory(prefix="novare-", dir=scratch) as folder:
         tree = Path(folder) / "tree"
-        _unpack(root, commit, tree, git_dir=root)
+        _unpack(git_dir, commit, tree)
         yield Repo(tree)
 
 
-def _changed_paths(root: Path, old: str, new: str, *, git_dir: Path | None = None) -> tuple[str, ...]:
-    # With rename detection off, Git lists both paths as a deletion and an addition.
-    changed = _git(
-        root,
-        "diff-tree",
-        "-r",
-        "--name-only",
-        "-z",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-relative",
-        old,
-        new,
-        "--",
-        git_dir=git_dir,
-    )
+def _changed_paths(git_dir: Path, old: str, new: str) -> tuple[str, ...]:
+    changed = run_git(git_dir, "diff-tree", "-r", "--name-only", "-z", old, new, "--")
     return tuple(map(os.fsdecode, changed.split(b"\0")[:-1]))
 
 
-def _commit(root: Path, revision: str) -> str:
+def _commit(git_dir: Path, revision: str) -> str:
     try:
         if not revision or "\0" in revision:
-            raise CannotRead(root, "needs a revision")
-        return (
-            _git(root, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").strip().decode()
-        )
-    except (CannotRead, GitReadError) as err:
+            raise CannotRead(git_dir, "needs a revision")
+        commit = run_git(git_dir, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
+        return commit.strip().decode()
+    except (CannotRead, GitError) as err:
         raise CannotRead(repr(revision), "doesn't name a commit Git can read") from err
 
 
-def _run_git(
-    root: Path,
+def run_git(
+    git_dir: Path | None,
     *args: str,
+    error: str | None = None,
     stdin: bytes = b"",
     env: dict[str, str] | None = None,
-    git_dir: Path | None = None,
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        [
-            "git",
-            "--no-pager",
-            "--no-replace-objects",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-            str(root),
-            *([f"--git-dir={git_dir.absolute()}"] if git_dir is not None else []),
-            *args,
-        ],
-        env={
-            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
-            "GIT_NO_LAZY_FETCH": "1",
-            "GIT_ALLOW_PROTOCOL": "",
-            **(env or {}),
-        },
-        input=stdin,
-        capture_output=True,
-        timeout=30,
-    )
-
-
-def _git(root: Path, *args: str, stdin: bytes = b"", git_dir: Path | None = None) -> bytes:
+) -> bytes:
+    """Run Git and return its output. Without a message from the caller, the error shows Git's own."""
+    command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"]
+    settings = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    settings |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    # Only finding the user's repo needs their settings, which list the folders they trust.
+    if git_dir is not None:
+        command.append(f"--git-dir={git_dir.absolute()}")
+        settings |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     try:
-        result = _run_git(root, *args, stdin=stdin, git_dir=git_dir)
-        result.check_returncode()
-    except subprocess.CalledProcessError as err:
-        detail = os.fsdecode(err.stderr).strip().splitlines()
-        reason = detail[0] if detail else "Git couldn't read the files"
-        raise GitReadError(f"Can't read the Git repo at {root} ({reason}).") from err
-    except subprocess.TimeoutExpired as err:
-        raise GitReadError(f"Git took too long to read {root}.") from err
-    except OSError as err:
-        raise GitReadError(f"Can't run Git ({err.strerror}).") from err
+        result = subprocess.run(
+            [*command, *args], env=settings | (env or {}), input=stdin, capture_output=True, timeout=30
+        )
+    except subprocess.TimeoutExpired:
+        raise GitError(f"{error or READ_ERROR} Git took too long.") from None
+    if result.returncode:
+        reason = os.fsdecode(result.stderr).strip().partition("\n")[0]
+        raise GitError(error or f"{READ_ERROR} {reason}")
     return result.stdout
 
 
-def _unpack(root: Path, commit: str, folder: Path, *, git_dir: Path | None = None) -> None:
+def _unpack(git_dir: Path, commit: str, folder: Path) -> None:
     folder.mkdir()
     files = []
-    entries = _git(root, "ls-tree", "-rz", "--full-tree", commit, git_dir=git_dir)
+    entries = run_git(git_dir, "ls-tree", "-rz", "--full-tree", commit)
     for entry in entries.split(b"\0")[:-1]:
         info, name = entry.split(b"\t", 1)
         mode, _, blob = info.split()
@@ -141,7 +107,7 @@ def _unpack(root: Path, commit: str, folder: Path, *, git_dir: Path | None = Non
             files.append((parts, blob))
         elif _is_read(parts):
             raise CannotRead(repr(path), "isn't a regular file")
-    contents = _contents(root, [blob for _, blob in files], git_dir=git_dir)
+    contents = _contents(git_dir, [blob for _, blob in files])
     for (parts, _), content in zip(files, contents, strict=True):
         target = folder.joinpath(*parts)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -156,20 +122,18 @@ def _is_read(parts: list[str]) -> bool:
     return parts[0] in ("inventory", "playbooks", "novare.yml", "requirements.yml")
 
 
-def _contents(root: Path, blobs: list[bytes], *, git_dir: Path | None) -> Iterator[bytes]:
+def _contents(git_dir: Path, blobs: list[bytes]) -> Iterator[bytes]:
     """Every file's content from one Git command, because one command per file is slow."""
-    output = _git(
-        root, "cat-file", "--batch", stdin=b"".join(blob + b"\n" for blob in blobs), git_dir=git_dir
-    )
+    output = run_git(git_dir, "cat-file", "--batch", stdin=b"".join(blob + b"\n" for blob in blobs))
     at = 0
     for blob in blobs:
         end = output.find(b"\n", at)
         header = output[at:end].split() if end >= 0 else []
         if len(header) != 3 or header[:2] != [blob, b"blob"] or not header[2].isdigit():
-            raise GitReadError(f"Git has no content for {blob.decode()}.")
+            raise GitError(f"Git has no content for {blob.decode()}.")
         start = end + 1
         stop = start + int(header[2])
         if output[stop : stop + 1] != b"\n":
-            raise GitReadError(f"Git returned incomplete content for {blob.decode()}.")
+            raise GitError(f"Git returned incomplete content for {blob.decode()}.")
         yield output[start:stop]
         at = stop + 1

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 from typing import IO
 
 from novare import USER_ENVIRONMENT
-from novare.merges import MergeError, _git
+from novare.commits import GitError, run_git
 from novare.queue import QueuedRun
 from novare.repo import CannotRead, Repo
 from novare.settings import Settings
@@ -54,7 +54,7 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
             if settings.vault_password_file is not None:
                 command += ["--vault-password-file", str(settings.vault_password_file.absolute())]
             return _ansible([*command, "--", run.playbook], folder, env, log, deadline, lock)
-        except RunError as err:
+        except (RunError, GitError, CannotRead, OSError) as err:
             log.write(f"novare: {err}\n")
             raise
         finally:
@@ -71,10 +71,7 @@ def _checkout(root: Path, commit: str, folder: Path) -> None:
             "GIT_WORK_TREE": str(folder.absolute()),
         }
         for command in (["read-tree", commit], ["checkout-index", "--all"]):
-            try:
-                _git(root, *command, env=env, error="Can't check out the commit.")
-            except MergeError as err:
-                raise RunError(str(err)) from None
+            run_git(root, *command, env=env, error="Can't check out the commit.")
 
 
 def _environment(
@@ -107,10 +104,7 @@ def _install(
     installed = parent / hashlib.sha256(requirements).hexdigest()
     if installed.is_dir():
         return installed
-    try:
-        listed = Repo(folder).load("requirements.yml") or {}
-    except CannotRead as err:
-        raise RunError(str(err)) from None
+    listed = Repo(folder).load("requirements.yml") or {}
     # The older form of the file is a plain list of roles.
     listed = {"roles": listed} if isinstance(listed, list) else listed
     parent.mkdir(mode=0o700, exist_ok=True)
