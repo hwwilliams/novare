@@ -29,20 +29,25 @@ class Messenger:
         self._say = say
         self._clock = clock
         self._failing = False
-        self._retry_at = 0.0
+        self._retry_at = 0.0  # after a send that failed
+        self._resend_at = 0.0  # after a message the queue couldn't record
         self._problem_since: float | None = None
         self._problem_sent = False
 
     def send_runs(self, queue: Queue) -> None:
         """Send for each run that newly waits for approval or has failed."""
+        if self._clock() < self._resend_at:
+            return
         try:
             for run in queue.unsent():
                 kind = "approval" if run.status == "waiting" else "failure"
                 if not self._try(_about(kind, run)):
                     return  # The rest wait, so a dead network costs one timeout
                 queue.mark_sent(run.id, kind)
-        except QueueError as err:  # A message that can't be marked would be sent again
-            self._hold(f"Can't keep track of messages. {err}")
+        except QueueError as err:
+            # An unrecorded message is sent again, so wait. The message about being stuck needn't.
+            self._resend_at = self._clock() + RETRY_AFTER
+            self._complain(f"Can't keep track of messages. {err}")
 
     def watch(self, problem: str | None) -> None:
         """Send one message for a problem that lasts, until a check goes through again."""
@@ -62,16 +67,16 @@ class Messenger:
         try:
             send(self._settings, text)
         except NovareError as err:
-            self._hold(str(err))
+            self._retry_at = self._clock() + RETRY_AFTER
+            self._complain(str(err))
             return False
         self._failing = False
         return True
 
-    def _hold(self, trouble: str) -> None:
+    def _complain(self, trouble: str) -> None:
         if not self._failing:
             self._say(f"{trouble} Trying again later.")
         self._failing = True
-        self._retry_at = self._clock() + RETRY_AFTER
 
 
 def _about(kind: str, run: QueuedRun) -> str:

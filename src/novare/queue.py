@@ -47,7 +47,7 @@ CREATE TABLE sent (
 """
 # An older failure isn't news, such as when messages are first turned on.
 NEWS_FOR = 24 * 60 * 60
-INTERRUPTED = "Novare stopped during this run."
+INTERRUPTED = "Novare couldn't record how this run ended."
 CRITICAL = "failed on a critical host, so this needs your approval."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
@@ -457,7 +457,7 @@ class Queue:
         return _find(db, run.id)
 
     def recover(self) -> QueuedRun | None:
-        """Fail a run that was interrupted, and queue it again if this was its first interruption."""
+        """Fail a run whose end was never recorded, and queue it again the first time that happens."""
         with _connect(self.path, write=True) as db:
             row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
             if row is None:

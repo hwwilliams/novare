@@ -9,8 +9,10 @@ from test_commands import ASK, plan_change, run_step
 from test_service import deploy  # noqa: F401 (a fixture)
 
 from novare import NovareError, messages, service
+from novare import queue as queue_module
 from novare.messages import Messenger
-from novare.queue import Queue, QueueError
+from novare.plan import Run
+from novare.queue import PlannedRun, Queue, QueueError
 from novare.service import step
 
 TOKEN = "123:secret-token"
@@ -159,7 +161,7 @@ def test_says_an_interrupted_run_is_queued_again(deploy, telegram, monkeypatch):
             step(settings, queue, lock, str)
         queue.recover()
     telegram.messenger().send_runs(queue)
-    assert "stopped during this run. It's queued again" in telegram.sent[0]
+    assert "how this run ended. It's queued again" in telegram.sent[0]
 
 
 class Stop(BaseException):
@@ -204,3 +206,47 @@ def test_serve_sends_failures_and_lasting_problems(deploy, telegram, monkeypatch
     with pytest.raises(Stop):
         service.serve(telegram.settings, str)
     assert "Run #1 failed" in telegram.sent[0] and "stuck" in telegram.sent[1]
+
+
+@pytest.mark.parametrize("unrecorded", [False, True], ids=["result", "result and message"])
+def test_a_result_that_cannot_be_saved_is_reported_and_run_again(deploy, telegram, monkeypatch, unrecorded):  # noqa: F811
+    queue = deploy[2]
+    second = plan_change(deploy)
+    if unrecorded:  # A message that goes out, and that the queue then can't record
+        waiting = Run("playbooks/dns.yml", ("dns-01.example.com",), ("A change.",), ())
+        queue.add_merge(second, [PlannedRun(waiting, second, ())])
+    now, ran, full_until = [0], [], 1200
+    connect, mark_sent = queue_module._connect, Queue.mark_sent
+
+    def connect_to_a_full_disk(path, *, write=False):
+        if write and ran and now[0] < full_until:
+            raise QueueError("The disk is full.")
+        return connect(path, write=write)
+
+    def mark_on_a_full_disk(*args):
+        if unrecorded and now[0] < full_until:
+            raise QueueError("The disk is full.")
+        mark_sent(*args)
+
+    def sleep(seconds):
+        now[0] += seconds
+        if queue.history(1)[0].status == "done":
+            raise Stop
+        assert now[0] < 3600, telegram.sent
+
+    monkeypatch.setattr(queue_module, "_connect", connect_to_a_full_disk)
+    monkeypatch.setattr(Queue, "mark_sent", mark_on_a_full_disk)
+    monkeypatch.setattr(service, "run_playbook", lambda *args: ran.append(now[0]) or 0)
+    monkeypatch.setattr(service, "time", SimpleNamespace(sleep=sleep, time=time.time))
+    monkeypatch.setattr(service, "Messenger", lambda s, say: telegram.messenger(clock=lambda: now[0]))
+    with pytest.raises(Stop):
+        service.serve(replace(telegram.settings, check_every=10), str)
+
+    assert ran == [0, full_until]
+    stuck = [text for text in telegram.sent if "stuck" in text]
+    assert stuck == ["Novare has been stuck for over five minutes.\nThe disk is full."]
+    failed = [text for text in telegram.sent if text.startswith("Run #1 failed")]
+    assert len(failed) == 1 and "record how this run ended. It's queued again" in failed[0]
+    waits = [text for text in telegram.sent if "needs your approval" in text]
+    # An unrecorded message repeats about once a minute, not at every check.
+    assert 2 < len(waits) <= full_until / 60 + 1 if unrecorded else not waits

@@ -8,7 +8,7 @@ import pytest
 from conftest import git
 
 from novare import NovareError, cli, service
-from novare.queue import Queue, QueueError
+from novare.queue import Queue
 from novare.service import step
 from novare.settings import Settings
 
@@ -118,7 +118,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
         assert step(settings, queue, lock, said.append) == (True, None)  # Recovered
         assert step(settings, queue, lock, said.append) == (True, None)
     assert said == [
-        "Run #1 was interrupted.",
+        "Run #1 failed. Novare couldn't record how this run ended.",
         f"Run #2 started: playbooks/app.yml on app-01.example.com ({second[:12]})",
         "Run #2 failed. Can't check out the commit.",
     ]
@@ -163,29 +163,6 @@ def test_nothing_starts_until_the_newest_commit_is_planned(deploy, monkeypatch):
     monkeypatch.setattr(queue, "start_next", lambda: pytest.fail("A run started"))
     with queue.service() as lock:
         assert step(settings, queue, lock, str) == (True, None)
-
-
-def test_keeps_a_result_until_it_can_be_saved(deploy, monkeypatch):
-    commit, settings, queue = deploy
-    first = commit()
-    finish, attempts, ran, said = queue.finish, [], [], []
-
-    def locked(*args, **kwargs):
-        attempts.append(args)
-        if len(attempts) < 3:
-            raise QueueError("The queue is locked.")
-        return finish(*args, **kwargs)
-
-    monkeypatch.setattr(queue, "finish", locked)
-    monkeypatch.setattr(service, "run_playbook", lambda *args: ran.append(1) or 0)
-    monkeypatch.setattr(service, "time", SimpleNamespace(time=time.time, sleep=lambda seconds: None))
-    with queue.service() as lock:
-        step(settings, queue, lock, str)
-        change(commit, first)
-        step(settings, queue, lock, str)
-        assert step(settings, queue, lock, said.append) == (True, None)
-    assert (len(attempts), ran) == (3, [1])
-    assert said[1:] == ["Can't save the result of run #1. Trying again. The queue is locked.", "Run #1 done."]
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])

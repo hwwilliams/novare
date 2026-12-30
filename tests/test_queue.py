@@ -265,7 +265,7 @@ def test_recover_after_service_stops(tmp_path):
         failed = reopened.recover()
         assert (failed.status, failed.failure, failed.log_file) == (
             "failed",
-            "Novare stopped during this run.",
+            "Novare couldn't record how this run ended.",
             f"{failed.id}.log",
         )
         assert reopened.recover() is None
