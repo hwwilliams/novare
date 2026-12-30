@@ -199,7 +199,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
                 rewritten = rewrite != state.rewrite or (
                     previous != planned and _rewritten(root, planned, tip)
                 )
-                runs, unchanged, notes, missing = _plan(
+                runs, unchanged, notes = _plan(
                     root, repo, planned, tip, state.pending | state.deployed, opened, skipped, rewritten
                 )
 
@@ -214,7 +214,6 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
         notes=notes,
         critical_hosts=critical,
         unchanged_hosts=unchanged,
-        missing_playbooks=missing,
         revision=state.revision,
         rewrite=rewrite,
     )
@@ -341,7 +340,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
         planned_for.keys() | left
     )
-    return runs, unchanged, latest.untied, failed_paths.keys() - targets.keys()
+    return runs, unchanged, latest.untied
 
 
 def _split(run: Run, chosen: set[str]) -> Iterator[tuple[Run, bool]]:
