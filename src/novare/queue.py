@@ -51,6 +51,7 @@ CREATE TABLE failures (
 );
 CREATE INDEX failure_holder ON failures (holder_id);
 """
+INTERRUPTED = "Novare stopped during this run."
 MISSING_PLAYBOOK = "A host with an open failure has no playbook at the latest planned commit."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
@@ -553,7 +554,7 @@ class Queue:
             return None
 
     def finish(
-        self, run_id: int, exit_code: int, *, failure: str | None = None, log_file: str | None = None
+        self, run_id: int, exit_code: int | None, *, failure: str | None = None, log_file: str | None = None
     ) -> QueuedRun:
         self._require_service()
         with _connect(self.path, write=True) as db:
@@ -587,12 +588,17 @@ class Queue:
         return _find(db, run.id)
 
     def recover(self) -> QueuedRun | None:
+        """Fail a run that was interrupted, and queue it again if this was its first interruption."""
         self._require_service()
         with _connect(self.path, write=True) as db:
             row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
-            if row is not None:
-                return self._finish(db, _run(row), None, "Novare stopped during this run.")
-            return None
+            if row is None:
+                return None
+            run = self._finish(db, _run(row), None, INTERRUPTED)
+            previous = _find(db, run.follows) if run.follows is not None else None
+            if previous is None or (previous.commit, previous.failure) != (run.commit, INTERRUPTED):
+                self._retry(db, run)
+            return run
 
     def retry(self, run_id: int) -> QueuedRun:
         with _connect(self.path, write=True) as db:
@@ -601,26 +607,29 @@ class Queue:
                 "SELECT 1 FROM failures WHERE holder_id = ? AND missing_playbook", (run_id,)
             ).fetchone():
                 raise QueueError(MISSING_PLAYBOOK)
-            db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run_id,))
-            retry = _save(
-                db,
-                replace(
-                    run,
-                    status="ready",
-                    created_at=self._clock(),
-                    follows=run_id,
-                    approved_by=None,
-                    approved_at=None,
-                    started_at=None,
-                    ended_at=None,
-                    exit_code=None,
-                    failure=None,
-                    failure_origin=None,
-                    log_file=None,
-                ),
-            )
-            _move_failures(db, run_id, retry)
-            return retry
+            return self._retry(db, run)
+
+    def _retry(self, db: sqlite3.Connection, run: QueuedRun) -> QueuedRun:
+        db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run.id,))
+        retry = _save(
+            db,
+            replace(
+                run,
+                status="ready",
+                created_at=self._clock(),
+                follows=run.id,
+                approved_by=None,
+                approved_at=None,
+                started_at=None,
+                ended_at=None,
+                exit_code=None,
+                failure=None,
+                failure_origin=None,
+                log_file=None,
+            ),
+        )
+        _move_failures(db, run.id, retry)
+        return retry
 
     def skip(self, run_id: int) -> QueuedRun:
         with _connect(self.path, write=True) as db:
@@ -644,13 +653,19 @@ class Queue:
         with _connect(self.path) as db:
             return db.execute("SELECT planned FROM state").fetchone()[0]
 
-    def set_problem(self, commit: str, text: str, *, revision: int | None = None) -> None:
+    def set_problem(self, commit: str, text: str, *, revision: int | None = None) -> bool:
+        """Returns False when the queue changed after that revision, so nothing was saved."""
         with _connect(self.path, write=True) as db:
-            db.execute(
+            saved = db.execute(
                 "UPDATE state SET problem_commit = ?, problem_text = ? "
                 "WHERE revision = coalesce(?, revision)",
                 (commit, text, revision),
             )
+            return saved.rowcount > 0
+
+    def clear_problem(self) -> None:
+        with _connect(self.path, write=True) as db:
+            db.execute("UPDATE state SET problem_commit = NULL, problem_text = NULL")
 
     def problem(self) -> PlanningProblem | None:
         with _connect(self.path) as db:

@@ -158,8 +158,11 @@ def _critical(repo: Repo) -> set[str]:
     return critical
 
 
-def check_merges(settings: Settings, queue: Queue) -> bool:
-    """Save the newest plan if the service is idle and the branch has moved."""
+def check_merges(settings: Settings, queue: Queue) -> bool | None:
+    """Save the newest plan if the service is idle and the branch has moved.
+
+    Returns None when the queue changed during planning, so the newest commit still isn't planned.
+    """
     queue._require_service()
     state = queue.planning_state()
     if state is None:
@@ -177,7 +180,11 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
     if planned is not None:
         needed.add(planned)
     _pin(root, needed)
-    if tip == planned or (tip == previous and problem is not None and tip == problem.commit):
+    if tip == planned:
+        if problem is not None:  # The branch went back to the commit that's already planned
+            queue.clear_problem()
+        return False
+    if tip == previous and problem is not None and tip == problem.commit:
         return False
 
     with ExitStack() as files:
@@ -200,20 +207,21 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
                 )
 
     if trouble:
-        queue.set_problem(tip, trouble, revision=state.revision)
-        return False
+        return False if queue.set_problem(tip, trouble, revision=state.revision) else None
     if planned is None:
-        return queue.set_first_commit(tip, hosts, revision=state.revision, rewrite=rewrite)
-    return queue.add_merge(
-        tip,
-        runs,
-        notes=notes,
-        critical_hosts=critical,
-        unchanged_hosts=unchanged,
-        missing_playbooks=missing,
-        revision=state.revision,
-        rewrite=rewrite,
-    )
+        saved = queue.set_first_commit(tip, hosts, revision=state.revision, rewrite=rewrite)
+    else:
+        saved = queue.add_merge(
+            tip,
+            runs,
+            notes=notes,
+            critical_hosts=critical,
+            unchanged_hosts=unchanged,
+            missing_playbooks=missing,
+            revision=state.revision,
+            rewrite=rewrite,
+        )
+    return saved or None
 
 
 def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten):

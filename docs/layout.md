@@ -4,7 +4,7 @@ Novare reads your Ansible repo to work out what a merge should deploy. It can on
 
 Most of it is [Ansible's own sample layout](https://docs.ansible.com/ansible/latest/tips_tricks/sample_setup.html). A repo that follows this page still works with plain `ansible-playbook`, with or without Novare. The [example](../example) folder is a small repo laid out this way.
 
-Use `novare check` to check the layout and `novare plan` to preview a merge. Deploying is planned.
+Use `novare check` to check the layout and `novare plan` to preview a merge. [The README](../README.md#run-the-service) says how far deploying has come.
 
 ## Check your repo
 
@@ -47,6 +47,7 @@ To see what a machine should be, you open one file. It also means a deploy is al
 - A host with two jobs has one playbook that lists both roles.
 - A playbook can hold several plays, as long as no other playbook targets the same hosts.
 - A host in the inventory without a playbook is fine. Novare leaves it alone.
+- A host's name can't start or end with a space, or hold a line break.
 
 ### 2. Playbooks only list roles
 

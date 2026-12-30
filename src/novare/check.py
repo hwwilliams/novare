@@ -111,6 +111,14 @@ def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                 continue
             for host in repo.hosts(pattern):
                 used_by[host].add(playbook.path)
+    for host in sorted(used_by):
+        # Ansible strips each line of the list of hosts a run is limited to, so `all ` would mean `all`.
+        if host != host.strip() or len(host.splitlines()) != 1:
+            yield Problem(
+                "inventory/",
+                f"The host name {host!r} has a space or a line break around or inside it.",
+                "Remove it from the name.",
+            )
     shared = defaultdict(list)
     for host, paths in used_by.items():
         if len(paths) > 1:

@@ -173,3 +173,16 @@ def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path, setting):
     assert (done.returncode, done.stderr) == (0, "")
     assert not (tmp_path / "ran").exists()
     assert not (root / "log").exists()
+
+
+def test_a_host_name_with_a_space_around_it(write_repo):
+    root = write_repo(
+        {
+            "inventory/hosts.yml": """
+        docker_hosts: {children: {wiki: }}
+        wiki: {hosts: {wiki-01.example.com: }}
+        dns: {hosts: {"all ": }}
+        """
+        }
+    )
+    assert any("'all '" in problem.what for problem in check(Repo(root)))

@@ -1,6 +1,7 @@
 """The `novare` command."""
 
 import argparse
+import signal
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -9,7 +10,12 @@ from novare.changes import find_changes
 from novare.check import Problem, check
 from novare.commits import GitReadError, read_commits
 from novare.plan import make_plan
+from novare.queue import QueueError
 from novare.repo import CannotRead, Repo
+from novare.service import serve
+from novare.settings import SettingsError, load_settings
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def main(args: list[str] | None = None) -> int:
@@ -29,10 +35,13 @@ def main(args: list[str] | None = None) -> int:
     command.add_argument("after", nargs="?", default="HEAD", help="the later Git revision (default: HEAD)")
     command.add_argument("--repo", type=Path, default=Path(), help="the repo's folder (default: this one)")
     command.set_defaults(run=run_plan)
+    command = commands.add_parser("serve", help="watch a branch and run its playbooks")
+    command.add_argument("settings", type=Path, help="the settings file (TOML)")
+    command.set_defaults(run=run_serve)
     options = parser.parse_args(args)
     try:
         return options.run(options)
-    except (CannotRead, GitReadError, OSError) as err:
+    except (CannotRead, GitReadError, QueueError, SettingsError, OSError) as err:
         print(f"novare: {_plain(str(err))}", file=sys.stderr)
         return 2
 
@@ -43,6 +52,34 @@ def run_check(options: argparse.Namespace) -> int:
         print("The repo follows the layout.")
         return 0
     return _print_problems(problems)
+
+
+def run_serve(options: argparse.Namespace) -> int:
+    settings = load_settings(options.settings)
+    # systemd and Docker send SIGTERM, and a closed terminal sends SIGHUP. Treat them like Ctrl+C, so
+    # the playbook is stopped too.
+    previous = {number: signal.getsignal(number) for number in STOP_SIGNALS}
+    try:
+        for number, handler in previous.items():
+            if handler != signal.SIG_IGN:  # nohup ignores SIGHUP on purpose
+                signal.signal(number, _interrupt)
+        serve(settings, _say)
+    except KeyboardInterrupt:
+        _say("Stopped.")
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    return 0
+
+
+def _interrupt(number, frame) -> None:
+    for other in STOP_SIGNALS:  # A second signal must not cut the cleanup short
+        signal.signal(other, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+def _say(message: str) -> None:
+    print("\n".join(map(_plain, message.split("\n"))), flush=True)
 
 
 def _plain(text: str) -> str:

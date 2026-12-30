@@ -18,6 +18,9 @@ class Settings:
     branch: str = "main"
     ssh_key: Path | None = None
     check_every: int = 60
+    vault_password_file: Path | None = None
+    time_limit_minutes: int = 60
+    keep_logs_days: int = 30
 
 
 def load_settings(path: Path) -> Settings:
@@ -27,13 +30,20 @@ def load_settings(path: Path) -> Settings:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         raise SettingsError("Can't read the settings as TOML.") from None
 
-    defaults = {"branch": "main", "ssh_key": None, "check_every": 60}
+    defaults = {
+        "branch": "main",
+        "ssh_key": None,
+        "check_every": 60,
+        "vault_password_file": None,
+        "time_limit_minutes": 60,
+        "keep_logs_days": 30,
+    }
     for key in values.keys() - {"repo", "data", *defaults}:
         raise SettingsError(f"Unknown setting {key!r}.")
     for key in ("repo", "data"):
         if key not in values:
             raise SettingsError(f"The {key} setting is required.")
-    for key in ("repo", "data", "branch", "ssh_key"):
+    for key in ("repo", "data", "branch", "ssh_key", "vault_password_file"):
         if key in values and (
             not isinstance(values[key], str) or not values[key].strip() or "\0" in values[key]
         ):
@@ -41,6 +51,9 @@ def load_settings(path: Path) -> Settings:
     defaults.update(values)
     if type(defaults["check_every"]) is not int or defaults["check_every"] < 10:
         raise SettingsError("The check_every setting must be a whole number of at least 10 seconds.")
+    for key, unit in (("time_limit_minutes", "minute"), ("keep_logs_days", "day")):
+        if type(defaults[key]) is not int or defaults[key] < 1:
+            raise SettingsError(f"The {key} setting must be a whole number of at least 1 {unit}.")
 
     anchor = path.absolute().parent
     repo = values["repo"]
@@ -53,11 +66,21 @@ def load_settings(path: Path) -> Settings:
             raise SettingsError("The repo setting must be an HTTPS or SSH address or a local path.") from None
     elif not re.match(r"^(?:[^/@:]+@)?(?:\[[^\]]+\]|[^/:]+):[^:].*", repo):
         repo = str(anchor / Path(repo).expanduser())
-    ssh_key = defaults["ssh_key"]
+
+    def local(key: str) -> Path | None:
+        return anchor / Path(defaults[key]).expanduser() if defaults[key] is not None else None
+
+    data = anchor / Path(values["data"]).expanduser()
+    if ":" in str(data):  # Ansible reads it as the end of one folder in a list
+        raise SettingsError("The data setting can't point to a folder with a colon in its path.")
+
     return Settings(
         repo,
-        anchor / Path(values["data"]).expanduser(),
+        data,
         defaults["branch"],
-        anchor / Path(ssh_key).expanduser() if ssh_key is not None else None,
+        local("ssh_key"),
         defaults["check_every"],
+        local("vault_password_file"),
+        defaults["time_limit_minutes"],
+        defaults["keep_logs_days"],
     )
