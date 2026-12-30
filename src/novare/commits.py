@@ -85,6 +85,7 @@ def run_git(
         raise GitError(f"{error or READ_ERROR} Git took too long.") from None
     if result.returncode:
         reason = os.fsdecode(result.stderr).strip().partition("\n")[0]
+        reason = reason or f"Git stopped with code {result.returncode}."
         raise GitError(error or f"{READ_ERROR} {reason}")
     return result.stdout
 
