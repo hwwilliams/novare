@@ -8,7 +8,6 @@ import signal
 import subprocess
 import sys
 import time
-from collections import defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import IO
@@ -152,8 +151,8 @@ def _ansible(
 def _stop(process: subprocess.Popen) -> None:
     """Stop Ansible and everything it started.
 
-    Each Ansible worker has a process group of its own, so signalling Ansible's group would miss a
-    task that ignores SIGTERM.
+    Signalling Ansible's group would miss a local task that ignores SIGTERM, and ssh with a password,
+    which Ansible starts in a session of its own.
     """
     started = _descendants(process.pid)
     with contextlib.suppress(ProcessLookupError):
@@ -169,15 +168,12 @@ def _stop(process: subprocess.Popen) -> None:
 
 def _descendants(root: int) -> set[int]:
     """The process and every process below it. Read it before the parents exit."""
-    children = defaultdict(list)
+    parents = {}
     for stat in Path("/proc").glob("[0-9]*/stat"):
         with contextlib.suppress(OSError):
             # The parent is the second field after the name, which is in brackets and can hold spaces.
-            parent = int(stat.read_text(errors="replace").rsplit(")", 1)[1].split()[1])
-            children[parent].append(int(stat.parent.name))
-    found, unread = {root}, [root]
-    while unread:
-        for child in children[unread.pop()]:
-            found.add(child)
-            unread.append(child)
+            parents[int(stat.parent.name)] = int(stat.read_bytes().rsplit(b")", 1)[1].split()[1])
+    found = {root}
+    while more := {pid for pid, parent in parents.items() if parent in found} - found:
+        found |= more
     return found
