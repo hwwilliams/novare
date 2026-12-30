@@ -14,7 +14,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 5
+VERSION = 6
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -39,7 +39,6 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX one_running ON runs (status) WHERE status = 'running';
 CREATE TABLE failures (
     failed_id INTEGER NOT NULL REFERENCES runs, host TEXT NOT NULL,
-    holder_id INTEGER NOT NULL REFERENCES runs,
     missing_playbook INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (failed_id, host)
 );
@@ -201,8 +200,10 @@ def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[Ope
     origins = defaultdict(set)
     records = defaultdict(list)
     missing = set()
+    # A host is in at most one open or running run, and that run holds the host's failures.
     for failed_id, holder_id, host, missing_playbook in db.execute(
-        "SELECT failed_id, holder_id, host, missing_playbook FROM failures"
+        """SELECT failed_id, runs.id, host, missing_playbook FROM failures, runs, json_each(runs.hosts)
+           WHERE status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
     ):
         held[failed_id].add(holder_id)
         origins[holder_id].add(failed_id)
@@ -277,11 +278,8 @@ def _follow(db: sqlite3.Connection, run: QueuedRun, links: set[int]) -> QueuedRu
     )
 
 
-def _move_failures(db: sqlite3.Connection, old_id: int, run: QueuedRun) -> None:
-    db.executemany(
-        "UPDATE failures SET holder_id = ? WHERE holder_id = ? AND host = ?",
-        ((run.id, old_id, host) for host in run.hosts),
-    )
+def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
+    db.executemany("DELETE FROM failures WHERE host = ?", ((host,) for host in run.hosts))
 
 
 def _save_plan(db: sqlite3.Connection, commit: str, rewrite: str | None) -> None:
@@ -375,7 +373,6 @@ class Queue:
             for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
                 failures[host].add(failed_id)
             unchanged = set(unchanged_hosts) - incoming - failures.keys()
-            replaced = {}
             for row in _open(db):
                 old = _run(row)
                 # Removing a host or its playbook must not end the stop from its critical failure.
@@ -388,7 +385,6 @@ class Queue:
                             "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
                         )
                     continue
-                replaced.update(dict.fromkeys(overlap, old))
                 db.execute(
                     "UPDATE runs SET status = 'replaced', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                     (now, old.id),
@@ -400,8 +396,7 @@ class Queue:
                     if old.status == "failed":
                         remainder = replace(remainder, failure_origin=old.failure_origin or old.id)
                     links = set().union(*(failures[host] for host in rest))
-                    kept = _save(db, _follow(db, remainder, links), row["position"] or old.id)
-                    _move_failures(db, old.id, kept)
+                    _save(db, _follow(db, remainder, links), row["position"] or old.id)
 
             for item in runs:
                 run = item.run
@@ -421,9 +416,7 @@ class Queue:
                     status="waiting" if run.policy == "ask" else "ready",
                     created_at=now,
                 )
-                saved = _save(db, _follow(db, planned, links))
-                for old_id in {replaced[host].id for host in run.hosts if host in replaced}:
-                    _move_failures(db, old_id, saved)
+                _save(db, _follow(db, planned, links))
 
             db.executemany(DEPLOYED, ((host, commit) for host in unchanged))
             db.execute("UPDATE failures SET missing_playbook = 0 WHERE missing_playbook")
@@ -466,7 +459,7 @@ class Queue:
             run = _find(db, run_id, "running")
             if exit_code == 0:
                 db.executemany(DEPLOYED, ((host, run.commit) for host in run.hosts))
-                db.execute("DELETE FROM failures WHERE holder_id = ?", (run_id,))
+                _clear_failures(db, run)
             else:
                 failure = failure or f"The playbook exited with code {exit_code}."
             return self._finish(db, run, exit_code, failure)
@@ -477,8 +470,8 @@ class Queue:
         status = "done" if exit_code == 0 else "failed"
         if status == "failed":
             db.executemany(
-                "INSERT INTO failures (failed_id, host, holder_id) VALUES (?, ?, ?)",
-                ((run.id, host, run.id) for host in run.hosts),
+                "INSERT INTO failures (failed_id, host) VALUES (?, ?)",
+                ((run.id, host) for host in run.hosts),
             )
         db.execute(
             "UPDATE runs SET status = ?, ended_at = ?, failure = ? WHERE id = ?",
@@ -502,14 +495,15 @@ class Queue:
         with _connect(self.path, write=True) as db:
             run = _find(db, run_id, "failed")
             if db.execute(
-                "SELECT 1 FROM failures WHERE holder_id = ? AND missing_playbook", (run_id,)
+                "SELECT 1 FROM failures, json_each(?) WHERE host = value AND missing_playbook",
+                (json.dumps(run.hosts),),
             ).fetchone():
                 raise QueueError(MISSING_PLAYBOOK)
             return self._retry(db, run)
 
     def _retry(self, db: sqlite3.Connection, run: QueuedRun) -> QueuedRun:
         db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run.id,))
-        retry = _save(
+        return _save(
             db,
             replace(
                 run,
@@ -525,17 +519,15 @@ class Queue:
                 log_file=None,
             ),
         )
-        _move_failures(db, run.id, retry)
-        return retry
 
     def skip(self, run_id: int) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            _find(db, run_id, *OPEN)
+            run = _find(db, run_id, *OPEN)
             db.execute(
                 "UPDATE runs SET status = 'skipped', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                 (self._clock(), run_id),
             )
-            db.execute("DELETE FROM failures WHERE holder_id = ?", (run_id,))
+            _clear_failures(db, run)
             return _find(db, run_id)
 
     def set_paused(self, paused: bool) -> None:
