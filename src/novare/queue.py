@@ -247,7 +247,8 @@ def _shares_change(left: QueuedRun, right: QueuedRun) -> bool:
 def _follow(db: sqlite3.Connection, run: QueuedRun, links: set[int]) -> QueuedRun:
     critical = max((failed_id for failed_id in links if _find(db, failed_id).critical), default=None)
     reasons = run.plan_reasons
-    if critical is not None:
+    # The line explains an approval, so a retried or failed run that never had one goes without.
+    if critical is not None and (run.status == "waiting" or run.approved_by is not None):
         reasons += (f"Run #{critical} {CRITICAL}",)
     status = run.status
     if status == "waiting" and run.policy == "auto" and critical is None:
@@ -480,6 +481,7 @@ class Queue:
             replace(
                 run,
                 status="ready",
+                reasons=run.plan_reasons,
                 created_at=self._clock(),
                 follows=run.id,
                 approved_by=None,

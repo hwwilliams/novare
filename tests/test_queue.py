@@ -123,6 +123,7 @@ def test_critical_failure_holds_until_every_host_finishes_or_is_skipped(queue):
     queue.add_merge("fix", [plan(APP, paths=("playbooks/app.yml",))])
     rest, other, fix = queue.snapshot().opened
     assert (rest.run.hosts, rest.run.status, rest.run.critical) == ((WEB,), "failed", False)
+    assert rest.run.reasons == ()
     assert (fix.run.status, fix.run.follows, fix.blocking_reason) == ("waiting", first.id, None)
     assert fix.run.reasons == (f"Run #{first.id} {CRITICAL}",)
     assert f"#{first.id}" in other.blocking_reason
@@ -144,6 +145,27 @@ def test_one_run_can_repair_two_failures(queue):
     assert queue.find_run(first.id).status == "replaced"
     queue.finish(fix.id, 0)
     assert queue.snapshot().deployed == {APP: "fix", WEB: "fix"}
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_retried_repair_asks_for_no_approval(queue, interrupted):
+    queue.add_merge("first", [plan(APP, WEB)], critical_hosts=(APP,))
+    queue.finish(queue.start_next().id, 1)
+    queue.add_merge("fix", [plan(APP, WEB, policy="ask")], critical_hosts=(APP,))
+    repair = queue.snapshot().opened[0].run
+    queue.approve(repair.id, "operator")
+    queue.start_next()
+    if interrupted:
+        queue.recover()
+    else:
+        queue.finish(repair.id, 1)
+        queue.retry(repair.id)
+    retry = queue.snapshot().opened[0].run
+    assert (retry.status, retry.reasons) == ("ready", ("The host's policy is ask.",))
+
+    queue.add_merge("third", [plan(WEB)], critical_hosts=(APP,))
+    rest = queue.snapshot().opened[0].run
+    assert (rest.hosts, rest.status, rest.reasons) == ((APP,), "ready", retry.reasons)
 
 
 def test_retry_and_skip(queue):
