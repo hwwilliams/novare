@@ -2,9 +2,10 @@
 
 import os
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Collection
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from shlex import quote
 
@@ -128,12 +129,10 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         groups[bases.get(host, planned)].add(host)
 
     comparisons = {}
-    diffs = {}
 
+    @cache
     def changed(base):
-        if base not in diffs:
-            diffs[base] = set(_changed_paths(root, base, tip))
-        return diffs[base]
+        return set(_changed_paths(root, base, tip))
 
     paths = defaultdict(set)
     candidates = []
@@ -174,12 +173,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         for host in reached & failed_paths.keys()
         if failed_paths[host] - changed(bases.get(host, planned))
     }
-    if reverted:
-        candidates = [
-            (_ask(batch, REVERTED) if asks else batch, base)
-            for run, base in candidates
-            for batch, asks in _split(run, reverted)
-        ]
+    candidates = _ask(candidates, reverted, REVERTED)
     for host in sorted((failed_paths.keys() & targets.keys()) - reached):
         candidates.append((Run(targets[host], (host,), "ask", (REVERTED,), ()), bases.get(host, planned)))
         paths[host].update(failed_paths[host])
@@ -191,28 +185,25 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     again |= {host for item in opened if SKIPPED in item.run.plan_reasons for host in item.run.hosts}
     left = skipped.keys() & reached - again
     candidates = [
-        (_ask(batch, SKIPPED) if asks else batch, base)
+        (replace(run, hosts=tuple(host for host in run.hosts if host not in left)), base)
         for run, base in candidates
-        for batch, asks in _split(replace(run, hosts=tuple(h for h in run.hosts if h not in left)), again)
     ]
+    candidates = _ask(candidates, again, SKIPPED)
 
     # An unrelated merge must not lift approval for a rewrite still waiting to deploy.
     rewritten_hosts = {
         host for item in opened if REWRITTEN in item.run.plan_reasons for host in item.run.hosts
     }
-    if rewritten:
-        candidates = [(_ask(run, REWRITTEN), base) for run, base in candidates]
-    elif rewritten_hosts:
-        candidates = [
-            (_ask(batch, REWRITTEN) if asks else batch, base)
-            for run, base in candidates
-            for batch, asks in _split(run, rewritten_hosts)
-        ]
+    candidates = _ask(candidates, repo.inventory.hosts if rewritten else rewritten_hosts, REWRITTEN)
+
     serial_asks = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
-    candidates = [
-        (_ask(run, SERIAL) if run.policy == "auto" and run.playbook in serial_asks else run, base)
-        for run, base in candidates
-    ]
+    others = {
+        host
+        for run, _ in candidates
+        if run.policy == "auto" and run.playbook in serial_asks
+        for host in run.hosts
+    }
+    candidates = _ask(candidates, others, SERIAL)
 
     planned_for = {host: (run, base) for run, base in candidates for host in run.hosts}
     keep = set()
@@ -237,15 +228,18 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged}
 
 
-def _split(run: Run, chosen: set[str]) -> Iterator[tuple[Run, bool]]:
-    """The run's hosts that are chosen, and the rest, as runs of their own."""
-    for asks in (True, False):
-        if hosts := tuple(host for host in run.hosts if (host in chosen) == asks):
-            yield replace(run, hosts=hosts), asks
-
-
-def _ask(run: Run, reason: str) -> Run:
-    return replace(run, policy="ask", reasons=(*run.reasons, reason))
+def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str) -> list[tuple[Run, str]]:
+    """Make the chosen hosts ask for approval, in runs of their own."""
+    asked = []
+    for run, base in candidates:
+        asking = tuple(host for host in run.hosts if host in chosen)
+        rest = tuple(host for host in run.hosts if host not in chosen)
+        if asking:
+            reasons = (*run.reasons, reason)
+            asked.append((replace(run, hosts=asking, policy="ask", reasons=reasons), base))
+        if rest:
+            asked.append((replace(run, hosts=rest), base))
+    return asked
 
 
 def _signature(run, reasons):
