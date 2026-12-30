@@ -60,6 +60,10 @@ def test_playbook_and_role_changes_have_all_the_books_hosts(plan):
         ("tasks/main.yml", "- action: include_role role=helper"),
         ("tasks/main.yml", "- action: {module: include_role, name: helper}"),
         ("tasks/main.yml", "- local_action: import_role name=helper"),
+        ("tasks/main.yml", "- action: |\n    include_role\n    name=helper"),
+        ("tasks/main.yml", "- action: {module: include_role name=helper}"),
+        ("tasks/main.yml", "- local_action: {module: import_role name=helper}"),
+        ("tasks/main.yml", "- action: {module: include_role}\n  args: {name: helper}"),
         ("tasks/main.yml", "- include_role:\n  args: {name: helper}"),
     ],
 )
@@ -97,6 +101,9 @@ def test_templated_role_name_is_unsure(plan, where):
     [
         "- action: include_role role=web\n  args: {name: helper}",
         "- action: {module: include_role, role: web, args: {name: helper}}",
+        "- action: {module: include_role name=web, name: helper}",
+        "- action: {module: include_role role=web}\n  args: {name: helper}",
+        "- action: {module: include_role, role: web}\n  args: {name: helper}",
         "- include_role: {role: web}\n  args: {name: helper}",
     ],
 )
@@ -165,6 +172,36 @@ def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
     path = f"{GROUP}/main.yml"
     [run] = plan({path: "web_port: 81"}, {path: "web_port: 80"}).playbooks
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+
+
+@pytest.mark.parametrize(
+    ("kept", "folder", "hosts"),
+    [
+        (GROUP, "inventory/group_vars/web/main.yml", {WEB, PEER}),
+        (f"inventory/host_vars/{WEB}.yml", HOST, {WEB}),
+    ],
+)
+@pytest.mark.parametrize("added", [True, False])
+@pytest.mark.parametrize("text", ["ansible_user: deploy", "novare_policy: ask"])
+def test_a_folder_that_hides_or_shows_a_variables_file_is_unsure(plan, kept, folder, hosts, added, text):
+    baseline = {kept: text} if added else {kept: text, folder: "unused: 1"}
+    [run] = plan({folder: "unused: 1" if added else None}, baseline).playbooks
+    reason = (
+        f"Ansible now skips {kept}, which is still there."
+        if added
+        else f"Ansible now reads {kept}, which it skipped before."
+    )
+    assert (run.playbook, run.hosts, run.paths) == (BOOK, hosts, {folder})
+    assert run.reasons == {reason}
+
+
+def test_a_hidden_variables_file_keeps_the_other_reasons(plan):
+    folder = "inventory/group_vars/web/main.yml"
+    [run] = plan({folder: "ansible_user: example"}, {GROUP: "web_port: 80"}).playbooks
+    assert run.reasons == {
+        f"Ansible now skips {GROUP}, which is still there.",
+        "An Ansible setting changed.",
+    }
 
 
 def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):

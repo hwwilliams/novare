@@ -525,6 +525,20 @@ def test_delegating_to_an_ask_host_from_the_playbook(plan):
     assert run.reasons == (f"another host ({PEER})",)
 
 
+def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
+    target = "db-01.example.com"
+    task = f"- debug: {{msg: hello}}\n  delegate_to: {target}"
+    [run] = plan(
+        {TASK: task.replace("hello", "bye"), "inventory/group_vars/db/main.yml": "unused: 1"},
+        {
+            TASK: task,
+            SOURCE: f"{INVENTORY}\ndb: {{hosts: {{{target}: }}}}",
+            "inventory/group_vars/db.yml": "novare_policy: ask",
+        },
+    )
+    assert run.reasons == (f"another host ({target})",)
+
+
 def test_change_analysis_reasons_cannot_be_lifted(plan):
     [run] = plan(
         {GROUP: "ansible_port: 2022\nnovare_allow: {all: [another host, major version]}"},

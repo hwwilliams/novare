@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 
-from novare.changes import Changes, _hosts, _inventory_variables, _read_role, _with_roles
+from novare.changes import Changes, _hosts, _inventory_variables, _read_role, _switched, _with_roles
 from novare.repo import Repo, _is_list_of, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
@@ -21,13 +21,19 @@ class Run:
     steps: tuple[VersionStep, ...]
 
 
-def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
-    values, unreadable = _inventory_variables(repo, repo.inventory.hosts.get(name))
+def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
+    host = repo.inventory.hosts.get(name)
+    values, unreadable = _inventory_variables(repo, host)
     errors = {
         f"{path} can't be read and may set the policy or approvals."
         for path, err in unreadable.items()
         if str(err) != f"{path} is encrypted"
     }
+    # A file Ansible now skips may have said `ask`, which matters to a run that delegates here.
+    # A host missing from the inventory asks anyway, because it has no policy.
+    if host is not None:
+        for kind, owner in [("host_vars", name), *(("group_vars", g.name) for g in host.get_groups())]:
+            errors.update(_switched(before, repo, kind, owner))
     policy = values.get("novare_policy", "ask")
     if not isinstance(policy, str) or policy not in ("auto", "ask"):
         errors.add("novare_policy must be auto or ask, in plain text.")
@@ -72,7 +78,7 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
         return ()
     old_roles, roles = _roles(before), _roles(after)
     versions = Versions(before, after, old_roles, roles)
-    policy = cache(lambda name: _policy(after, name))
+    policy = cache(lambda name: _policy(before, after, name))
     runs = []
     for change in changes.playbooks:
         old = _play_details(before, old_roles, change.playbook)

@@ -189,6 +189,9 @@ class _Changes:
         if not hosts:
             self.note(path, f"The group {owner} has no hosts.")
             return
+        # A skipped file can hold a policy, so a switch asks whatever the file says
+        for reason in _switched(self.before, self.after, kind, owner):
+            self.settings(path, hosts, reason)
         try:
             changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
@@ -304,6 +307,19 @@ class _Changes:
             self.note(path, "The inventory changed without a change to a host's groups or settings.")
 
 
+def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]:
+    """The files on both sides of a merge that Ansible reads on only one of them."""
+    old, new = (set(repo.variable_files(kind, owner)) for repo in (before, after))
+    for path in sorted(old ^ new):
+        skipped = path in old
+        if S_ISREG(_mode((after if skipped else before).root / path)):
+            yield (
+                f"Ansible now skips {path}, which is still there."
+                if skipped
+                else f"Ansible now reads {path}, which it skipped before."
+            )
+
+
 def _hosts(inventory: InventoryManager, plays: list[dict]) -> set[str]:
     if not inventory.hosts:
         return set()
@@ -369,13 +385,18 @@ def _read_role(repo: Repo, role: str) -> _Role:
 def _includes(value: Any) -> Iterator[str | None]:
     for _, task in mappings(value):
         for key, setting in task.items():
-            if key in ("action", "local_action") and isinstance(setting, str):
-                key, _, setting = setting.partition(" ")
-            elif key == "module":  # action: {module: include_role, name: web}
-                key, setting = setting, task
+            settings = [setting]  # where the role's name can be, for a key that's the module
+            if key in ("action", "local_action"):
+                settings = []
+                if isinstance(setting, dict):  # action: {module: include_role, name: web}
+                    settings = [setting, setting.get("args")]
+                    setting = setting.get("module")
+                if isinstance(setting, str):  # include_role name=web
+                    key, *inline = setting.split(maxsplit=1) or [""]
+                    settings += inline
             if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
                 # It can be named inline and under `args:`. Two different names ask.
-                named = {_task_role({key: each}) for each in (setting, task.get("args"))} - {None}
+                named = {_task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
                 yield named.pop() if len(named) == 1 else None
 
 
