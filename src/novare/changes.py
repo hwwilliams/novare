@@ -86,11 +86,11 @@ class _Changes:
         self.old_hosts, _ = _inventory_state(self.old_inventory)
         self.new_hosts, _ = _inventory_state(self.inventory)
         self.old_targets = {
-            path: _hosts(self.old_inventory, before.playbook(path).plays) for path in before.playbook_paths()
+            path: _hosts(self.old_inventory, before.plays(path)) for path in before.playbook_paths()
         }
         self.books = {}
         for path in after.playbook_paths():
-            plays = after.playbook(path).plays
+            plays = after.plays(path)
             roles, dynamic = _with_roles(after, self.roles, plays)
             doubts = ["A role name can't be followed."] if dynamic else []
             if any(self.roles[role].unreadable for role in roles & self.roles.keys()):

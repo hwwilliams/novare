@@ -10,13 +10,15 @@ from ansible.parsing.splitter import parse_kv
 from ansible.playbook.role.include import RoleInclude
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.repo import CannotRead, Playbook, Repo
+from novare.repo import CannotRead, Repo
 
 MODULE_PREFIXES = ("ansible.builtin.", "ansible.legacy.")
 # What a play can hold that belongs in a role or in the inventory
 PLAY_TASKS = ("tasks", "handlers")
 ROLE_SETTINGS = ("vars", "environment", "module_defaults")
 PLAY_SETTINGS = (*ROLE_SETTINGS, "vars_files", "vars_prompt")
+
+Plays = list[tuple[str, dict[str, Any]]]  # Each play with the path of its playbook
 
 
 @dataclass(frozen=True)
@@ -29,15 +31,15 @@ class Problem:
 def check(repo: Repo) -> list[Problem]:
     """Every place where the repo breaks the layout. The repo can be deployed when there are none."""
     problems = list(_folders(repo))
-    playbooks = []
+    plays: Plays = []
     for path in repo.playbook_paths():
         try:
-            playbooks.append(repo.playbook(path))
+            plays += [(path, play) for play in repo.plays(path)]
         except CannotRead as err:
             problems.append(Problem(path, f"{err}.", "Correct the file."))
     for part in (_targets, _contents, _roles):
         try:
-            problems += part(repo, playbooks)
+            problems += part(repo, plays)
         except CannotRead as err:
             problems.append(Problem(err.path, f"{err}.", "Correct the file."))
     return sorted(problems, key=lambda problem: problem.where)
@@ -54,42 +56,39 @@ def _folders(repo: Repo) -> Iterator[Problem]:
         )
 
 
-def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
+def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     """Rule 1: each host belongs to exactly one playbook, which targets a group."""
     _ = repo.inventory  # a repo without playbooks still needs one
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
     used_by = defaultdict(set)
-    for playbook in playbooks:
-        for play in playbook.plays:
-            if _import_playbook(play):
-                continue
-            pattern = play.get("hosts")
-            if not pattern:
-                yield Problem(playbook.path, f"{_name(play)} has no `hosts`.", "Name the group it's for.")
-                continue
-            if "{{" in str(pattern):
-                yield Problem(
-                    playbook.path, f"{_name(play)} only knows its hosts once it runs.", "Name a group."
-                )
-                continue
-            unknown = repo.unknown_groups(pattern)
-            for part in unknown:
-                yield Problem(
-                    playbook.path,
-                    f"{_name(play)} targets `{part}`, which isn't a group in the inventory.",
-                    "Put the hosts in a group, and target the group.",
-                )
-            for part in repo.hosts_named_like_groups(pattern) if not unknown else []:
-                yield Problem(
-                    playbook.path,
-                    f"{_name(play)} targets `{part}`, a group and also a host. Ansible picks the host.",
-                    "Rename the host or the group.",
-                )
-            if unknown:
-                continue
-            for host in repo.hosts(pattern):
-                used_by[host].add(playbook.path)
+    for path, play in plays:
+        if _import_playbook(play):
+            continue
+        pattern = play.get("hosts")
+        if not pattern:
+            yield Problem(path, f"{_name(play)} has no `hosts`.", "Name the group it's for.")
+            continue
+        if "{{" in str(pattern):
+            yield Problem(path, f"{_name(play)} only knows its hosts once it runs.", "Name a group.")
+            continue
+        unknown = repo.unknown_groups(pattern)
+        for part in unknown:
+            yield Problem(
+                path,
+                f"{_name(play)} targets `{part}`, which isn't a group in the inventory.",
+                "Put the hosts in a group, and target the group.",
+            )
+        for part in repo.hosts_named_like_groups(pattern) if not unknown else []:
+            yield Problem(
+                path,
+                f"{_name(play)} targets `{part}`, a group and also a host. Ansible picks the host.",
+                "Rename the host or the group.",
+            )
+        if unknown:
+            continue
+        for host in repo.hosts(pattern):
+            used_by[host].add(path)
     for host in sorted(used_by):
         # Ansible strips each line of the list of hosts a run is limited to, so `all ` would mean `all`.
         if host != host.strip() or len(host.splitlines()) != 1:
@@ -110,66 +109,60 @@ def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
         )
 
 
-def _contents(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
+def _contents(repo: Repo, plays: Plays) -> Iterator[Problem]:
     """Rule 2: playbooks only list roles."""
     to_role = "Move them to a role."
     to_inventory = "Move them to the inventory, or to a role's defaults."
-    for playbook in playbooks:
-        for play in playbook.plays:
-            if _import_playbook(play):
+    for path, play in plays:
+        if _import_playbook(play):
+            yield Problem(
+                path,
+                "It imports another playbook, but Novare runs each playbook in playbooks/ by itself.",
+                "Take out the import. A playbook that only imports others can go outside playbooks/.",
+            )
+            continue
+        for key in PLAY_TASKS:
+            if play.get(key):
+                yield Problem(path, f"{_name(play)} has its own `{key}`.", to_role)
+        for key in PLAY_SETTINGS:
+            if play.get(key):
+                yield Problem(path, f"{_name(play)} has settings in `{key}`.", to_inventory)
+        for key in ("pre_tasks", "post_tasks"):
+            tasks = _tasks(play, key)
+            if any(_has_settings(task) for task in play.get(key) or []):
+                yield Problem(path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory)
+            if any(_task_role(task) is None for task in tasks):
                 yield Problem(
-                    playbook.path,
-                    "It imports another playbook, but Novare runs each playbook in playbooks/ by itself.",
-                    "Take out the import. A playbook that only imports others can go outside playbooks/.",
+                    path,
+                    f"{_name(play)} has a task in `{key}` that doesn't bring in a role.",
+                    to_role,
                 )
-                continue
-            for key in PLAY_TASKS:
-                if play.get(key):
-                    yield Problem(playbook.path, f"{_name(play)} has its own `{key}`.", to_role)
-            for key in PLAY_SETTINGS:
-                if play.get(key):
-                    yield Problem(playbook.path, f"{_name(play)} has settings in `{key}`.", to_inventory)
-            for key in ("pre_tasks", "post_tasks"):
-                tasks = _tasks(play, key)
-                if any(_has_settings(task) for task in play.get(key) or []):
-                    yield Problem(
-                        playbook.path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory
-                    )
-                if any(_task_role(task) is None for task in tasks):
-                    yield Problem(
-                        playbook.path,
-                        f"{_name(play)} has a task in `{key}` that doesn't bring in a role.",
-                        to_role,
-                    )
-            for entry in _role_entries(play):
-                extra = sorted(set(entry) - (set(RoleInclude.fattributes) - set(ROLE_SETTINGS)))
-                if extra:
-                    names = ", ".join(f"`{key}`" for key in extra)
-                    yield Problem(
-                        playbook.path,
-                        f"{_name(play)} gives the role `{_role(entry)}` settings: {names}.",
-                        to_inventory,
-                    )
+        for entry in _role_entries(play):
+            extra = sorted(set(entry) - (set(RoleInclude.fattributes) - set(ROLE_SETTINGS)))
+            if extra:
+                names = ", ".join(f"`{key}`" for key in extra)
+                yield Problem(
+                    path,
+                    f"{_name(play)} gives the role `{_role(entry)}` settings: {names}.",
+                    to_inventory,
+                )
 
 
-def _roles(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
-    for playbook in playbooks:
-        for play in playbook.plays:
-            names = [_role(entry) for entry in _role_entries(play)]
-            if not all(isinstance(name, str) and name for name in names):
+def _roles(repo: Repo, plays: Plays) -> Iterator[Problem]:
+    for path, play in plays:
+        names = [_role(entry) for entry in _role_entries(play)]
+        if not all(isinstance(name, str) and name for name in names):
+            yield Problem(path, f"{_name(play)} has a role without a name.", "Name the role with `role`.")
+            continue
+        names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
+        for name in dict.fromkeys(names):
+            # Ansible finds a role in a collection by itself
+            if name and name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"):
                 yield Problem(
-                    playbook.path, f"{_name(play)} has a role without a name.", "Name the role with `role`."
+                    path,
+                    f"{_name(play)} uses the role `{name}`, which isn't in roles/ or requirements.yml.",
+                    "Add the role, or correct its name.",
                 )
-                continue
-            names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
-            for name in dict.fromkeys(names):
-                # Ansible finds a role in a collection by itself
-                if name and name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"):
-                    yield Problem(
-                        playbook.path,
-                        f"{_name(play)} uses the role `{name}`, which isn't in roles/ or requirements.yml.",
-                        "Add the role, or correct its name.",
-                    )
 
 
 def _import_playbook(play: dict[str, Any]) -> bool:

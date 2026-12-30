@@ -62,7 +62,7 @@ def _play_details(repo, roles, path):
             [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
-        for play in repo.playbook(path).plays
+        for play in repo.plays(path)
     ]
 
 

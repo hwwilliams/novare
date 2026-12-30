@@ -263,7 +263,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     reached = {host for run, _ in candidates for host in run.hosts}
     targets, serial = {}, set()
     for book in repo.playbook_paths():
-        plays = repo.playbook(book).plays
+        plays = repo.plays(book)
         targets.update(dict.fromkeys(_hosts(repo.inventory, plays), book))
         if any("serial" in play for play in plays):
             serial.add(book)

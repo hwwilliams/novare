@@ -4,7 +4,6 @@ import os
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
@@ -26,12 +25,6 @@ class CannotRead(Exception):
     def __init__(self, path: str | Path, reason: str, encrypted: bool = False):
         super().__init__(f"{path} {reason}")
         self.path, self.encrypted = str(path), encrypted
-
-
-@dataclass(frozen=True)
-class Playbook:
-    path: str  # from the top of the repo, such as playbooks/dns.yml
-    plays: list[dict[str, Any]]
 
 
 class _Loader(DataLoader):
@@ -95,7 +88,7 @@ class Repo:
         found = self._entries("playbooks")
         return [f"playbooks/{p.name}" for p in found if p.suffix in (".yml", ".yaml") and S_ISREG(_mode(p))]
 
-    def playbook(self, path: str) -> Playbook:
+    def plays(self, path: str) -> list[dict[str, Any]]:
         plays = self.load(path)
         if _has_encrypted(plays):
             raise CannotRead(path, "holds an encrypted value, which belongs in the inventory")
@@ -110,7 +103,7 @@ class Repo:
             hosts = play.get("hosts") or []
             if not _is_list_of(str, hosts if isinstance(hosts, list) else [hosts]):
                 raise CannotRead(path, "has a play whose `hosts` isn't a name or a list of names")
-        return Playbook(path, plays)
+        return plays
 
     def missed_in_playbooks(self) -> list[str]:
         """What's in playbooks/ that could hold a playbook, but that Novare doesn't read."""
