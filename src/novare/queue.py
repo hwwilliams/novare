@@ -185,23 +185,13 @@ def _run(row: sqlite3.Row) -> QueuedRun:
     fields = dict(row)
     del fields["position"]
     fields["commit"] = fields.pop("commit_id")
-    try:
-        for name in ("hosts", "critical_hosts", "reasons", "paths", "critical_failures"):
-            items = json.loads(fields[name])
-            if not isinstance(items, list) or any(
-                type(item) is not (int if name == "critical_failures" else str) for item in items
-            ):
-                raise ValueError(name)
-            fields[name] = tuple(items)
-        if not fields["hosts"] or not set(fields["critical_hosts"]).issubset(fields["hosts"]):
-            raise ValueError("hosts")
-        fields["steps"] = tuple(
-            VersionStep(step["name"], step["old"], step["new"], tuple(step["reasons"]))
-            for step in json.loads(fields["steps"])
-        )
-        return QueuedRun(**fields)
-    except (ValueError, TypeError, KeyError) as err:
-        raise QueueError("Can't read a run in the queue.") from err
+    for name in ("hosts", "critical_hosts", "reasons", "paths", "critical_failures"):
+        fields[name] = tuple(json.loads(fields[name]))
+    fields["steps"] = tuple(
+        VersionStep(step["name"], step["old"], step["new"], tuple(step["reasons"]))
+        for step in json.loads(fields["steps"])
+    )
+    return QueuedRun(**fields)
 
 
 def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -> QueuedRun:
@@ -377,23 +367,15 @@ class Queue:
                 raise QueueError("Another service holds the queue lock.") from err
             yield file.fileno()
 
-    def set_first_commit(
-        self, commit: str, hosts: Iterable[str], *, revision: int | None = None, rewrite: str | None = None
-    ) -> bool:
+    def set_first_commit(self, commit: str, hosts: Iterable[str], *, rewrite: str | None = None) -> None:
         with _connect(self.path, write=True) as db:
-            planned, current = db.execute("SELECT planned, revision FROM state").fetchone()
-            if planned == commit or (revision is not None and revision != current):
-                return False
-            if planned is not None:
-                raise QueueError("The queue already has a planned commit.")
             db.executemany(DEPLOYED, ((host, commit) for host in hosts))
             _save_plan(db, commit, rewrite)
-            return True
 
     def add_merge(
         self,
         commit: str,
-        runs: Iterable[PlannedRun],
+        runs: Collection[PlannedRun],
         *,
         notes: Iterable[UntiedChange] = (),
         critical_hosts: Collection[str] = (),
@@ -404,22 +386,11 @@ class Queue:
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts."""
         with _connect(self.path, write=True) as db:
-            planned, current = db.execute("SELECT planned, revision FROM state").fetchone()
-            if planned == commit or (revision is not None and revision != current):
+            current = db.execute("SELECT revision FROM state").fetchone()[0]
+            if revision is not None and revision != current:
                 return False
-            if db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone():
-                raise QueueError("Can't add a merge while a run is in progress.")
 
-            runs = tuple(runs)
-            incoming = set()
-            for item in runs:
-                hosts = item.run.hosts
-                if not hosts or len(set(hosts)) != len(hosts) or incoming.intersection(hosts):
-                    raise QueueError("Each run needs at least one host. A host can be in only one run.")
-                if item.run.policy not in ("auto", "ask"):
-                    raise QueueError("A run's policy must be auto or ask.")
-                incoming.update(hosts)
-
+            incoming = {host for item in runs for host in item.run.hosts}
             now = self._clock()
             packed_notes = json.dumps(list(map(asdict, notes)))
             merge_id = db.execute(
@@ -489,11 +460,9 @@ class Queue:
             _save_plan(db, commit, rewrite)
             return True
 
-    def approve(self, run_id: int, commit: str, who: str) -> QueuedRun:
+    def approve(self, run_id: int, who: str) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            run = _find(db, run_id, "waiting")
-            if run.commit != commit:
-                raise QueueError(f"Run #{run_id} is for a different commit.")
+            _find(db, run_id, "waiting")
             db.execute(
                 "UPDATE runs SET status = 'ready', approved_by = ?, approved_at = ? WHERE id = ?",
                 (who, self._clock(), run_id),
@@ -663,11 +632,9 @@ class Queue:
         with _connect(self.path) as db:
             return _skipped_runs(db)
 
-    def planning_state(self) -> PlanningState | None:
-        """Read the whole planning input in one transaction while the service is idle."""
+    def planning_state(self) -> PlanningState:
+        """Read the whole planning input in one transaction."""
         with _connect(self.path) as db:
-            if db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone():
-                return None
             revision, planned, rewrite, commit, text = db.execute(
                 "SELECT revision, planned, rewrite, problem_commit, problem_text FROM state"
             ).fetchone()
@@ -730,7 +697,5 @@ class Queue:
             return tuple(_blockers(db, map(_run, _open(db))))
 
     def history(self, limit: int = 20) -> tuple[QueuedRun, ...]:
-        if limit < 0:
-            raise QueueError("The history limit must be zero or more.")
         with _connect(self.path) as db:
             return tuple(map(_run, db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))))

@@ -107,7 +107,7 @@ def test_fetch_uses_the_configured_branch_without_running_hooks(remote):
     assert not (bare / "hook-ran").exists()
 
 
-def test_skips_intermediate_commits_and_does_nothing_while_running(remote):
+def test_skips_intermediate_commits(remote):
     root, save, settings, queue = remote
     first = save()
     with queue.service():
@@ -120,9 +120,6 @@ def test_skips_intermediate_commits_and_does_nothing_while_running(remote):
         assert queue.get_merge(second) is None
         assert not check_merges(settings, queue)
         assert queue.start_next().commit == third
-        fourth = save(third)
-        assert not check_merges(settings, queue)
-    assert queue.get_merge(fourth) is None
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
@@ -237,7 +234,7 @@ def test_keeps_an_approval_until_its_hosts_policy_changes(remote):
         put(root, **{WIKI_TASKS: "- debug: {msg: change}"})
         second = save(first)
         check_merges(settings, queue)
-        approved = queue.approve(runs(queue)[0].id, second, "operator")
+        approved = queue.approve(runs(queue)[0].id, "operator")
         put(root, **{DNS_VARS: "dns_value: new"})
         third = save(second)
         check_merges(settings, queue)
@@ -304,7 +301,7 @@ def test_rewritten_history_asks_and_old_commits_stay_reachable(remote):
         assert {run.commit for run in runs(queue)} == {newest}
         assert {run.base for run in runs(queue)} == {first, second}
         assert all(run.status == "waiting" and REWRITTEN in run.reasons for run in runs(queue))
-        approved = queue.approve(runs(queue)[0].id, newest, "operator")
+        approved = queue.approve(runs(queue)[0].id, "operator")
         put(root, **{"README.md": "An unrelated change"})
         save(newest)
         check_merges(settings, queue)
@@ -484,7 +481,7 @@ def test_operator_change_during_planning_rejects_the_stale_merge(remote, monkeyp
             nonlocal after_action
             if after_action is None:
                 if action == "approve":
-                    operator.approve(old.id, second, "operator")
+                    operator.approve(old.id, "operator")
                 else:
                     getattr(operator, action)(old.id)
                 after_action = operator.planning_state(), operator.history()
@@ -541,7 +538,7 @@ def test_missing_playbook_blocks_failed_hosts_until_restored(remote, removed, re
             with pytest.raises(QueueError, match="has no playbook"):
                 queue.retry(failed.id)
         if repair == "waiting":
-            queue.approve(held.id, held.commit, "operator")
+            queue.approve(held.id, "operator")
         while run := queue.start_next():
             assert DNS not in run.hosts
             queue.finish(run.id, 0)
@@ -631,7 +628,7 @@ def test_partial_revert_of_a_failure_asks_alongside_other_changes(remote):
         assert (repair.commit, repair.status, repair.follows) == (third, "waiting", failed.id)
         assert REVERTED in repair.reasons
         assert queue.start_next() is None
-        queue.approve(repair.id, third, "operator")
+        queue.approve(repair.id, "operator")
         queue.finish(queue.start_next().id, 0)
         assert queue.start_next().hosts == (WIKI, WIKI2)
 
@@ -646,7 +643,7 @@ def test_kept_approval_gets_the_latest_critical_hosts(remote):
         second = save(first)
         check_merges(settings, queue)
         waiting = next(run for run in runs(queue) if WIKI in run.hosts)
-        approved = queue.approve(waiting.id, second, "operator")
+        approved = queue.approve(waiting.id, "operator")
 
         put(root, **{f"inventory/host_vars/{WIKI}.yml": "novare_policy: ask\nnovare_critical: true"})
         third = save(second)
@@ -682,7 +679,7 @@ def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, 
         [run] = runs(queue)
         assert (run.commit, run.status) == (rewritten, "waiting")
         assert REWRITTEN in run.reasons
-        queue.approve(run.id, run.commit, "operator")
+        queue.approve(run.id, "operator")
 
         put(root, **{DNS_VARS: "value: unrelated"})
         save(rewritten)
@@ -870,7 +867,7 @@ def test_seeded_merges_and_operator_actions(history):
 
     def handle(run, action):
         if action == "approve":
-            queue.approve(run.id, run.commit, "operator")
+            queue.approve(run.id, "operator")
         elif action == "retry":
             queue.retry(run.id)
         else:
