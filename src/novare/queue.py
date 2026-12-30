@@ -194,7 +194,8 @@ def _open(db: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[OpenRun]:
+def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
+    """Every open run in the order it would start, with what holds it."""
     held = defaultdict(set)
     origins = defaultdict(set)
     records = defaultdict(list)
@@ -210,51 +211,39 @@ def _blockers(db: sqlite3.Connection, runs: Iterable[QueuedRun]) -> Iterator[Ope
         if missing_playbook:
             missing.add(holder_id)
     stored = {run_id: _find(db, run_id) for run_id in held.keys() | origins.keys()}
-    critical = {run_id for run_id in held if stored[run_id].critical}
-    latest_critical = max(critical, default=None)
-    priority = {run_id: (not stored[run_id].critical, run_id) for run_id in origins}
-    holders = sorted(origins, key=priority.__getitem__)
-    for run in runs:
-        reason = None
+    latest_critical = max((run_id for run_id in held if stored[run_id].critical), default=None)
+    holders = sorted(origins, key=lambda run_id: (not stored[run_id].critical, run_id))
+
+    def reason(run: QueuedRun) -> str | None:
         own = origins.get(run.id, set())
         if run.id in missing:
-            reason = MISSING_PLAYBOOK
-        elif latest_critical is not None and latest_critical not in own:
-            reason = _failure_reason(latest_critical, held[latest_critical])
-        else:
-            for holder_id in holders:
-                if run.id in priority and priority[holder_id] >= priority[run.id]:
-                    continue
-                holder = stored[holder_id]
-                other = origins[holder_id]
-                if latest_critical in own and latest_critical not in other:
-                    continue
-                if holder.critical and holder_id not in held:
-                    reason = f"Run #{holder_id} is handling a failure on a critical host."
-                    break
-                for failed_id in sorted(other - own, reverse=True):
-                    failed = stored[failed_id]
-                    if set(failed.hosts).intersection(run.hosts) or _shares_change(failed, run):
-                        reason = _failure_reason(failed_id, held[failed_id])
-                        break
-                if reason:
-                    break
-                if holder_id not in other and _shares_change(holder, run):
-                    reason = f"Run #{holder_id} is handling the failure in run #{max(other)}."
-                    break
-        yield OpenRun(
-            run, reason, tuple((stored[failed_id], host) for failed_id, host in records.get(run.id, ()))
-        )
+            return MISSING_PLAYBOOK
+        if latest_critical is not None and latest_critical not in own:
+            return _failure_reason(latest_critical, held[latest_critical])
+        for holder_id in holders:
+            if holder_id == run.id:
+                break  # The rest come after this run
+            holder, other = stored[holder_id], origins[holder_id]
+            if latest_critical in own and latest_critical not in other:
+                continue  # It waits for this run, so waiting for it too would never end
+            if holder.critical:
+                return f"Run #{holder_id} is handling a failure on a critical host."
+            for failed_id in sorted(other - own, reverse=True):
+                failed = stored[failed_id]
+                if set(failed.hosts).intersection(run.hosts) or _shares_change(failed, run):
+                    return _failure_reason(failed_id, held[failed_id])
+            if _shares_change(holder, run):
+                return f"Run #{holder_id} is handling the failure in run #{max(other)}."
+        return None
 
-
-def own_failure(run_id: int) -> str:
-    """The reason a failed run has when nothing but its own failure holds it."""
-    return f"Run #{run_id} has an open failure."
+    for run in map(_run, _open(db)):
+        failures = tuple((stored[failed_id], host) for failed_id, host in records.get(run.id, ()))
+        yield OpenRun(run, reason(run), failures)
 
 
 def _failure_reason(failed_id: int, holders: set[int]) -> str:
     if failed_id in holders:
-        return own_failure(failed_id)
+        return f"Run #{failed_id} has an open failure."
     return f"Run #{min(holders)} still has an open failure from run #{failed_id}."
 
 
@@ -372,21 +361,18 @@ class Queue:
                 old = _run(row)
                 # Removing a host or its playbook must not end the stop from its critical failure.
                 still_critical = set(critical_hosts) | set(old.critical_hosts).intersection(missing_playbooks)
-                overlap = (incoming | unchanged).intersection(old.hosts)
-                if not overlap:
-                    critical = tuple(host for host in old.hosts if host in still_critical)
-                    if critical != old.critical_hosts:
-                        db.execute(
-                            "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
-                        )
+                rest = tuple(host for host in old.hosts if host not in incoming | unchanged)
+                critical = tuple(host for host in rest if host in still_critical)
+                if rest == old.hosts:
+                    db.execute(
+                        "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
+                    )
                     continue
                 db.execute(
                     "UPDATE runs SET status = 'replaced', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                     (now, old.id),
                 )
-                rest = tuple(host for host in old.hosts if host not in overlap)
                 if rest:
-                    critical = tuple(host for host in rest if host in still_critical)
                     remainder = replace(old, hosts=rest, critical_hosts=critical)
                     links = set().union(*(failures[host] for host in rest))
                     kept = _save(db, _follow(db, remainder, links), row["position"] or old.id)
@@ -397,11 +383,7 @@ class Queue:
                 run = item.run
                 links = set().union(*(failures[host] for host in run.hosts))
                 planned = QueuedRun(
-                    playbook=run.playbook,
-                    hosts=run.hosts,
-                    policy=run.policy,
-                    reasons=run.reasons,
-                    steps=run.steps,
+                    **vars(run),
                     id=0,
                     commit=commit,
                     merge_id=merge_id,
@@ -438,9 +420,8 @@ class Queue:
                 or db.execute("SELECT 1 FROM runs WHERE status = 'running'").fetchone()
             ):
                 return None
-            ready = (_run(row) for row in _open(db) if row["status"] == "ready")
-            for item in _blockers(db, ready):
-                if item.blocking_reason is None:
+            for item in _open_runs(db):
+                if item.run.status == "ready" and item.blocking_reason is None:
                     run = item.run
                     db.execute(
                         "UPDATE runs SET status = 'running', started_at = ?, log_file = ? WHERE id = ?",
@@ -451,19 +432,17 @@ class Queue:
 
     def finish(self, run_id: int, exit_code: int | None, *, failure: str | None = None) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            run = _find(db, run_id, "running")
-            if exit_code == 0:
-                db.executemany(DEPLOYED, ((host, run.commit) for host in run.hosts))
-                _clear_failures(db, run)
-            else:
+            if exit_code != 0:
                 failure = failure or f"The playbook exited with code {exit_code}."
-            return self._finish(db, run, exit_code, failure)
+            return self._finish(db, _find(db, run_id, "running"), failure)
 
-    def _finish(
-        self, db: sqlite3.Connection, run: QueuedRun, exit_code: int | None, failure: str | None
-    ) -> QueuedRun:
-        status = "done" if exit_code == 0 else "failed"
-        if status == "failed":
+    def _finish(self, db: sqlite3.Connection, run: QueuedRun, failure: str | None) -> QueuedRun:
+        if failure is None:
+            status = "done"
+            db.executemany(DEPLOYED, ((host, run.commit) for host in run.hosts))
+            _clear_failures(db, run)
+        else:
+            status = "failed"
             db.executemany(
                 "INSERT INTO failures (failed_id, host) VALUES (?, ?)",
                 ((run.id, host) for host in run.hosts),
@@ -480,7 +459,7 @@ class Queue:
             row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
             if row is None:
                 return None
-            run = self._finish(db, _run(row), None, INTERRUPTED)
+            run = self._finish(db, _run(row), INTERRUPTED)
             previous = _find(db, run.follows) if run.follows is not None else None
             if previous is None or (previous.commit, previous.failure) != (run.commit, INTERRUPTED):
                 self._retry(db, run)
@@ -557,7 +536,7 @@ class Queue:
                 deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
                 pending=_undeployed_bases(db),
                 running=_run(running) if running is not None else None,
-                opened=tuple(_blockers(db, map(_run, _open(db)))),
+                opened=tuple(_open_runs(db)),
                 skipped=_skipped_runs(db),
             )
 

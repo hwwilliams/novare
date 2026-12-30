@@ -18,6 +18,7 @@ MODULE_PREFIXES = ("ansible.builtin.", "ansible.legacy.")
 PLAY_TASKS = ("tasks", "handlers")
 ROLE_SETTINGS = ("vars", "environment", "module_defaults")
 PLAY_SETTINGS = (*ROLE_SETTINGS, "vars_files", "vars_prompt")
+ROLE_KEYS = RoleInclude.fattributes.keys() - ROLE_SETTINGS  # what an entry in `roles` can hold
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,7 @@ def _contents(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
                         to_role,
                     )
             for entry in _role_entries(play):
-                extra = sorted(set(entry) - (set(RoleInclude.fattributes) - set(ROLE_SETTINGS)))
+                extra = sorted(entry.keys() - ROLE_KEYS)
                 if extra:
                     names = ", ".join(f"`{key}`" for key in extra)
                     yield Problem(

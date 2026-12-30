@@ -5,14 +5,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 
-from novare.queue import (
-    OpenRun,
-    PlanningProblem,
-    Queue,
-    QueuedRun,
-    QueueError,
-    own_failure,
-)
+from novare.queue import OpenRun, PlanningProblem, Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
 Say = Callable[[str], None]
@@ -57,8 +50,6 @@ def _show_open(item: OpenRun, say: Say) -> None:
     say(_line(run, state))
     if run.status == "failed":
         say(f"  {run.failure}")
-        if reason == own_failure(run.id):  # The line above already says it
-            reason = None
     if run.status == "waiting":
         for why in run.reasons:
             say(f"  {why}")
