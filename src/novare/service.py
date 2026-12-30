@@ -18,7 +18,7 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
     queue = Queue(settings.queue_file)
     with queue.service() as lock:
         say(f"Watching the {settings.branch} branch.")
-        if queue.paused():
+        if queue.snapshot().paused:
             say("The queue is paused, so nothing will deploy until you run `novare resume`.")
         messenger = Messenger(settings, say)
         said = None
@@ -56,7 +56,7 @@ def step(
         if messenger:  # Before a run, which can take an hour
             messenger.send_runs(queue)
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
-        if problem := queue.problem():
+        if problem := queue.snapshot().problem:
             return False, problem.message
         run = queue.start_next()
         if run is None:

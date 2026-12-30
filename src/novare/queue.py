@@ -125,25 +125,19 @@ class PlanningProblem:
 
 
 @dataclass(frozen=True)
-class PlanningState:
+class Snapshot:
+    """What the queue holds at one moment."""
+
+    paused: bool
     revision: int
     planned: str | None
     rewrite: str | None
     problem: PlanningProblem | None
     deployed: dict[str, str]
     pending: dict[str, str]
-    opened: tuple[OpenRun, ...]
-    skipped: dict[str, QueuedRun]
-
-
-@dataclass(frozen=True)
-class Snapshot:
-    """What the queue holds at one moment."""
-
-    paused: bool
-    problem: PlanningProblem | None
     running: QueuedRun | None
     opened: tuple[OpenRun, ...]
+    skipped: dict[str, QueuedRun]
 
 
 @contextmanager
@@ -304,6 +298,7 @@ def _save_plan(db: sqlite3.Connection, commit: str, rewrite: str | None) -> None
 
 
 def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
+    """Keep the starting commit of a new host's pending or skipped change."""
     return dict(
         db.execute(
             """SELECT host.value, runs.base FROM runs, json_each(runs.hosts) AS host
@@ -315,6 +310,7 @@ def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
 
 
 def _skipped_runs(db: sqlite3.Connection) -> dict[str, QueuedRun]:
+    """The skipped run of each host whose newest change was skipped."""
     rows = db.execute(
         """SELECT host.value AS host, max(runs.id) AS id, runs.status
            FROM runs, json_each(runs.hosts) AS host
@@ -552,14 +548,6 @@ class Queue:
         with _connect(self.path, write=True) as db:
             db.execute("UPDATE state SET paused = ?", (paused,))
 
-    def paused(self) -> bool:
-        with _connect(self.path) as db:
-            return bool(db.execute("SELECT paused FROM state").fetchone()[0])
-
-    def planned_commit(self) -> str | None:
-        with _connect(self.path) as db:
-            return db.execute("SELECT planned FROM state").fetchone()[0]
-
     def set_problem(self, commit: str, text: str, *, revision: int | None = None) -> bool:
         """Returns False when the queue changed after that revision, so nothing was saved."""
         with _connect(self.path, write=True) as db:
@@ -574,60 +562,24 @@ class Queue:
         with _connect(self.path, write=True) as db:
             db.execute("UPDATE state SET problem_commit = NULL, problem_text = NULL")
 
-    def problem(self) -> PlanningProblem | None:
-        with _connect(self.path) as db:
-            commit, text = db.execute("SELECT problem_commit, problem_text FROM state").fetchone()
-            return PlanningProblem(commit, text) if commit is not None else None
-
     def snapshot(self) -> Snapshot:
         """Read it all at once, so a run that starts meanwhile is never missed or listed twice."""
         with _connect(self.path) as db:
-            paused, commit, text = db.execute(
-                "SELECT paused, problem_commit, problem_text FROM state"
-            ).fetchone()
-            row = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
+            state = db.execute("SELECT * FROM state").fetchone()
+            commit, problem = state["problem_commit"], state["problem_text"]
+            running = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
             return Snapshot(
-                bool(paused),
-                PlanningProblem(commit, text) if commit is not None else None,
-                _run(row) if row is not None else None,
-                tuple(_blockers(db, map(_run, _open(db)))),
+                paused=bool(state["paused"]),
+                revision=state["revision"],
+                planned=state["planned"],
+                rewrite=state["rewrite"],
+                problem=PlanningProblem(commit, problem) if commit is not None else None,
+                deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
+                pending=_undeployed_bases(db),
+                running=_run(running) if running is not None else None,
+                opened=tuple(_blockers(db, map(_run, _open(db)))),
+                skipped=_skipped_runs(db),
             )
-
-    def deployed_commits(self) -> dict[str, str]:
-        with _connect(self.path) as db:
-            return dict(db.execute("SELECT host, commit_id FROM deployed").fetchall())
-
-    def undeployed_bases(self) -> dict[str, str]:
-        """Keep the starting commit of a new host's pending or skipped change."""
-        with _connect(self.path) as db:
-            return _undeployed_bases(db)
-
-    def skipped_runs(self) -> dict[str, QueuedRun]:
-        """The skipped run of each host whose newest change was skipped."""
-        with _connect(self.path) as db:
-            return _skipped_runs(db)
-
-    def planning_state(self) -> PlanningState:
-        """Read the whole planning input in one transaction."""
-        with _connect(self.path) as db:
-            revision, planned, rewrite, commit, text = db.execute(
-                "SELECT revision, planned, rewrite, problem_commit, problem_text FROM state"
-            ).fetchone()
-            return PlanningState(
-                revision,
-                planned,
-                rewrite,
-                PlanningProblem(commit, text) if commit is not None else None,
-                dict(db.execute("SELECT host, commit_id FROM deployed")),
-                _undeployed_bases(db),
-                tuple(_blockers(db, map(_run, _open(db)))),
-                _skipped_runs(db),
-            )
-
-    def get_run(self, run_id: int) -> QueuedRun | None:
-        with _connect(self.path) as db:
-            row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return _run(row) if row is not None else None
 
     def unsent(self) -> tuple[QueuedRun, ...]:
         """Each run that waits for approval or failed lately, and hasn't had that message."""
@@ -662,10 +614,6 @@ class Queue:
                 return Merge(row["id"], notes)
             except (ValueError, TypeError) as err:
                 raise QueueError("Can't read a merge in the queue.") from err
-
-    def open_runs(self) -> tuple[OpenRun, ...]:
-        with _connect(self.path) as db:
-            return tuple(_blockers(db, map(_run, _open(db))))
 
     def history(self, limit: int = 20) -> tuple[QueuedRun, ...]:
         with _connect(self.path) as db:

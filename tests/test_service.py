@@ -54,7 +54,7 @@ def test_deploys_a_merge(deploy):
         assert step(settings, queue, lock, said.append) == (False, None)
         second = change(commit, first)
         assert step(settings, queue, lock, said.append) == (True, None)
-    assert queue.deployed_commits() == {"app-01.example.com": second}
+    assert queue.snapshot().deployed == {"app-01.example.com": second}
     assert said[-1] == "Run #1 done."
     assert "second" in (settings.data / "logs" / "1.log").read_text()
 

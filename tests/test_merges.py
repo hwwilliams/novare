@@ -48,7 +48,7 @@ def put(root, **files):
 
 
 def runs(queue):
-    return [item.run for item in queue.open_runs()]
+    return [item.run for item in queue.snapshot().opened]
 
 
 def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(remote, monkeypatch):
@@ -76,8 +76,8 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(remote, monkey
     with queue.service():
         assert check_merges(settings, queue)
         assert not check_merges(settings, queue)
-    assert queue.planned_commit() == newest
-    assert queue.deployed_commits() == dict.fromkeys((WIKI, WIKI2, DNS), newest)
+    assert queue.snapshot().planned == newest
+    assert queue.snapshot().deployed == dict.fromkeys((WIKI, WIKI2, DNS), newest)
     assert queue.history() == ()
     bare = settings.data / "repo.git"
     assert git(bare, "rev-parse", "--is-bare-repository") == "true"
@@ -94,7 +94,7 @@ def test_fetch_uses_the_configured_branch_without_running_hooks(remote):
     second = save(first)
     with queue.service():
         check_merges(settings, queue)
-        assert queue.planned_commit() == first
+        assert queue.snapshot().planned == first
         bare = settings.data / "repo.git"
         hooks = bare / "hooks"
         hooks.mkdir(exist_ok=True)
@@ -103,7 +103,7 @@ def test_fetch_uses_the_configured_branch_without_running_hooks(remote):
         hook.chmod(0o700)
         git(root, "update-ref", "refs/heads/stable", second)
         assert check_merges(settings, queue)
-    assert queue.planned_commit() == second
+    assert queue.snapshot().planned == second
     assert not (bare / "hook-ran").exists()
 
 
@@ -117,7 +117,7 @@ def test_skips_intermediate_commits(remote):
         put(root, **{WIKI_TASKS: "- debug: {msg: third}"})
         third = save(second)
         assert check_merges(settings, queue)
-        assert queue.planned_commit() == third
+        assert queue.snapshot().planned == third
         assert [run.commit for run in queue.history()] == [third]
         assert not check_merges(settings, queue)
         assert queue.start_next().commit == third
@@ -144,9 +144,9 @@ def test_bad_tip_is_reported_once_until_the_branch_moves(remote, monkeypatch, un
         bad = save(first)
         assert not check_merges(settings, queue)
         assert not check_merges(settings, queue)
-        assert queue.planned_commit() == first
-        assert queue.problem().commit == bad
-        assert "novare.yml" in queue.problem().text
+        assert queue.snapshot().planned == first
+        assert queue.snapshot().problem.commit == bad
+        assert "novare.yml" in queue.snapshot().problem.text
         assert attempted.count(bad) == 1
         git(root, "update-ref", "HEAD", first)
         assert not check_merges(settings, queue)
@@ -158,8 +158,8 @@ def test_bad_tip_is_reported_once_until_the_branch_moves(remote, monkeypatch, un
         put(root, **{"novare.yml": "layout: 1"})
         fixed = save(bad)
         assert check_merges(settings, queue)
-    assert queue.planned_commit() == fixed
-    assert queue.problem() is None
+    assert queue.snapshot().planned == fixed
+    assert queue.snapshot().problem is None
 
 
 def test_each_host_uses_its_own_deployed_commit_and_notes_use_last_plan(remote, monkeypatch):
@@ -240,11 +240,11 @@ def test_keeps_an_approval_until_its_hosts_policy_changes(remote):
         put(root, **{DNS_VARS: "dns_value: new"})
         third = save(second)
         check_merges(settings, queue)
-        assert queue.get_run(approved.id) == approved
+        assert queue.find_run(approved.id) == approved
         put(root, **{POLICY: "novare_policy: auto"})
         fourth = save(third)
         check_merges(settings, queue)
-    replaced = queue.get_run(approved.id)
+    replaced = queue.find_run(approved.id)
     current = next(run for run in runs(queue) if WIKI in run.hosts)
     assert replaced.status == "replaced"
     assert (current.commit, current.policy, current.approved_by) == (fourth, "auto", None)
@@ -307,7 +307,7 @@ def test_rewritten_history_asks_and_old_commits_stay_reachable(remote):
         put(root, **{"README.md": "An unrelated change"})
         save(newest)
         check_merges(settings, queue)
-        assert queue.get_run(approved.id) == approved
+        assert queue.find_run(approved.id) == approved
         assert len(runs(queue)) == 2
     bare = settings.data / "repo.git"
     git(bare, "reflog", "expire", "--expire=now", "--all")
@@ -349,7 +349,7 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(remote, monkeyp
         put(root, **{WIKI_TASKS: "- debug: {msg: new}"})
         second = save(first)
         check_merges(settings, queue)
-        before = queue.history(), queue.deployed_commits(), queue.problem()
+        before = queue.history(), queue.snapshot().deployed, queue.snapshot().problem
         real_git = merges._run_git
 
         def timeout(root, *args, **kwargs):
@@ -362,8 +362,8 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(remote, monkeyp
         with pytest.raises(MergeError, match="took too long") as error:
             check_merges(replace(settings, repo=address), queue)
     assert "fake-password" not in str(error.value)
-    assert (queue.history(), queue.deployed_commits(), queue.problem()) == before
-    assert queue.planned_commit() == second
+    assert (queue.history(), queue.snapshot().deployed, queue.snapshot().problem) == before
+    assert queue.snapshot().planned == second
 
 
 def test_cancelled_run_for_a_removed_host_cannot_start(remote):
@@ -379,7 +379,7 @@ def test_cancelled_run_for_a_removed_host_cannot_start(remote):
         put(root, **{"inventory/hosts.yml": inventory.read_text().replace(f"{WIKI}: , ", "")})
         save(second)
         check_merges(settings, queue)
-        assert queue.get_run(original.id).status == "replaced"
+        assert queue.find_run(original.id).status == "replaced"
         assert queue.start_next().hosts == (WIKI2,)
 
 
@@ -391,7 +391,7 @@ def test_planning_error_leaves_queue_unchanged(remote, monkeypatch):
         put(root, **{DNS_VARS: "dns_value: change"})
         second = save(first)
         check_merges(settings, queue)
-        before = queue.history(), queue.deployed_commits(), queue.problem()
+        before = queue.history(), queue.snapshot().deployed, queue.snapshot().problem
         put(root, **{WIKI_TASKS: "- debug: {msg: change}"})
         save(second)
 
@@ -401,8 +401,8 @@ def test_planning_error_leaves_queue_unchanged(remote, monkeypatch):
         monkeypatch.setattr(merges, "make_plan", fail)
         with pytest.raises(CannotRead):
             check_merges(settings, queue)
-    assert (queue.history(), queue.deployed_commits(), queue.problem()) == before
-    assert queue.planned_commit() == second
+    assert (queue.history(), queue.snapshot().deployed, queue.snapshot().problem) == before
+    assert queue.snapshot().planned == second
 
 
 def test_a_skipped_change_waits_for_a_merge_that_reaches_its_host(remote):
@@ -421,7 +421,7 @@ def test_a_skipped_change_waits_for_a_merge_that_reaches_its_host(remote):
         check_merges(settings, queue)
         [run] = runs(queue)
         assert (set(run.hosts), run.policy) == ({WIKI, WIKI2}, "auto")
-        assert queue.deployed_commits()[DNS] == first
+        assert queue.snapshot().deployed[DNS] == first
 
         put(root, **{DNS_VARS: "setting: newer"})
         fourth = save(third)
@@ -435,7 +435,7 @@ def test_a_skipped_change_waits_for_a_merge_that_reaches_its_host(remote):
         save(fourth)
         check_merges(settings, queue)
         assert DNS not in {host for run in runs(queue) for host in run.hosts}
-        assert queue.deployed_commits()[DNS] == queue.planned_commit()
+        assert queue.snapshot().deployed[DNS] == queue.snapshot().planned
 
 
 def test_a_failed_host_that_was_removed_does_not_stop_other_merges(remote):
@@ -454,7 +454,7 @@ def test_a_failed_host_that_was_removed_does_not_stop_other_merges(remote):
         put(root, **{WIKI_TASKS: "- debug: {msg: changed}"})
         third = save(second)
         assert check_merges(settings, queue)
-        assert queue.planned_commit() == third
+        assert queue.snapshot().planned == third
         assert failed.id in [run.id for run in runs(queue)]
         assert WIKI in {host for run in runs(queue) for host in run.hosts}
 
@@ -486,13 +486,13 @@ def test_operator_change_during_planning_rejects_the_stale_merge(remote, monkeyp
                     operator.approve(old.id, "operator")
                 else:
                     getattr(operator, action)(old.id)
-                after_action = operator.planning_state(), operator.history()
+                after_action = operator.snapshot(), operator.history()
             return make_plan(*args)
 
         with monkeypatch.context() as patch:
             patch.setattr(merges, "make_plan", plan)
             assert not check_merges(settings, queue)
-        assert after_action == (queue.planning_state(), queue.history())
+        assert after_action == (queue.snapshot(), queue.history())
         assert check_merges(settings, queue)
         [new] = runs(queue)
         assert new.commit == third
@@ -531,7 +531,7 @@ def test_missing_playbook_blocks_failed_hosts_until_restored(remote, removed, re
         put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
         missing = save(tip)
         assert check_merges(settings, queue)
-        blocker = next(item for item in queue.open_runs() if DNS in item.run.hosts)
+        blocker = next(item for item in queue.snapshot().opened if DNS in item.run.hosts)
         assert blocker.run.id == held.id
         assert blocker.blocking_reason is not None
         assert "has no playbook" in blocker.blocking_reason
@@ -543,7 +543,7 @@ def test_missing_playbook_blocks_failed_hosts_until_restored(remote, removed, re
         while run := queue.start_next():
             assert DNS not in run.hosts
             queue.finish(run.id, 0)
-        assert queue.deployed_commits()[DNS] == first
+        assert queue.snapshot().deployed[DNS] == first
 
         if repair == "waiting":
             assert queue.skip(held.id).status == "skipped"
@@ -553,7 +553,7 @@ def test_missing_playbook_blocks_failed_hosts_until_restored(remote, removed, re
             book.write_text(before_book)
             restored = save(missing)
             assert check_merges(settings, queue)
-            assert queue.planned_commit() == restored
+            assert queue.snapshot().planned == restored
             [ready] = runs(queue)
             if ready.status == "failed":
                 ready = queue.retry(ready.id)
@@ -582,7 +582,7 @@ def test_removing_a_critical_failed_host_still_stops_every_run(remote, removed):
         put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
         save(second)
         assert check_merges(settings, queue)
-        assert queue.get_run(failed.id).critical
+        assert queue.find_run(failed.id).critical
         assert queue.start_next() is None
         queue.skip(failed.id)
         assert queue.start_next() is not None
@@ -601,7 +601,7 @@ def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(remote):
         put(root, **{f"inventory/host_vars/{WIKI}.yml": "value: later"})
         third = save(second)
         check_merges(settings, queue)
-        wiki = next(item for item in queue.open_runs() if item.run.hosts == (WIKI,))
+        wiki = next(item for item in queue.snapshot().opened if item.run.hosts == (WIKI,))
         assert wiki.run.commit == third
         assert wiki.run.merge_id != failed.merge_id
         assert wiki.blocking_reason == f"Run #{failed.id} has an open failure."
@@ -649,8 +649,8 @@ def test_kept_approval_gets_the_latest_critical_hosts(remote):
         put(root, **{f"inventory/host_vars/{WIKI}.yml": "novare_policy: ask\nnovare_critical: true"})
         third = save(second)
         assert check_merges(settings, queue)
-        assert queue.planned_commit() == third
-        assert queue.get_run(approved.id) == replace(approved, critical_hosts=(WIKI,))
+        assert queue.snapshot().planned == third
+        assert queue.find_run(approved.id) == replace(approved, critical_hosts=(WIKI,))
 
 
 def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, monkeypatch):
@@ -662,7 +662,7 @@ def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, 
         marker.unlink()
         bad = save(first)
         assert not check_merges(settings, queue)
-        assert queue.problem().commit == bad
+        assert queue.snapshot().problem.commit == bad
 
         put(root, **{"novare.yml": "layout: 1", WIKI_TASKS: "- debug: {msg: rewritten}"})
         rewritten = save(first)
@@ -675,7 +675,7 @@ def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, 
         with monkeypatch.context() as patch:
             patch.setattr(merges, "make_plan", interrupted)
             assert not check_merges(settings, queue)
-        assert queue.problem().commit == bad
+        assert queue.snapshot().problem.commit == bad
         assert check_merges(settings, queue)
         [run] = runs(queue)
         assert (run.commit, run.status) == (rewritten, "waiting")
@@ -685,7 +685,7 @@ def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, 
         put(root, **{DNS_VARS: "value: unrelated"})
         save(rewritten)
         assert check_merges(settings, queue)
-        assert queue.get_run(run.id).approved_by == "operator"
+        assert queue.find_run(run.id).approved_by == "operator"
         other = next(run for run in runs(queue) if DNS in run.hosts)
         assert other.status == "ready"
 
@@ -724,7 +724,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
         check_merges(settings, queue)
         put(root, **{WIKI_TASKS: "- debug: {msg: new}"})
         second = save(first)
-        before = queue.planning_state(), queue.history()
+        before = queue.snapshot(), queue.history()
         for failure in ("timeout", "git", "blob", "write", "marker", "inventory", "stat"):
             with monkeypatch.context() as patch:
                 patch.setattr(commits, "_run_git", run_git)
@@ -733,7 +733,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
                 error = GitReadError if failure in ("timeout", "git", "blob") else OSError
                 with pytest.raises(error):
                     check_merges(settings, queue)
-            assert (queue.planning_state(), queue.history()) == before
+            assert (queue.snapshot(), queue.history()) == before
         assert check_merges(settings, queue)
         assert runs(queue)[0].commit == second
 
@@ -776,7 +776,7 @@ def test_empty_clone_does_not_use_an_outer_bare_repo(remote):
     with queue.service(), pytest.raises(MergeError, match="Can't open Novare's Git repo"):
         check_merges(settings, queue)
     assert git(outer, "for-each-ref") == ""
-    assert queue.planned_commit() is None
+    assert queue.snapshot().planned is None
 
 
 def test_new_queue_plans_while_paused_and_stays_enabled_after_reopening(remote):
@@ -784,15 +784,15 @@ def test_new_queue_plans_while_paused_and_stays_enabled_after_reopening(remote):
     queue = Queue(settings.data / "fresh.db")
     first = save()
     with queue.service():
-        assert Queue(queue.path).paused()
+        assert Queue(queue.path).snapshot().paused
         assert check_merges(settings, queue)
         put(root, **{WIKI_TASKS: "- debug: {msg: changed}"})
         newest = save(first)
         assert check_merges(settings, queue)
-        assert queue.planned_commit() == newest
+        assert queue.snapshot().planned == newest
         assert queue.start_next() is None
         Queue(queue.path).set_paused(False)
-        assert not Queue(queue.path).paused()
+        assert not Queue(queue.path).snapshot().paused
         assert queue.start_next().commit == newest
 
 
@@ -833,7 +833,7 @@ def test_seeded_merges_and_operator_actions(history):
         )
         commit = save(parent)
         versions[commit] = {host: values[host] if host in present else None for host in values}
-        assert check_merges(settings, queue), queue.problem()
+        assert check_merges(settings, queue), queue.snapshot().problem
         return commit
 
     permissions, succeeded, action_taken = set(), set(), set()
@@ -843,7 +843,7 @@ def test_seeded_merges_and_operator_actions(history):
         nonlocal deployed
         opened = [host for run in runs(queue) for host in run.hosts]
         assert len(opened) == len(set(opened))
-        next_deployed = queue.deployed_commits()
+        next_deployed = queue.snapshot().deployed
         assert deployed.keys() <= next_deployed.keys()
         for host, before in deployed.items():
             after = next_deployed[host]
