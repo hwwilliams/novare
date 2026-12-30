@@ -5,37 +5,44 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 
-from novare.queue import MISSING_PLAYBOOK, OpenRun, Queue, QueuedRun, QueueError
+from novare.queue import (
+    OpenRun,
+    PlanningProblem,
+    Queue,
+    QueuedRun,
+    QueueError,
+    own_failure,
+)
 from novare.settings import Settings
 
 Say = Callable[[str], None]
 LATER = "`novare serve` starts it when its turn comes."
 
 
-def open_queue(settings: Settings) -> Queue:
-    """Open the service's queue. Creating one here would hide a wrong settings file."""
-    path = settings.queue_file
-    if not path.exists():
-        raise QueueError(f"There's no queue at {path}. Start `novare serve` with these settings first.")
-    return Queue(path)
-
-
 def status(queue: Queue, say: Say) -> None:
-    if queue.paused():
+    now = queue.snapshot()
+    if now.paused:
         say("Paused: nothing new starts until you run `novare resume`.")
     else:
         say("Deploys are on.")
-    if problem := queue.problem():
-        say(problem.message)
-    running = queue.running_run()
-    opened = queue.open_runs()
-    if running is None and not opened:
+    if now.problem:
+        _show_problem(now.problem, say)
+    if now.running is None and not now.opened:
         say("Nothing is queued.")
         return
-    if running is not None:
-        say(f"\n{_line(running, 'running')}")
-    for item in opened:
+    if now.running is not None:
+        say("")
+        say(_line(now.running, "running"))
+    for item in now.opened:
         _show_open(item, say)
+
+
+def _show_problem(problem: PlanningProblem, say: Say) -> None:
+    # Indented, so a line from the repo can't pass for one of Novare's.
+    first, *rest = problem.message.split("\n")
+    say(first)
+    for line in rest:
+        say(f"  {line}")
 
 
 def _show_open(item: OpenRun, say: Say) -> None:
@@ -46,13 +53,12 @@ def _show_open(item: OpenRun, say: Say) -> None:
         state = "held"
     else:
         state = run.status
-    say(f"\n{_line(run, state)}")
+    say("")
+    say(_line(run, state))
     if run.status == "failed":
         say(f"  {run.failure}")
-        # A failed run always blocks on its own failure, which the line above already says.
-        if reason == MISSING_PLAYBOOK:
-            say(f"  {reason}")
-        return
+        if reason == own_failure(run.id):  # The line above already says it
+            reason = None
     if run.status == "waiting":
         for why in run.reasons:
             say(f"  {why}")
@@ -75,6 +81,9 @@ def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
         say,
     )
     _show_list("Changed files", run.paths, say)
+    if merge := queue.get_merge(run.merge_id):
+        notes = [f"{note.path}: {note.reason}" for note in merge.notes]
+        _show_list("Also changed by this merge, and tied to no run", notes, say)
     if run.approved_by:
         say(f"Approved by {run.approved_by} at {_time(run.approved_at)}")
     if run.started_at:
@@ -113,7 +122,8 @@ def log(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
                 say(line.removesuffix("\n"))
     except FileNotFoundError:
         raise QueueError(
-            f"There's no output for run #{run.id}. Novare keeps it for {settings.keep_logs_days} days."
+            f"There's no output for run #{run.id}. It failed before writing any, or it's more than "
+            f"{settings.keep_logs_days} days old."
         ) from None
 
 
@@ -138,22 +148,34 @@ def skip(queue: Queue, run_id: int, say: Say) -> None:
 def pause(queue: Queue, say: Say) -> None:
     queue.set_paused(True)
     say("Paused. Nothing new starts until you run `novare resume`.")
-    if running := queue.running_run():
+    try:
+        running = queue.snapshot().running
+    except QueueError as err:
+        say(f"Can't check whether a run is in progress. {err}")
+        return
+    if running:
         say(f"Run #{running.id} is still running, and will finish.")
 
 
 def resume(queue: Queue, say: Say) -> None:
     queue.set_paused(False)
-    status(queue, say)
+    try:
+        status(queue, say)
+    except QueueError as err:
+        say(f"Deploys are on, but the queue can't be listed. {err}")
 
 
 def _when_it_starts(queue: Queue, run_id: int) -> str:
-    """Say what still stands between a ready run and its start."""
-    if queue.paused():
+    """Say what still stands between a ready run and its start. The change is already saved."""
+    try:
+        now = queue.snapshot()
+    except QueueError:
+        return "`novare status` shows when it can start."
+    if now.paused:
         return "It starts after `novare resume`."
-    if problem := queue.problem():
-        return f"It's held until {_short(problem.commit)} is fixed."
-    for item in queue.open_runs():
+    if now.problem:
+        return f"It's held until {_short(now.problem.commit)} is fixed."
+    for item in now.opened:
         if item.run.id == run_id and item.blocking_reason:
             return f"It's held: {item.blocking_reason}"
     return LATER

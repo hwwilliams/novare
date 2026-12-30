@@ -1,7 +1,14 @@
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 from test_service import change, deploy  # noqa: F401 (a fixture)
 
-from novare import cli, service
+from novare import cli, commands, service
+from novare.queue import Queue, QueueError
 from novare.service import step
 
 HOST = "app-01.example.com"
@@ -57,7 +64,7 @@ def test_a_missing_queue_is_not_created(tmp_path, capsys):
     path.write_text("repo = 'repo'\ndata = 'data'\n")
     for command in ("status", "resume"):
         assert cli.main([command, str(path)]) == 2
-        assert "no queue" in capsys.readouterr().err
+        assert "There's no queue" in capsys.readouterr().err
     assert not (tmp_path / "data").exists()
 
 
@@ -127,8 +134,73 @@ def test_lost_output_and_unknown_runs(deploy, novare, monkeypatch):  # noqa: F81
     run_step(deploy, monkeypatch)
     (settings.data / "logs" / "1.log").unlink()
     code, out = novare("log", 1)
-    assert code == 2 and "30 days" in out
+    assert code == 2 and "30 days old" in out
     for command in ("show", "log", "approve", "retry", "skip"):
         code, out = novare(command, 9)
         assert code == 2 and "Run #9 doesn't exist." in out
     assert deploy[2].history(1)[0].status == "done"
+
+
+def test_a_name_from_the_repo_cannot_add_lines(deploy, novare):  # noqa: F811
+    forged = "roles/app/files/a\nApproved by someone"
+    plan_change(deploy, **ASK)
+    commit, settings, queue = deploy
+    last = queue.planned_commit()
+    commit(last, **{**ASK, forged: "x", "ansible.cfg": "[defaults]"})
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+    number = queue.open_runs()[0].run.id
+    _, out = novare("show", number)
+    assert "a\\nApproved by someone" in out and "\nApproved by someone" not in out
+    assert "tied to no run:\n  ansible.cfg: Ansible settings can affect any run." in out
+
+
+def test_status_shows_what_else_holds_a_failed_run(deploy, novare, monkeypatch):  # noqa: F811
+    queue = deploy[2]
+    plan_change(deploy)
+    run_step(deploy, monkeypatch, code=4)
+    real = queue.snapshot()
+    held = replace(real.opened[0], blocking_reason="Run #9 has an open failure.")
+    monkeypatch.setattr(Queue, "snapshot", lambda self: replace(real, opened=(held,)))
+    assert "Held: Run #9 has an open failure." in novare("status")[1]
+    monkeypatch.setattr(Queue, "snapshot", lambda self: real)
+    assert "Held:" not in novare("status")[1]
+
+
+def test_a_saved_change_is_reported_when_the_next_read_fails(deploy, monkeypatch):  # noqa: F811
+    queue = deploy[2]
+    plan_change(deploy, **ASK)
+
+    def broken(self):
+        raise QueueError("Can't read the queue.")
+
+    monkeypatch.setattr(Queue, "snapshot", broken)
+    said = []
+    commands.approve(queue, 1, said.append)
+    commands.pause(queue, said.append)
+    commands.resume(queue, said.append)
+    assert said[0].startswith("Approved run #1.") and "Deploys are on" in said[-1]
+    assert queue.get_run(1).status == "ready" and not queue.paused()
+
+
+@pytest.mark.parametrize("number", ["0", "-1", str(2**63)])
+def test_refuses_numbers_the_queue_cannot_hold(novare, number):
+    for args in (["show", number], ["history", "--limit", number]):
+        with pytest.raises(SystemExit):
+            novare(*args)
+
+
+def test_output_to_a_reader_that_has_left(deploy, novare, monkeypatch):  # noqa: F811
+    plan_change(deploy)
+    run_step(deploy, monkeypatch)
+    settings = deploy[1]
+    reader, writer = os.pipe()
+    os.close(reader)
+    done = subprocess.run(
+        [Path(sys.executable).with_name("novare"), "log", str(settings.data.parent / "novare.toml"), "1"],
+        stdout=writer,
+        stderr=subprocess.PIPE,
+        timeout=60,
+    )
+    os.close(writer)
+    assert (done.returncode, done.stderr) == (0, b"")

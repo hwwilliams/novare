@@ -12,7 +12,7 @@ from novare.changes import find_changes
 from novare.check import Problem, check
 from novare.commits import GitReadError, read_commits
 from novare.plan import make_plan
-from novare.queue import QueueError
+from novare.queue import Queue, QueueError
 from novare.repo import CannotRead, Repo
 from novare.service import serve
 from novare.settings import SettingsError, load_settings
@@ -54,16 +54,16 @@ def _add_queue_commands(commands: argparse._SubParsersAction) -> None:
         command = commands.add_parser(name, help=help)
         command.add_argument("settings", type=Path, help="the settings file that `novare serve` uses")
         if takes_run:
-            command.add_argument("number", type=int, metavar="RUN", help="the run's number")
+            command.add_argument("number", type=_count, metavar="RUN", help="the run's number")
         command.set_defaults(run=run_queue_command, action=action)
         return command
 
     q = queue_commands
-    add("status", "show what's queued and why it waits", lambda s, queue, o: q.status(queue, _say))
+    add("status", "show what's queued and why it waits", lambda s, queue, o: q.status(queue, _print_line))
     add(
         "show",
         "show one run's hosts, reasons and changes",
-        lambda s, queue, o: q.show(s, queue, o.number, _say),
+        lambda s, queue, o: q.show(s, queue, o.number, _print_line),
         takes_run=True,
     )
     add(
@@ -72,34 +72,43 @@ def _add_queue_commands(commands: argparse._SubParsersAction) -> None:
         lambda s, queue, o: q.log(s, queue, o.number, _print_output),
         takes_run=True,
     )
-    command = add("history", "list recent runs", lambda s, queue, o: q.history(queue, o.limit, _say))
-    command.add_argument("--limit", type=int, default=20, help="how many runs (default: 20)")
+    command = add("history", "list recent runs", lambda s, queue, o: q.history(queue, o.limit, _print_line))
+    command.add_argument("--limit", type=_count, default=20, help="how many runs (default: 20)")
     add(
         "approve",
         "let a waiting run start",
-        lambda s, queue, o: q.approve(queue, o.number, _say),
+        lambda s, queue, o: q.approve(queue, o.number, _print_line),
         takes_run=True,
     )
     add(
         "retry",
         "run a failed run again",
-        lambda s, queue, o: q.retry(queue, o.number, _say),
+        lambda s, queue, o: q.retry(queue, o.number, _print_line),
         takes_run=True,
     )
     add(
         "skip",
         "drop a run that hasn't succeeded",
-        lambda s, queue, o: q.skip(queue, o.number, _say),
+        lambda s, queue, o: q.skip(queue, o.number, _print_line),
         takes_run=True,
     )
-    add("pause", "start no more runs", lambda s, queue, o: q.pause(queue, _say))
-    add("resume", "let runs start again", lambda s, queue, o: q.resume(queue, _say))
+    add("pause", "start no more runs", lambda s, queue, o: q.pause(queue, _print_line))
+    add("resume", "let runs start again", lambda s, queue, o: q.resume(queue, _print_line))
+
+
+def _count(text: str) -> int:
+    """A whole number from 1 up that SQLite can hold."""
+    number = int(text)
+    if not 0 < number < 2**63:
+        raise argparse.ArgumentTypeError(f"{text} isn't a number from 1 up")
+    return number
 
 
 def run_queue_command(options: argparse.Namespace) -> int:
     settings = load_settings(options.settings)
     try:
-        options.action(settings, queue_commands.open_queue(settings), options)
+        options.action(settings, Queue(settings.queue_file, create=False), options)
+        sys.stdout.flush()  # Or a closed reader is only noticed at exit
     except BrokenPipeError:  # The reader, such as `head`, has all it wants
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return 0
@@ -139,6 +148,11 @@ def _interrupt(number, frame) -> None:
 
 def _say(message: str) -> None:
     print("\n".join(map(_plain, message.split("\n"))), flush=True)
+
+
+def _print_line(message: str) -> None:
+    """One line, so a line break in a name from the repo can't start another."""
+    print(_plain(message))
 
 
 def _print_output(line: str) -> None:
