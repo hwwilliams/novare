@@ -75,7 +75,7 @@ def test_resume_then_pause(deploy, novare, monkeypatch):  # noqa: F811
     _, out = novare("status")
     assert "Paused" in out and f"#1 ready: playbooks/app.yml on {HOST} ({second[:12]})" in out
     code, out = novare("resume")
-    assert code == 0 and not queue.snapshot().paused and "Deploys are on." in out and "#1 ready" in out
+    assert code == 0 and not queue.snapshot().paused and "Not paused:" in out and "#1 ready" in out
     run_step(deploy, monkeypatch)
     assert "Nothing is queued." in novare("status")[1]
     assert f"#1 done: playbooks/app.yml on {HOST}" in novare("history")[1]
@@ -93,7 +93,7 @@ def test_approves_a_waiting_run(deploy, novare, monkeypatch):  # noqa: F811
     assert run_step(deploy, monkeypatch) == (False, None)
     monkeypatch.setattr("getpass.getuser", lambda: "operator")
     code, out = novare("approve", 1)
-    assert code == 0 and out.startswith("Approved run #1.\nDeploys are on.") and "#1 ready" in out
+    assert code == 0 and out.startswith("Approved run #1.\nNot paused:") and "#1 ready" in out
     assert queue.find_run(1).approved_by == "operator"
     assert "Approved by operator" in novare("show", 1)[1]
     code, out = novare("approve", 1)

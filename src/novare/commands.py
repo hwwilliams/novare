@@ -13,7 +13,7 @@ def status(queue: Queue) -> None:
     if now.paused:
         say("Paused: nothing new starts until you run `novare resume`.")
     else:
-        say("Deploys are on.")
+        say("Not paused: `novare serve` starts what's ready.")
     if now.problem:
         title, *lines = now.problem.message.split("\n")
         say(title)
