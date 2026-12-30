@@ -72,8 +72,8 @@ def _checkout(root: Path, commit: str, folder: Path) -> None:
 
 def _environment(settings: Settings, folder: Path, ansible: Callable[..., int]) -> dict[str, str]:
     """The service's own environment, pointed at the repo's settings and its requirements."""
-    env = dict(USER_ENVIRONMENT)
-    env |= {"ANSIBLE_RETRY_FILES_ENABLED": "0", "ANSIBLE_NOCOLOR": "1", "PYTHONUNBUFFERED": "1"}
+    # Unbuffered, so the log shows each result while the playbook still runs.
+    env = USER_ENVIRONMENT | {"PYTHONUNBUFFERED": "1"}
     # Read the inventory as planning did. A run that finds no hosts would otherwise pass.
     env |= {"ANSIBLE_INVENTORY_ENABLED": "yaml", "ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED": "1"}
     config = folder / "ansible.cfg"
@@ -117,7 +117,6 @@ def _install(settings: Settings, folder: Path, env: dict[str, str], ansible: Cal
 def _ansible(
     args: list[str], folder: Path, env: dict[str, str], log: IO[str], deadline: float, lock: int
 ) -> int:
-    log.flush()
     # -P keeps the repo's files from shadowing Python modules.
     process = subprocess.Popen(
         [sys.executable, "-P", "-m", "ansible", *args],
