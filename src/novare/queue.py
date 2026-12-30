@@ -17,7 +17,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 3
+VERSION = 4
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -50,7 +50,12 @@ CREATE TABLE failures (
     PRIMARY KEY (failed_id, host)
 );
 CREATE INDEX failure_holder ON failures (holder_id);
+CREATE TABLE sent (
+    run_id INTEGER NOT NULL REFERENCES runs, kind TEXT NOT NULL, PRIMARY KEY (run_id, kind)
+);
 """
+# An older failure isn't news, such as when messages are first turned on.
+NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare stopped during this run."
 MISSING_PLAYBOOK = "A host with an open failure has no playbook at the latest planned commit."
 DEPLOYED = """
@@ -383,7 +388,7 @@ class Queue:
         with _connect(self.path) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
             if (
-                not {"state", "merges", "deployed", "runs", "failures"} <= tables
+                not {"state", "merges", "deployed", "runs", "failures", "sent"} <= tables
                 or db.execute("SELECT id FROM state WHERE id = 1").fetchone() is None
                 or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"
                 or db.execute("PRAGMA foreign_key_check").fetchone() is not None
@@ -744,6 +749,26 @@ class Queue:
         with _connect(self.path) as db:
             row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return _run(row) if row is not None else None
+
+    def unsent(self) -> tuple[tuple[str, QueuedRun], ...]:
+        """Each run that waits for approval or failed lately, and hasn't had that message."""
+        with _connect(self.path) as db:
+            rows = db.execute(
+                """SELECT CASE WHEN status = 'waiting' THEN 'approval' ELSE 'failure' END AS kind, id
+                   FROM runs
+                   WHERE (status = 'waiting'
+                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL
+                              AND failure_origin IS NULL AND ended_at >= ?))
+                   AND NOT EXISTS (SELECT 1 FROM sent WHERE run_id = runs.id AND sent.kind =
+                       CASE WHEN runs.status = 'waiting' THEN 'approval' ELSE 'failure' END)
+                   ORDER BY id""",
+                (self._clock() - NEWS_FOR,),
+            ).fetchall()
+            return tuple((row["kind"], _find(db, row["id"])) for row in rows)
+
+    def mark_sent(self, run_id: int, kind: str) -> None:
+        with _connect(self.path, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO sent VALUES (?, ?)", (run_id, kind))
 
     def find_run(self, run_id: int) -> QueuedRun:
         with _connect(self.path) as db:

@@ -90,3 +90,21 @@ def test_deploy_settings(tmp_path):
         5,
         2,
     )
+
+
+def test_reads_the_telegram_settings(tmp_path):
+    path = tmp_path / "novare.toml"
+    path.write_text("repo='repo'\ndata='data'\ntelegram_token_file='token'\ntelegram_chat_id=-100\n")
+    settings = load_settings(path)
+    assert (settings.telegram_token_file, settings.telegram_chat_id) == (tmp_path / "token", "-100")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["telegram_chat_id=1", "telegram_token_file='token'", "telegram_token_file='t'\ntelegram_chat_id='x y'"],
+)
+def test_refuses_half_or_wrong_telegram_settings(tmp_path, extra):
+    path = tmp_path / "novare.toml"
+    path.write_text(f"repo='repo'\ndata='data'\n{extra}\n")
+    with pytest.raises(SettingsError, match="telegram"):
+        load_settings(path)
