@@ -659,19 +659,63 @@ def test_kept_approval_gets_the_latest_critical_hosts(remote):
         assert queue.find_run(approved.id) == replace(approved, critical_hosts=(WIKI,))
 
 
-def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, monkeypatch):
+@pytest.mark.parametrize("back", [False, True])
+def test_dropping_a_commit_that_was_never_planned_does_not_ask(remote, back):
     root, save, settings, queue = remote
     first = save()
     with queue.service():
         check_merges(settings, queue)
-        marker = root / "novare.yml"
-        marker.unlink()
+        (root / "novare.yml").unlink()
+        save(first)
+        assert not check_merges(settings, queue)  # Broken, so it's never planned
+        if back:
+            git(root, "update-ref", "HEAD", first)
+            assert not check_merges(settings, queue)
+        put(root, **{"novare.yml": "layout: 1", DNS_VARS: "value: new"})
+        save(first)
+        assert check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("ready", ())
+
+
+@pytest.mark.parametrize("rewrite", ["amend", "drop", "another branch"])
+def test_a_rewrite_of_a_planned_commit_asks(remote, rewrite):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "value: planned"})
+        planned = save(first)
+        check_merges(settings, queue)
+        queue.finish(queue.start_next().id, 0)
+        put(root, **{DNS_VARS: "value: rewritten"})
+        if rewrite == "amend":
+            save(first)
+        elif rewrite == "drop":
+            git(root, "update-ref", "HEAD", first)
+        else:
+            git(root, "update-ref", "refs/heads/other", save(first))
+            git(root, "update-ref", "HEAD", planned)
+            settings = replace(settings, branch="other")
+        assert check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("waiting", (REWRITTEN,))
+
+
+def test_a_rewrite_is_still_found_after_a_failed_save_and_a_restart(remote, monkeypatch):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "value: planned"})
+        save(first)
+        check_merges(settings, queue)
+        queue.finish(queue.start_next().id, 0)
+        (root / "novare.yml").unlink()
         bad = save(first)
         assert not check_merges(settings, queue)
-        assert queue.snapshot().problem.commit == bad
-
-        put(root, **{"novare.yml": "layout: 1", WIKI_TASKS: "- debug: {msg: rewritten}"})
-        rewritten = save(first)
+        put(root, **{"novare.yml": "layout: 1", DNS_VARS: "value: rewritten"})
+        save(bad)  # An ordinary push on top of the rewrite
         plan = merges.make_plan
 
         def interrupted(*args):
@@ -681,19 +725,11 @@ def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, 
         with monkeypatch.context() as patch:
             patch.setattr(merges, "make_plan", interrupted)
             assert not check_merges(settings, queue)
-        assert queue.snapshot().problem.commit == bad
+    queue = Queue(queue.path)
+    with queue.service():
         assert check_merges(settings, queue)
-        [run] = runs(queue)
-        assert (run.commit, run.status) == (rewritten, "waiting")
-        assert REWRITTEN in run.reasons
-        queue.approve(run.id, "operator")
-
-        put(root, **{DNS_VARS: "value: unrelated"})
-        save(rewritten)
-        assert check_merges(settings, queue)
-        assert queue.find_run(run.id).approved_by == "operator"
-        other = next(run for run in runs(queue) if DNS in run.hosts)
-        assert other.status == "ready"
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("waiting", (REWRITTEN,))
 
 
 def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monkeypatch):

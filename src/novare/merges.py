@@ -17,19 +17,16 @@ from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
 BRANCH_REF = "refs/novare/branch"
-FETCH_REF = "refs/novare/fetched"
-REWRITE_REF = "refs/novare/rewrite"
 REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
 SERIAL = "This playbook uses serial and one of its runs needs approval."
 
 
-def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
+def _fetch(settings: Settings) -> tuple[Path, str]:
     root = settings.data / "repo.git"
-    error = "Can't open Novare's Git repo."
     if not (root / "objects").exists():  # Also finishes one that was cut short
-        run_git(root, "init", "--bare", "--template=", error=error)
+        run_git(root, "init", "--bare", "--template=", error="Can't open Novare's Git repo.")
 
     ssh = "ssh -o BatchMode=yes"
     if settings.ssh_key is not None:
@@ -45,7 +42,7 @@ def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
         "--no-auto-maintenance",
         "--",
         settings.repo,
-        f"refs/heads/{settings.branch}:{FETCH_REF}",
+        f"refs/heads/{settings.branch}:{BRANCH_REF}",
         error="Can't fetch the branch.",
         env={
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
@@ -55,33 +52,14 @@ def _fetch(settings: Settings) -> tuple[Path, str, str, str | None]:
             "SSH_ASKPASS": "/bin/false",
         },
     )
-    refs = run_git(
-        root,
-        "for-each-ref",
-        "--format=%(refname) %(objectname)",
-        BRANCH_REF,
-        FETCH_REF,
-        REWRITE_REF,
-        error="Can't read the branch tip.",
-    )
-    saved = dict(line.split() for line in refs.decode().splitlines())
-    previous, tip, rewrite = saved.get(BRANCH_REF, ""), saved[FETCH_REF], saved.get(REWRITE_REF)
-    if tip != previous:
-        commands = [f"update {BRANCH_REF} {tip}"]
-        if previous and _rewritten(root, previous):
-            # Link this rewrite to the previous one so a saved plan can identify it.
-            record = f"{rewrite or ''} {previous} {tip}\n".encode()
-            rewrite = run_git(root, "hash-object", "-w", "--stdin", stdin=record, error=error)
-            rewrite = rewrite.decode().strip()
-            commands.append(f"update {REWRITE_REF} {rewrite}")
-        run_git(root, "update-ref", "--stdin", stdin=("\n".join(commands) + "\n").encode(), error=error)
-    return root, previous, tip, rewrite
+    tip = run_git(root, "rev-parse", "--verify", BRANCH_REF, error="Can't read the branch tip.")
+    return root, tip.decode().strip()
 
 
-def _rewritten(root: Path, before: str) -> bool:
-    """Whether the history of the fetched tip has lost this commit."""
+def _rewritten(root: Path, commit: str) -> bool:
+    """Whether the fetched branch no longer holds this commit."""
     return not run_git(
-        root, "for-each-ref", f"--contains={before}", FETCH_REF, error="Can't read the branch history."
+        root, "for-each-ref", f"--contains={commit}", BRANCH_REF, error="Can't read the branch history."
     )
 
 
@@ -102,7 +80,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
     Returns None when the queue changed during planning, so the newest commit still isn't planned.
     """
     state = queue.snapshot()
-    root, previous, tip, rewrite = _fetch(settings)
+    root, tip = _fetch(settings)
     planned, problem, opened = state.planned, state.problem, state.opened
     # A host that moved past the skipped run's base no longer has the change waiting.
     skipped = {
@@ -114,7 +92,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
         if problem is not None:  # The branch went back to the commit that's already planned
             queue.clear_problem()
         return False
-    if tip == previous and problem is not None and tip == problem.commit:
+    if problem is not None and tip == problem.commit:
         return False
 
     with ExitStack() as files:
@@ -129,7 +107,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
             hosts = tuple(repo.inventory.hosts)
             if planned is not None:
                 critical = _critical(repo)
-                rewritten = rewrite != state.rewrite or (previous != planned and _rewritten(root, planned))
+                rewritten = _rewritten(root, planned)
                 runs, unchanged, notes = _plan(
                     root, repo, planned, tip, state.pending | state.deployed, opened, skipped, rewritten
                 )
@@ -137,7 +115,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
     if trouble:
         return False if queue.set_problem(tip, trouble, revision=state.revision) else None
     if planned is None:
-        queue.set_first_commit(tip, hosts, rewrite=rewrite)
+        queue.set_first_commit(tip, hosts)
         return True
     saved = queue.add_merge(
         tip,
@@ -146,7 +124,6 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
         critical_hosts=critical,
         unchanged_hosts=unchanged,
         revision=state.revision,
-        rewrite=rewrite,
         ask_kept=REWRITTEN if rewritten else None,  # Their commits may have left the branch
     )
     return saved or None

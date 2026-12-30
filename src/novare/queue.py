@@ -19,7 +19,7 @@ OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
     id INTEGER PRIMARY KEY CHECK (id = 1), planned TEXT, paused INTEGER NOT NULL DEFAULT 1,
-    revision INTEGER NOT NULL DEFAULT 0, rewrite TEXT, problem_commit TEXT, problem_text TEXT
+    revision INTEGER NOT NULL DEFAULT 0, problem_commit TEXT, problem_text TEXT
 );
 INSERT INTO state (id) VALUES (1);
 CREATE TABLE merges (id INTEGER PRIMARY KEY, notes TEXT NOT NULL);
@@ -121,7 +121,6 @@ class Snapshot:
     paused: bool
     revision: int
     planned: str | None
-    rewrite: str | None
     problem: PlanningProblem | None
     deployed: dict[str, str]
     pending: dict[str, str]
@@ -259,11 +258,8 @@ def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
     db.executemany("DELETE FROM failures WHERE host = ?", ((host,) for host in run.hosts))
 
 
-def _save_plan(db: sqlite3.Connection, commit: str, rewrite: str | None) -> None:
-    db.execute(
-        "UPDATE state SET planned = ?, rewrite = ?, problem_commit = NULL, problem_text = NULL",
-        (commit, rewrite),
-    )
+def _save_plan(db: sqlite3.Connection, commit: str) -> None:
+    db.execute("UPDATE state SET planned = ?, problem_commit = NULL, problem_text = NULL", (commit,))
 
 
 def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
@@ -319,10 +315,10 @@ class Queue:
                 raise QueueError("Another service holds the queue lock.") from err
             yield file.fileno()
 
-    def set_first_commit(self, commit: str, hosts: Iterable[str], *, rewrite: str | None = None) -> None:
+    def set_first_commit(self, commit: str, hosts: Iterable[str]) -> None:
         with _connect(self.path, write=True) as db:
             db.executemany(DEPLOYED, ((host, commit) for host in hosts))
-            _save_plan(db, commit, rewrite)
+            _save_plan(db, commit)
 
     def add_merge(
         self,
@@ -333,7 +329,6 @@ class Queue:
         critical_hosts: Collection[str] = (),
         unchanged_hosts: Iterable[str] = (),
         revision: int | None = None,
-        rewrite: str | None = None,
         ask_kept: str | None = None,
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
@@ -405,7 +400,7 @@ class Queue:
                 _save(db, _follow(db, planned, links))
 
             db.executemany(DEPLOYED, ((host, commit) for host in unchanged))
-            _save_plan(db, commit, rewrite)
+            _save_plan(db, commit)
             return True
 
     def approve(self, run_id: int, who: str) -> QueuedRun:
@@ -529,7 +524,6 @@ class Queue:
                 paused=bool(state["paused"]),
                 revision=state["revision"],
                 planned=state["planned"],
-                rewrite=state["rewrite"],
                 problem=PlanningProblem(commit, problem) if commit is not None else None,
                 deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
                 pending=_undeployed_bases(db),
