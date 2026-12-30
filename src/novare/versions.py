@@ -112,8 +112,10 @@ def _images(repo: Repo, path: str) -> dict[tuple, str]:
         if task or len(IMAGE_KEY.findall(content)) != len(found):
             raise
         return {(index,): match[2].strip() for index, match in enumerate(found)}
-    images = {place: _literal(item["image"]) for place, item in mappings(value) if "image" in item}
+    images = {}
     for place, item in mappings(value):
+        if "image" in item:
+            images[place] = _literal(item["image"])
         for key in ("docker_container", "community.docker.docker_container"):
             args = item.get(key)
             if isinstance(args, str) and "image" in (options := parse_kv(args)):
