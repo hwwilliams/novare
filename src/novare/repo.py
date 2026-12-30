@@ -13,6 +13,7 @@ from ansible.inventory.manager import IGNORED, InventoryManager
 from ansible.parsing.dataloader import DataLoader
 from ansible.parsing.vault import EncryptedString, is_encrypted
 from ansible.playbook.role.requirement import RoleRequirement
+from ansible.template import trust_as_template
 from ansible.utils.display import Display
 
 PLAY_LISTS = {"roles": (str, dict), "pre_tasks": (dict,), "post_tasks": (dict,)}
@@ -26,54 +27,37 @@ class CannotRead(Exception):
         self.path, self.encrypted = str(path), encrypted
 
 
-class _Loader(DataLoader):
-    def __init__(self, root: Path):
-        super().__init__()
-        self.root = root
-        self.io_error: OSError | None = None
-
-    def path_dwim(self, given: str) -> str:
-        # DataLoader normally expands environment variables in file names.
-        path = (self.root / given).resolve()
-        if not path.is_relative_to(self.root):
-            raise CannotRead(given, "points outside the repo")
-        return str(path)
-
-    def get_text_file_contents(self, file_name: str, encoding: str | None = None) -> str:
-        try:
-            data = Path(self.path_dwim(file_name)).read_bytes()
-            if is_encrypted(data):
-                raise CannotRead(file_name, "is encrypted", encrypted=True)
-            return data.decode(encoding or "utf-8")
-        except OSError as err:
-            # Ansible's inventory parser can turn this into a warning.
-            self.io_error = err
-            raise
-        except UnicodeError as err:
-            raise CannotRead(file_name, f"can't be read ({_reason(err)})") from err
-
-
 class Repo:
     def __init__(self, root: Path):
         if not S_ISDIR(_mode(root)):
             raise CannotRead(root, "isn't a folder")
         self.root = root.resolve()
-        self._loader = _Loader(self.root)
+        self._loader = DataLoader()
+        self._loaded: dict[str, Any] = {}
 
     def load(self, path: str) -> Any:
-        """A YAML file's content. Encrypted values stay encrypted."""
-        if not S_ISREG(_mode(self.root / path)):
-            raise CannotRead(path, "doesn't exist")
-        try:
+        """A YAML file's content, which callers share and must not change. Encrypted values stay encrypted."""
+        if path not in self._loaded:
             # Trusting it only marks which values are templates, and nothing here fills one in
-            return self._loader.load_from_file(str(self.root / path), trusted_as_template=True)
-        except AnsibleError as err:
-            raise CannotRead(path, f"can't be read: {_reason(err)}") from err
-        except CannotRead as err:
-            raise CannotRead(path, str(err).removeprefix(f"{err.path} "), err.encrypted) from err
+            text = trust_as_template(self.text(path))
+            try:
+                self._loaded[path] = self._loader.load(text, str(self.root / path))
+            except AnsibleError as err:
+                raise CannotRead(path, f"can't be read: {_reason(err)}") from err
+        return self._loaded[path]
 
     def text(self, path: str) -> str:
-        return self._loader.get_text_file_contents(path)
+        file = self.root / path
+        if not S_ISREG(_mode(file)):
+            raise CannotRead(path, "doesn't exist")
+        self._stay_inside(path)
+        data = file.read_bytes()
+        if is_encrypted(data):
+            raise CannotRead(path, "is encrypted", encrypted=True)
+        try:
+            return data.decode()
+        except UnicodeError as err:
+            raise CannotRead(path, f"can't be read ({_reason(err)})") from err
 
     def variable_files(self, kind: str, name: str) -> list[str]:
         folder = self.root / "inventory" / kind
@@ -120,8 +104,7 @@ class Repo:
 
     @cached_property
     def inventory_sources(self) -> list[str]:
-        folder = Path(self._loader.path_dwim("inventory"))
-        files = sorted(p.relative_to(folder.parent) for p in _paths(folder) if S_ISREG(_mode(p)))
+        files = sorted(p.relative_to(self.root) for p in _paths(self.root / "inventory") if S_ISREG(_mode(p)))
         return [str(f) for f in files if not any(IGNORED.search(os.fsencode(part)) for part in f.parts)]
 
     def read_inventory(self, path: str | None = None) -> InventoryManager:
@@ -133,15 +116,13 @@ class Repo:
         display.warning = lambda msg, *args, **kwargs: warnings.append(msg)  # Instead of printing them
         try:
             for source in [path] if path else self.inventory_sources:
-                inventory.parse_source(self._loader.path_dwim(source))
+                self.load(source)  # Ansible would hide an error from the disk
+                inventory.parse_source(str(self.root / source))
             inventory.reconcile_inventory()
         except AnsibleError as err:
             raise CannotRead(where, f"can't be read: {_reason(err)}") from err
         finally:
             del display.warning  # The class's own method is back
-            if self._loader.io_error is not None:
-                error, self._loader.io_error = self._loader.io_error, None
-                raise error from None
         # Ansible only warns about a part it leaves out, such as a misspelled `hosts`
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:
@@ -189,7 +170,11 @@ class Repo:
                 raise CannotRead(name, "is a link to a folder, which Novare doesn't follow")
             if not (S_ISDIR(mode) or S_ISREG(mode)):
                 raise CannotRead(name, "isn't a file or a folder")
-            self._loader.path_dwim(name)
+            self._stay_inside(name)
+
+    def _stay_inside(self, path: str) -> None:
+        if not (self.root / path).resolve().is_relative_to(self.root):
+            raise CannotRead(path, "points outside the repo")
 
     def _entries(self, folder: str, hidden: bool = False) -> list[Path]:
         path = self.root / folder

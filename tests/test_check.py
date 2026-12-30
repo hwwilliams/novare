@@ -37,7 +37,7 @@ def test_the_example_follows_the_layout():
         ({"requirements.yml": "roles: [5]"}, "requirements.yml", "a list of roles"),
         ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "has no"),
         ({"inventory/hosts.yml": None}, "inventory/", "has no inventory file"),
-        ({"inventory/hosts.yml": "a: [b"}, "inventory/", "can't be read"),
+        ({"inventory/hosts.yml": "a: [b"}, "inventory/hosts.yml", "can't be read"),
         ({"playbooks/wiki.yml": None, "playbooks/dns.yml": None}, "playbooks/", "no playbooks"),
         ({"playbooks/later/new.yml": "[]"}, "playbooks/later", "would miss"),
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
@@ -159,6 +159,12 @@ def test_a_link_out_of_the_repo(write_repo, tmp_path, link, target, what):
     [problem] = check(Repo(root))
     assert problem.where == link
     assert what in problem.what
+
+
+@pytest.mark.parametrize("name", [".", "..", "../../playbooks/wiki"])
+def test_a_host_name_never_finds_files_outside_its_own(write_repo, name):
+    repo = Repo(write_repo({"inventory/host_vars/wiki-01.example.com.yml": "a: 1"}))
+    assert repo.variable_files("host_vars", name) == []
 
 
 @pytest.mark.parametrize("kind", ["vars", "inventory"])
