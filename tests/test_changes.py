@@ -514,3 +514,35 @@ def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
 def test_openers_before_one_closer_are_not_copied_once_each():
     text = "{{ " * 1000 + "port }}"
     assert sum(map(len, _expressions(text))) < 2 * len(text)
+
+
+NODE = "node.yml"  # A name that ends like a file's does
+NAMED_LIKE_A_FILE = [
+    ("host_vars", f"web: {{hosts: {{{NODE}: , {PEER}: }}}}", {NODE}),
+    ("group_vars", f"web: {{children: {{{NODE}: {{hosts: {{{WEB}: }}}}}}, hosts: {{{PEER}: }}}}", {WEB}),
+]
+
+
+@pytest.mark.parametrize(("kind", "source", "hosts"), NAMED_LIKE_A_FILE)
+def test_a_folder_for_a_name_that_ends_in_yml_reaches_it(plan, kind, source, hosts):
+    path = f"inventory/{kind}/{NODE}/main.yml"
+    [run] = plan({path: "web_port: 81"}, {SOURCE: source, path: "web_port: 80"}).playbooks
+    assert (run.playbook, run.hosts, run.reasons) == (BOOK, hosts, set())
+
+
+@pytest.mark.parametrize(("kind", "source", "hosts"), NAMED_LIKE_A_FILE)
+def test_a_folder_that_hides_the_file_of_a_name_that_ends_in_yml_is_unsure(plan, kind, source, hosts):
+    kept = f"inventory/{kind}/{NODE}.yml"
+    result = plan(
+        {f"inventory/{kind}/{NODE}/main.yml": "unused: 1"}, {SOURCE: source, kept: "novare_policy: ask"}
+    )
+    [run] = result.playbooks
+    assert (run.playbook, run.hosts) == (BOOK, hosts)
+    assert run.reasons == {f"Ansible now skips {kept}, which is still there."}
+
+
+def test_a_file_that_two_names_read_reaches_both(plan):
+    path = f"inventory/host_vars/{NODE}"
+    source = f"web: {{hosts: {{node: , {NODE}: , {PEER}: }}}}"
+    [run] = plan({path: "web_port: 81"}, {SOURCE: source, path: "web_port: 80"}).playbooks
+    assert run.hosts == {"node", NODE}

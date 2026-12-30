@@ -184,14 +184,22 @@ class _Changes:
 
     def variables(self, path: str, kind: str, parts: list[str]) -> None:
         host_file = kind == "host_vars"
-        owner = re.sub(r"\.(yml|yaml|json)$", "", parts[0])
-        hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
-        if not hosts:
-            self.note(path, f"The group {owner} has no hosts.")
-            return
-        # A skipped file can hold a policy, so a switch asks whatever the file says
-        for reason in _switched(self.before, self.after, kind, owner):
-            self.settings(path, hosts, reason)
+        # A folder or file called node.yml can be for the name node.yml, and also for node
+        bare = re.sub(r"\.(yml|yaml|json)$", "", parts[0])
+        inventories = (self.old_inventory, self.inventory)
+        known = set().union(*(each.hosts if host_file else each.groups for each in inventories))
+        owners = [name for name in dict.fromkeys((parts[0], bare)) if name in known] or [bare]
+        for owner in owners:
+            hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
+            if not hosts:
+                self.note(path, f"The group {owner} has no hosts.")
+                continue
+            # A skipped file can hold a policy, so a switch asks whatever the file says
+            for reason in _switched(self.before, self.after, kind, owner):
+                self.settings(path, hosts, reason)
+            self.read_variables(path, host_file, hosts)
+
+    def read_variables(self, path: str, host_file: bool, hosts: set[str]) -> None:
         try:
             changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
