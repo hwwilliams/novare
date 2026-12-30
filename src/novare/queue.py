@@ -132,7 +132,7 @@ class Snapshot:
 @contextmanager
 def _connect(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
     try:
-        with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=5, autocommit=True)) as db:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, autocommit=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
