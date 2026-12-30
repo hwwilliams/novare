@@ -75,13 +75,15 @@ def test_uses_the_repo_settings_and_the_users_environment(deploy, monkeypatch):
     monkeypatch.setitem(runner.USER_ENVIRONMENT, "GREETING", "from the service")
     code, log = deploy(
         {
-            "ansible.cfg": "[defaults]\nroles_path = shared\n",
-            "shared/greet/tasks/main.yml": "- debug: {msg: \"{{ lookup('env', 'GREETING') }}\"}",
+            "ansible.cfg": "[defaults]\ndisplay_skipped_hosts = False\n",
             "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [greet]\n",
+            "roles/greet/tasks/main.yml": "- debug: {msg: \"{{ lookup('env', 'GREETING') }}\"}\n"
+            "- {name: left out, debug: , when: false}\n",
         }
     )
     assert code == 0, log
     assert "from the service" in log
+    assert "skipping" not in log
 
 
 def test_stops_a_run_at_its_time_limit(deploy, monkeypatch, tmp_path):

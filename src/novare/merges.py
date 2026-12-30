@@ -177,7 +177,11 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
     if planned is not None:
         needed.add(planned)
     _pin(root, needed)
-    if tip == planned or (tip == previous and problem is not None and tip == problem.commit):
+    if tip == planned:
+        if problem is not None:  # The branch went back to the commit that's already planned
+            queue.clear_problem()
+        return False
+    if tip == previous and problem is not None and tip == problem.commit:
         return False
 
     with ExitStack() as files:

@@ -661,6 +661,12 @@ class Queue:
                 (commit, text, revision),
             )
 
+    def clear_problem(self) -> None:
+        with _connect(self.path, write=True) as db:
+            db.execute(
+                "UPDATE state SET problem_commit = NULL, problem_text = NULL WHERE problem_commit <> ''"
+            )
+
     def problem(self) -> PlanningProblem | None:
         with _connect(self.path) as db:
             commit, text = db.execute("SELECT problem_commit, problem_text FROM state").fetchone()

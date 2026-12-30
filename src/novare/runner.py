@@ -86,10 +86,13 @@ def _environment(
     config = folder / "ansible.cfg"
     if config.is_file():
         env["ANSIBLE_CONFIG"] = str(config.absolute())
+    # Roles come from where Novare reads them when it plans, so a run can't use another copy.
+    roles = [folder.absolute() / "roles"]
     if (folder / "requirements.yml").is_file():
         installed = _install(settings, folder, env, log, deadline, lock)
-        env["ANSIBLE_ROLES_PATH"] = f"{installed / 'roles'}:{folder.absolute() / 'roles'}"
+        roles.insert(0, installed / "roles")
         env["ANSIBLE_COLLECTIONS_PATH"] = str(installed / "collections")
+    env["ANSIBLE_ROLES_PATH"] = ":".join(map(str, roles))
     return env
 
 
