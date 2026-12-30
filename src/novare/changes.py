@@ -28,8 +28,6 @@ CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "tha
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
-UNKNOWN_ROLE = "A role name can't be followed."
-UNREADABLE_ROLE = "A role can't be read."
 CONNECTION = "An Ansible setting changed."
 
 
@@ -82,8 +80,7 @@ class _Book:
     hosts: set[str]
     roles: set[str]
     reads: _Reads
-    dynamic_role: bool
-    unreadable_role: bool
+    doubts: tuple[str, ...]  # why its roles may do more than Novare can see
 
 
 def find_changes(before: Repo, after: Repo, paths: Iterable[str]) -> Changes:
@@ -105,14 +102,12 @@ class _Changes:
         self.books = {}
         for path in after.playbook_paths():
             plays = after.playbook(path).plays
-            names = [_role(entry) for play in plays for entry in _role_entries(play)]
-            roles, dynamic = _with_roles(after, self.roles, [*names, *_includes(plays)])
+            roles, dynamic = _with_roles(after, self.roles, plays)
+            doubts = ["A role name can't be followed."] if dynamic else []
+            if any(self.roles[role].unreadable for role in roles & self.roles.keys()):
+                doubts.append("A role can't be read.")
             self.books[path] = _Book(
-                _hosts(self.inventory, plays),
-                roles,
-                _read_expressions(_expressions(plays)),
-                dynamic,
-                any(self.roles[role].unreadable for role in roles & self.roles.keys()),
+                _hosts(self.inventory, plays), roles, _read_expressions(_expressions(plays)), tuple(doubts)
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
         self.aliases = _inventory_aliases(after, self.inventory)
@@ -164,11 +159,7 @@ class _Changes:
         return Changes(runs, tuple(sorted(self.untied)))
 
     def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
-        book = self.books[name]
-        if book.dynamic_role:
-            reasons += (UNKNOWN_ROLE,)
-        if book.unreadable_role:
-            reasons += (UNREADABLE_ROLE,)
+        reasons += self.books[name].doubts
         self.reached[name].update((host, path, reason) for host in hosts for reason in reasons or ("",))
 
     def note(self, path: str, reason: str) -> None:
@@ -182,7 +173,7 @@ class _Changes:
     def role(self, path: str, role: str) -> None:
         found = False
         for name, book in self.books.items():
-            if book.hosts and (role in book.roles or book.dynamic_role or book.unreadable_role):
+            if book.hosts and (role in book.roles or book.doubts):
                 self.add(name, path, book.hosts)
                 found = True
         if not found:
@@ -233,23 +224,22 @@ class _Changes:
         self.group_variables(path, hosts, changed - connection, cross_host)
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
-        if not keys:
-            return
         found = set()
         for (name, host), reads in self.reads.items():
             if host not in hosts:
                 continue
             book = self.books[name]
-            direct = keys & reads.names
-            installed = keys - direct if book.roles - self.roles.keys() else set()
-            reasons = [f"An installed role might use {key}." for key in installed]
+            used = keys & reads.names
+            reasons = []
+            if book.roles - self.roles.keys():
+                reasons.extend(f"An installed role might use {key}." for key in keys - used)
             if reads.dynamic:
                 reasons.append("It can look up a variable by a name built at run time.")
-            if reads.dynamic or book.dynamic_role or book.unreadable_role:
-                found.update(keys)
-            if direct or installed or reasons or book.dynamic_role or book.unreadable_role:
+            if reasons or book.doubts:
+                used = keys  # It may use any of them
+            if used:
                 self.add(name, path, {host}, *reasons)
-                found.update(direct | installed)
+                found |= used
         if not cross_host:
             for key in keys - found:
                 self.note(path, f"No role or play that runs on the group's hosts uses {key}.")
@@ -433,7 +423,9 @@ def _includes(value: Any) -> Iterator[str | None]:
             yield from _includes(value.get(key))
 
 
-def _with_roles(repo: Repo, roles: dict[str, _Role], names: list[str | None]) -> tuple[set[str], bool]:
+def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
+    """The roles these plays bring in, and whether there may be more that Novare can't name."""
+    names = [*(_role(entry) for play in plays for entry in _role_entries(play)), *_includes(plays)]
     found = set()
     dynamic = False
     while names:

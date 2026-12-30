@@ -6,8 +6,7 @@ from functools import cache
 
 from ansible.parsing.vault import EncryptedString
 
-from novare.changes import TEMPLATE, Changes, _hosts, _includes, _inventory_variables, _read_role, _with_roles
-from novare.check import _role, _role_entries
+from novare.changes import TEMPLATE, Changes, _hosts, _inventory_variables, _read_role, _with_roles
 from novare.repo import Repo, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
@@ -66,7 +65,7 @@ def _play_details(repo, roles, path):
     return [
         (
             _hosts(inventory, [play]),
-            _with_roles(repo, roles, [*map(_role, _role_entries(play)), *_includes(play)])[0],
+            _with_roles(repo, roles, [play])[0],
             [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
