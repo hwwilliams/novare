@@ -51,13 +51,13 @@ def test_cleans_up_if_the_reader_fails(history):
 def test_refuses_symlinks_in_either_commit(history, target):
     root, save = history
     (root / "inside.yml").write_text("inside: true")
-    (root / "novare.yml").symlink_to(target)
+    (root / "requirements.yml").symlink_to(target)
     first = save()
-    (root / "novare.yml").unlink()
+    (root / "requirements.yml").unlink()
     second = save(first)
     for before, after in ((first, second), (second, first)):
         with (
-            pytest.raises(CannotRead, match=r"novare\.yml.*isn't a regular file"),
+            pytest.raises(CannotRead, match=r"requirements\.yml.*isn't a regular file"),
             read_commits(root, before, after),
         ):
             pytest.fail("Expected the link to be refused")

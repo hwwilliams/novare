@@ -24,7 +24,7 @@ OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_\w+")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
-TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
+TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
 CONNECTION = "An Ansible setting changed."
 
 

@@ -19,7 +19,6 @@ It lists the places where the repo breaks a rule, and how to fix them. It leaves
 ## The folders
 
 ```text
-novare.yml              marks the repo as one Novare can deploy
 ansible.cfg
 requirements.yml        roles and collections from other people, with exact versions
 inventory/

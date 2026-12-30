@@ -25,10 +25,6 @@ def test_the_example_follows_the_layout():
 @pytest.mark.parametrize(
     ("changes", "where", "what"),
     [
-        ({"novare.yml": None}, "novare.yml", "doesn't exist"),
-        ({"novare.yml": "layout: 2"}, "novare.yml", "The layout is 2"),
-        ({"novare.yml": ""}, "novare.yml", "The layout is None"),
-        ({"novare.yml": "layout: true"}, "novare.yml", "The layout is True"),
         ({"playbooks/extra.YML": "[]"}, "playbooks/extra.YML", "would miss"),
         ({"playbooks/extra.json": "[]"}, "playbooks/extra.json", "would miss"),
         ({"playbooks/.extra.yml": "[]"}, "playbooks/.extra.yml", "would miss"),
@@ -141,7 +137,7 @@ def test_a_link_out_of_the_repo(write_repo, tmp_path, link, target, what):
     root = tmp_path / "repo"
     write_repo()
     root.mkdir()
-    for name in ("novare.yml", "requirements.yml", "inventory", "playbooks", "roles"):
+    for name in ("requirements.yml", "inventory", "playbooks", "roles"):
         (tmp_path / name).rename(root / name)
     (tmp_path / "other.yml").write_text("[]")
     (root / link).symlink_to(target)

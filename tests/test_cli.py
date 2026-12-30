@@ -16,9 +16,9 @@ def test_check_passes(write_repo, capsys):
 
 
 def test_check_lists_problems(write_repo, capsys):
-    assert main(["check", str(write_repo({"novare.yml": None}))]) == 1
+    assert main(["check", str(write_repo({"playbooks/dns.yml": "[]"}))]) == 1
     out = capsys.readouterr().out
-    assert "novare.yml\n  novare.yml doesn't exist.\n  Fix: Write `layout: 1`" in out
+    assert "playbooks/dns.yml\n  playbooks/dns.yml has no plays.\n  Fix: Correct the file." in out
     assert "1 problem to fix" in out
 
 
@@ -66,7 +66,7 @@ def test_plan_checks_after_before_planning(history, write_repo, capsys, monkeypa
     root, save = history
     write_repo()
     first = save()
-    (root / "novare.yml").unlink()
+    (root / "playbooks/dns.yml").write_text("[]")
     save(first)
     monkeypatch.chdir(root)
     assert main(["check"]) == 1

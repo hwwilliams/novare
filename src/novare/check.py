@@ -12,7 +12,6 @@ from ansible.utils.collection_loader import AnsibleCollectionRef
 
 from novare.repo import CannotRead, Playbook, Repo
 
-LAYOUT = 1
 MODULE_PREFIXES = ("ansible.builtin.", "ansible.legacy.")
 # What a play can hold that belongs in a role or in the inventory
 PLAY_TASKS = ("tasks", "handlers")
@@ -29,7 +28,7 @@ class Problem:
 
 def check(repo: Repo) -> list[Problem]:
     """Every place where the repo breaks the layout. The repo can be deployed when there are none."""
-    problems = [*_marker(repo), *_folders(repo)]
+    problems = list(_folders(repo))
     playbooks = []
     for path in repo.playbook_paths():
         try:
@@ -42,21 +41,6 @@ def check(repo: Repo) -> list[Problem]:
         except CannotRead as err:
             problems.append(Problem(err.path, f"{err}.", "Correct the file."))
     return sorted(problems, key=lambda problem: problem.where)
-
-
-def _marker(repo: Repo) -> Iterator[Problem]:
-    fix = f"Write `layout: {LAYOUT}` in novare.yml at the top of the repo."
-    try:
-        settings = repo.load("novare.yml")
-    except CannotRead as err:
-        yield Problem("novare.yml", f"{err}.", fix)
-        return
-    layout = settings.get("layout") if isinstance(settings, dict) else None
-    # In Python, true equals 1
-    if isinstance(layout, bool) or layout != LAYOUT:
-        yield Problem(
-            "novare.yml", f"The layout is {layout!r}, and this version of Novare reads {LAYOUT}.", fix
-        )
 
 
 def _folders(repo: Repo) -> Iterator[Problem]:

@@ -139,25 +139,27 @@ def test_bad_tip_is_reported_once_until_the_branch_moves(remote, monkeypatch, un
     monkeypatch.setattr(merges, "read_commit", snapshot)
     with queue.service():
         check_merges(settings, queue)
-        marker = root / "novare.yml"
-        marker.unlink()
+        broken = root / "playbooks/wiki.yml"
+        playbook = broken.read_text()
+        broken.unlink()
         if unreadable:
-            marker.symlink_to("README.md")
+            broken.symlink_to("../README.md")
+        else:
+            broken.write_text("[]")
         bad = save(first)
         assert not check_merges(settings, queue)
         assert not check_merges(settings, queue)
         assert queue.planned_commit() == first
         assert queue.problem().commit == bad
-        assert "novare.yml" in queue.problem().text
+        assert "playbooks/wiki.yml" in queue.problem().text
         assert attempted.count(bad) == 1
         git(root, "update-ref", "HEAD", first)
         assert not check_merges(settings, queue)
         git(root, "update-ref", "HEAD", bad)
         assert not check_merges(settings, queue)
         assert attempted.count(bad) == 2
-        if unreadable:
-            marker.unlink()
-        put(root, **{"novare.yml": "layout: 1"})
+        broken.unlink()
+        broken.write_text(playbook)
         fixed = save(bad)
         assert check_merges(settings, queue)
     assert queue.planned_commit() == fixed
@@ -660,13 +662,15 @@ def test_rewrite_of_unplanned_tip_stays_pending_until_the_plan_is_saved(remote, 
     first = save()
     with queue.service():
         check_merges(settings, queue)
-        marker = root / "novare.yml"
-        marker.unlink()
+        broken = root / "playbooks/dns.yml"
+        playbook = broken.read_text()
+        broken.write_text("[]")
         bad = save(first)
         assert not check_merges(settings, queue)
         assert queue.problem().commit == bad
 
-        put(root, **{"novare.yml": "layout: 1", WIKI_TASKS: "- debug: {msg: rewritten}"})
+        broken.write_text(playbook)
+        put(root, **{WIKI_TASKS: "- debug: {msg: rewritten}"})
         rewritten = save(first)
         plan = merges.make_plan
 
@@ -710,7 +714,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
     def open_file(path, mode="r", *args, **kwargs):
         if path.is_relative_to(settings.data) and (
             (failure == "write" and mode == "xb")
-            or (failure == "marker" and mode == "rb" and path.name == "novare.yml")
+            or (failure == "playbook" and mode == "rb" and path.name == "wiki.yml")
             or (failure == "inventory" and mode == "rb" and path.name == "hosts.yml")
         ):
             raise OSError("The disk couldn't read or write the file.")
@@ -727,7 +731,7 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
         put(root, **{WIKI_TASKS: "- debug: {msg: new}"})
         second = save(first)
         before = queue.planning_state(), queue.history()
-        for failure in ("timeout", "git", "blob", "write", "marker", "inventory", "stat"):
+        for failure in ("timeout", "git", "blob", "write", "playbook", "inventory", "stat"):
             with monkeypatch.context() as patch:
                 patch.setattr(commits, "_run_git", run_git)
                 patch.setattr(Path, "open", open_file)
@@ -809,7 +813,6 @@ def test_seeded_merges_and_operator_actions(history):
     put(
         root,
         **{
-            "novare.yml": "layout: 1",
             "playbooks/wiki.yml": "- {hosts: wiki, roles: [base]}",
             "playbooks/dns.yml": "- {hosts: dns, roles: [base]}",
             "roles/base/tasks/main.yml": "[]",

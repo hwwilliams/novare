@@ -153,7 +153,7 @@ def _is_read(parts: list[str]) -> bool:
     """Whether Novare reads this path. A link or a submodule anywhere else is left out."""
     if parts[0] == "roles":
         return parts[2:3] not in (["molecule"], ["tests"])
-    return parts[0] in ("inventory", "playbooks", "novare.yml", "requirements.yml")
+    return parts[0] in ("inventory", "playbooks", "requirements.yml")
 
 
 def _contents(root: Path, blobs: list[bytes], *, git_dir: Path | None) -> Iterator[bytes]:

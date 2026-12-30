@@ -22,7 +22,6 @@ def deploy(tmp_path, history):
     root, save = history
     git(root, "symbolic-ref", "HEAD", "refs/heads/main")
     files = {
-        "novare.yml": "layout: 1",
         "inventory/hosts.yml": "app: {hosts: {app-01.example.com: {ansible_connection: local}}}",
         "inventory/group_vars/app.yml": "novare_policy: auto",
         "playbooks/app.yml": PLAYBOOK,
@@ -69,9 +68,9 @@ def test_holds_runs_while_the_newest_commit_cannot_be_planned(deploy, monkeypatc
         second = change(commit, first)
         step(settings, queue, lock, str)
         queue.set_paused(False)
-        commit(second, **{"novare.yml": "layout: 9"})
+        commit(second, **{"playbooks/app.yml": "[]"})
         busy, trouble = step(settings, queue, lock, str)
-        assert not busy and "novare.yml" in trouble
+        assert not busy and "playbooks/app.yml" in trouble
         # Going back to the planned commit ends the hold.
         git(settings.data.parent.parent, "update-ref", "refs/heads/main", second)
         monkeypatch.setattr(service, "run_playbook", lambda *args: 0)

@@ -126,7 +126,6 @@ def test_known_files_that_never_deploy(plan):
         "README.md",
         "LICENSE",
         ".gitignore",
-        "novare.yml",
         "roles/web/README",
         "roles/web/guide.md",
         "roles/web/LICENSE",

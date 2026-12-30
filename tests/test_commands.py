@@ -121,7 +121,7 @@ def test_retries_and_skips_a_failed_run(deploy, novare, monkeypatch):  # noqa: F
 def test_says_what_holds_an_approved_run(deploy, novare):  # noqa: F811
     commit, settings, queue = deploy
     second = plan_change(deploy, **ASK)
-    commit(second, **{**ASK, "novare.yml": "layout: 9"})
+    commit(second, **{**ASK, "playbooks/app.yml": "[]"})
     with queue.service() as lock:
         step(settings, queue, lock, str)
     assert "Nothing will deploy until" in novare("status")[1]
