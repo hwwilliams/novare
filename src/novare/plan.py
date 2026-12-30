@@ -4,10 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 
-from ansible.parsing.vault import EncryptedString
-
-from novare.changes import TEMPLATE, Changes, _hosts, _inventory_variables, _read_role, _with_roles
-from novare.repo import Repo, mappings
+from novare.changes import Changes, _hosts, _inventory_variables, _read_role, _with_roles
+from novare.repo import Repo, _is_list_of, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
 DELEGATED = "another host"
@@ -24,30 +22,20 @@ class Run:
 
 
 def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
-    host = repo.inventory.hosts.get(name)
-    if host is None:
-        return {"The host is missing from the inventory."}, {}
-    values, unreadable = _inventory_variables(repo, host)
+    values, unreadable = _inventory_variables(repo, repo.inventory.hosts.get(name))
     errors = {
         f"{path} can't be read and may set the policy or approvals."
         for path, err in unreadable.items()
         if str(err) != f"{path} is encrypted"
     }
     policy = values.get("novare_policy", "ask")
-    if isinstance(policy, EncryptedString):
-        errors.add("novare_policy is encrypted.")
-    elif isinstance(policy, str) and TEMPLATE.search(policy):
-        errors.add("novare_policy is a template.")
-    elif not isinstance(policy, str) or policy not in ("auto", "ask"):
-        errors.add("novare_policy must be auto or ask.")
+    if not isinstance(policy, str) or policy not in ("auto", "ask"):
+        errors.add("novare_policy must be auto or ask, in plain text.")
     elif policy == "ask":
         errors.add("The host's policy is ask.")
     allow = values.get("novare_allow", {})
-    if not isinstance(allow, dict) or any(
-        not isinstance(name, str)
-        or not isinstance(reasons, list)
-        or any(not isinstance(reason, str) or reason not in ALLOW_REASONS for reason in reasons)
-        for name, reasons in allow.items()
+    if not isinstance(allow, dict) or not all(
+        _is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons) for reasons in allow.values()
     ):
         errors.add("novare_allow must map names to lists of known reasons.")
         allow = {}
@@ -74,10 +62,8 @@ def _play_details(repo, roles, path):
 
 
 def _delegates(host, targets, policy):
-    for target in targets:
-        if not isinstance(target, str) or not target or TEMPLATE.search(target):
-            yield "another host (delegate_to isn't a literal host)"
-        elif target not in (host, "localhost", "127.0.0.1") and policy(target)[0]:
+    for target in map(str, targets):
+        if target not in (host, "localhost", "127.0.0.1") and policy(target)[0]:
             yield f"another host ({target})"
 
 

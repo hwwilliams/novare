@@ -354,9 +354,9 @@ def test_host_versions_only_reach_their_host(plan, serial):
     ("settings", "why"),
     [
         ("novare_policy: ask", "The host's policy is ask."),
-        ("novare_policy: false", "novare_policy must be auto or ask."),
-        ("novare_policy: !vault ciphertext", "novare_policy is encrypted."),
-        ('novare_policy: "{{ chosen }}"', "novare_policy is a template."),
+        ("novare_policy: false", "novare_policy must be auto or ask, in plain text."),
+        ("novare_policy: !vault ciphertext", "novare_policy must be auto or ask, in plain text."),
+        ('novare_policy: "{{ chosen }}"', "novare_policy must be auto or ask, in plain text."),
         ("novare_policy: [", "can't be read and may set the policy"),
         ("novare_policy: ask\nnovare_policy: auto", "can't be read and may set the policy"),
         ("novare_allow: {all: older version}", "novare_allow must map"),
