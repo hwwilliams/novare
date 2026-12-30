@@ -127,7 +127,7 @@ def test_a_broken_requirements_file_is_reported_when_every_role_is_from_a_collec
 def test_hosts_in_two_playbooks(write_repo):
     repo = Repo(write_repo({"playbooks/agent.yml": "- {hosts: docker_hosts, roles: [base]}"}))
     assert [(problem.where, problem.what) for problem in check(repo)] == [
-        ("playbooks/agent.yml", "wiki-01.example.com and wiki-02.example.com are also in playbooks/wiki.yml.")
+        ("playbooks/agent.yml", "It shares wiki-01.example.com, wiki-02.example.com with playbooks/wiki.yml.")
     ]
 
 

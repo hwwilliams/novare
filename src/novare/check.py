@@ -103,7 +103,7 @@ def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
     for paths, hosts in shared.items():
         yield Problem(
             paths[0],
-            f"{_listed(sorted(hosts))} {'is' if len(hosts) == 1 else 'are'} also in {_listed(paths[1:])}.",
+            f"It shares {', '.join(sorted(hosts))} with {', '.join(paths[1:])}.",
             "Keep each host in one playbook, and list the roles of both there.",
         )
 
@@ -229,7 +229,3 @@ def _module(key: str) -> str:
 
 def _name(play: dict[str, Any]) -> str:
     return f"The play `{play['name']}`" if play.get("name") else "A play without a name"
-
-
-def _listed(names: list[str] | tuple[str, ...]) -> str:
-    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
