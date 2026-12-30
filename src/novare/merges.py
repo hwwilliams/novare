@@ -163,7 +163,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
 
     Returns None when the queue changed during planning, so the newest commit still isn't planned.
     """
-    state = queue.planning_state()
+    state = queue.snapshot()
     root, previous, tip, rewrite = _fetch(settings)
     planned, problem, opened = state.planned, state.problem, state.opened
     # A host that moved past the skipped run's base no longer has the change waiting.

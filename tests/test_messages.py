@@ -59,7 +59,7 @@ def test_a_run_that_waits_is_sent_once(deploy, telegram):  # noqa: F811
     telegram.messenger().send_runs(queue)  # after a restart
     assert len(telegram.sent) == 1
     assert telegram.sent[0].startswith("Run #1 needs your approval: playbooks/app.yml")
-    assert queue.get_run(1).reasons[0] in telegram.sent[0]
+    assert queue.find_run(1).reasons[0] in telegram.sent[0]
 
 
 def test_a_failure_is_tried_until_it_is_sent(deploy, telegram, monkeypatch):  # noqa: F811
@@ -87,7 +87,7 @@ def test_an_old_failure_is_not_sent(deploy, telegram, monkeypatch):  # noqa: F81
     queue = deploy[2]
     plan_change(deploy)
     run_step(deploy, monkeypatch, code=4)
-    later = Queue(queue.path, clock=lambda: queue.get_run(1).ended_at + 25 * 60 * 60)
+    later = Queue(queue.path, clock=lambda: queue.find_run(1).ended_at + 25 * 60 * 60)
     telegram.messenger().send_runs(later)
     assert telegram.sent == []
 
