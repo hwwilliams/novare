@@ -62,14 +62,13 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
 def _checkout(root: Path, commit: str, folder: Path) -> None:
     """Every file of the commit, with its links and modes, without the history."""
     folder.mkdir()
-    with TemporaryDirectory(prefix="novare-", dir=folder.parent) as scratch:
-        env = {
-            "GIT_INDEX_FILE": str(Path(scratch) / "index"),
-            # checkout-index needs a work tree, even from a bare clone
-            "GIT_WORK_TREE": str(folder),
-        }
-        for command in (["read-tree", commit], ["checkout-index", "--all"]):
-            run_git(root, *command, env=env, error="Can't check out the commit.")
+    env = {
+        "GIT_INDEX_FILE": str(folder.with_name("index")),
+        # checkout-index needs a work tree, even from a bare clone
+        "GIT_WORK_TREE": str(folder),
+    }
+    for command in (["read-tree", commit], ["checkout-index", "--all"]):
+        run_git(root, *command, env=env, error="Can't check out the commit.")
 
 
 def _environment(settings: Settings, folder: Path, ansible: Callable[..., int]) -> dict[str, str]:
