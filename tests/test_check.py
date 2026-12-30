@@ -166,11 +166,21 @@ def test_a_link_out_of_the_repo(write_repo, tmp_path, link, target, what):
     assert what in problem.what
 
 
-def test_an_inventory_file_named_like_a_set_variable_is_refused(write_repo, monkeypatch):
-    # Ansible would read hosts.yml in this file's place
-    monkeypatch.setenv("NOVARE_EXAMPLE", "hosts")
-    [problem] = check(Repo(write_repo({"inventory/$NOVARE_EXAMPLE.yml": "extra: {hosts: {extra: }}"})))
-    assert (problem.where, "environment variable" in problem.what) == ("inventory/", True)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "inventory/$NOVARE_EXAMPLE.yml",
+        "inventory/group_vars/wiki/$NOVARE_EXAMPLE.yml",
+        "inventory/host_vars/$NOVARE_EXAMPLE/main.yml",
+    ],
+)
+@pytest.mark.parametrize("value", ["hosts", "gone"])
+def test_a_file_named_like_a_set_variable_is_refused(write_repo, monkeypatch, path, value):
+    # Ansible would look for another name: one that's there, or one that isn't
+    monkeypatch.setenv("NOVARE_EXAMPLE", value)
+    [problem] = check(Repo(write_repo({path: "novare_policy: ask"})))
+    assert "$NOVARE_EXAMPLE" in problem.where
+    assert problem.what == f"{problem.where} has a name that holds an environment variable."
 
 
 @pytest.mark.parametrize("name", [".", "..", "../../playbooks/wiki"])

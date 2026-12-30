@@ -108,7 +108,7 @@ class Repo:
 
     def read_inventory(self, path: str | None = None) -> InventoryManager:
         """Read YAML sources without looking up files based on host or group names."""
-        self._check_inventory_links()
+        self._check_inventory_files()
         inventory = InventoryManager(self._loader, parse=False)
         where = path or "inventory/"
         display, warnings = Display(), []
@@ -127,8 +127,8 @@ class Repo:
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:
             raise CannotRead(where, f"has a part that Ansible leaves out: {skipped[0]}")
-        # Ansible fills such a name in when it looks for the file or for a name's variables
-        for name in [*sources, *inventory.groups, *inventory.hosts]:
+        # Ansible fills a set variable in when it looks for a name's variables
+        for name in [*inventory.groups, *inventory.hosts]:
             if os.path.expandvars(name) != name:
                 raise CannotRead(where, f"has the name `{name}`, which holds an environment variable")
         return inventory
@@ -162,13 +162,15 @@ class Repo:
         except (AnsibleError, KeyError, TypeError, AttributeError) as err:
             raise CannotRead("requirements.yml", f"has a role that can't be read: {_reason(err)}") from err
 
-    def _check_inventory_links(self) -> None:
+    def _check_inventory_files(self) -> None:
         """Ansible reads everything in here, so a link could take it out of the repo or round in circles."""
         folder = self.root / "inventory"
         if not folder.exists():
             return
         for path in [folder, *_paths(folder)]:
             name = str(path.relative_to(self.root))
+            if os.path.expandvars(name) != name:  # Ansible would fill it in and look for another name
+                raise CannotRead(name, "has a name that holds an environment variable")
             if path.is_symlink() and path.is_dir():
                 raise CannotRead(name, "is a link to a folder, which Novare doesn't follow")
             if not (path.is_dir() or path.is_file()):
