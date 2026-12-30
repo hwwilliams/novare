@@ -8,7 +8,7 @@ The main commands:
 - `novare plan BEFORE [AFTER]` shows what changed between two Git revisions and which runs need approval. `AFTER` defaults to `HEAD`.
 - `novare serve SETTINGS` watches a branch and runs its playbooks, one at a time.
 
-On its first start, Novare counts the branch's newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. See [Control the queue](#control-the-queue).
+The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. See [Control the queue](#control-the-queue).
 
 ## Run the service
 
