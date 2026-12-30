@@ -344,7 +344,7 @@ class Queue:
     @contextmanager
     def service(self) -> Iterator[int]:
         """Hold the service lock. Pass the descriptor to the playbook with pass_fds."""
-        # A surviving playbook can still hold this open file description.
+        # Only close it, never unlock: a surviving playbook can still hold this open file description.
         with self.path.with_name(f"{self.path.name}.lock").open("a") as file:
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
