@@ -2,14 +2,13 @@
 
 Novare deploys your Ansible playbooks after you merge a change. It works out which playbooks and hosts the merge affects, runs the ones you allow, and asks first for the rest.
 
-Three commands work today:
+These commands work today:
 
 - `novare check` checks whether your repo follows the required layout.
 - `novare plan BEFORE [AFTER]` shows what changed between two Git revisions and which runs need approval. `AFTER` defaults to `HEAD`.
-
 - `novare serve SETTINGS` watches a branch and runs its playbooks, one at a time.
 
-`novare serve` can't deploy anything yet. A new queue starts paused, and the commands that resume it and approve runs are planned.
+A new queue starts paused, so `novare serve` deploys nothing until you run `novare resume`. See [Control the queue](#control-the-queue).
 
 ## Run the service
 
@@ -35,13 +34,28 @@ Each run uses a fresh checkout of the merged commit, with your repo's `ansible.c
 
 Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it stops during a run, it runs that playbook once more when it starts again.
 
+## Control the queue
+
+Run these as the same user as `novare serve`, with the same settings file. They work while the service is running, and each run has a number.
+
+| Command | What it does |
+|---|---|
+| `novare status SETTINGS` | Lists the runs that haven't finished, and why any of them waits |
+| `novare show SETTINGS RUN` | Shows one run's hosts, commit, reasons, version changes and changed files |
+| `novare log SETTINGS RUN` | Prints the output of a run |
+| `novare history SETTINGS` | Lists the last 20 runs, or as many as `--limit` says |
+| `novare approve SETTINGS RUN` | Lets a waiting run start. The approval covers that run's commit |
+| `novare retry SETTINGS RUN` | Runs a failed run again, at the same commit and without asking for approval |
+| `novare skip SETTINGS RUN` | Drops a run. A later merge that changes the same hosts includes its change, and asks first |
+| `novare pause SETTINGS` | Starts no more runs. A run in progress finishes |
+| `novare resume SETTINGS` | Lets runs start again |
+
+A failed run holds back only the runs that depend on it, except on a critical host, where it holds back every other run. To roll back a deploy, merge a Git revert. It goes through the same queue and approval rules.
+
+A new installation reads the branch's newest commit as already deployed, and plans from the merges after it.
+
 ## Planned
 
-- **Deploys after a merge.** Each installation watches one Ansible repo. Each host is set to deploy by itself or to wait for your approval.
-- **Failures.** A failure holds back only the runs that depend on it. You'll retry or skip the failed run.
-- **Rollbacks.** Merge a Git revert to roll back a deployment through the usual queue and approval rules.
-- **Manual pause and resume.** In the first release, operators decide when to pause or resume deployments. Pausing lets the active run finish and holds later runs until an operator resumes the queue.
-- **History.** You'll read the record of every run and its saved output.
 - **Messages.** Telegram will notify you when a run fails or needs approval. Novare shows problems fetching or planning merges in the dashboard and sends one Telegram alert if the problem lasts five minutes.
 - **Installation.** Run Novare as a systemd service or with Docker Compose. Releases will include a Python wheel and a matching container image. A fresh install uses the current branch tip as its starting point and plans new merges from there. The queue starts paused until you enable deploys. The [installation and operations guide](https://github.com/hwwilliams/novare/issues/16) will cover both methods.
 - **A web page.** See the queue, saved run output and each host's last successful Novare deploy. A trusted reverse proxy signs in one operator group. Members can view runs and logs and can approve, retry or skip a run. Authentik will be the first documented example. Track the [web queue and history](https://github.com/hwwilliams/novare/issues/13).
