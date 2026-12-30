@@ -2,50 +2,33 @@
 
 import getpass
 import os
-from collections.abc import Callable
 from datetime import datetime
 
-from novare.queue import (
-    OpenRun,
-    PlanningProblem,
-    Queue,
-    QueuedRun,
-    QueueError,
-    own_failure,
-)
+from novare.queue import OpenRun, Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
-Say = Callable[[str], None]
-LATER = "`novare serve` starts it when its turn comes."
 
-
-def status(queue: Queue, say: Say) -> None:
+def status(queue: Queue) -> None:
     now = queue.snapshot()
     if now.paused:
         say("Paused: nothing new starts until you run `novare resume`.")
     else:
-        say("Deploys are on.")
+        say("Not paused: `novare serve` starts what's ready.")
     if now.problem:
-        _show_problem(now.problem, say)
+        title, *lines = now.problem.message.split("\n")
+        say(title)
+        for line in lines:  # Indented, so a line from the repo can't pass for one of Novare's
+            say(f"  {line}")
     if now.running is None and not now.opened:
         say("Nothing is queued.")
-        return
     if now.running is not None:
         say("")
         say(_line(now.running, "running"))
     for item in now.opened:
-        _show_open(item, say)
+        _show_open(item)
 
 
-def _show_problem(problem: PlanningProblem, say: Say) -> None:
-    # Indented, so a line from the repo can't pass for one of Novare's.
-    first, *rest = problem.message.split("\n")
-    say(first)
-    for line in rest:
-        say(f"  {line}")
-
-
-def _show_open(item: OpenRun, say: Say) -> None:
+def _show_open(item: OpenRun) -> None:
     run, reason = item.run, item.blocking_reason
     if run.status == "waiting":
         state = "needs your approval"
@@ -57,8 +40,6 @@ def _show_open(item: OpenRun, say: Say) -> None:
     say(_line(run, state))
     if run.status == "failed":
         say(f"  {run.failure}")
-        if reason == own_failure(run.id):  # The line above already says it
-            reason = None
     if run.status == "waiting":
         for why in run.reasons:
             say(f"  {why}")
@@ -66,7 +47,7 @@ def _show_open(item: OpenRun, say: Say) -> None:
         say(f"  Held: {reason}")
 
 
-def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
+def show(settings: Settings, queue: Queue, run_id: int) -> None:
     run = queue.find_run(run_id)
     say(_line(run, run.status))
     hosts = (f"{host} (critical)" if host in run.critical_hosts else host for host in run.hosts)
@@ -74,16 +55,11 @@ def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
     say(f"Commit: {run.commit}")
     say(f"Changes since: {run.base}")
     say(f"Policy: {run.policy}")
-    _show_list("Why", run.reasons, say)
-    _show_list(
-        "Versions",
-        run.steps,
-        say,
-    )
-    _show_list("Changed files", run.paths, say)
-    if merge := queue.get_merge(run.merge_id):
-        notes = [f"{note.path}: {note.reason}" for note in merge.notes]
-        _show_list("Also changed by this merge, and tied to no run", notes, say)
+    _show_list("Why", run.reasons)
+    _show_list("Versions", run.steps)
+    _show_list("Changed files", run.paths)
+    notes = [f"{note.path}: {note.reason}" for note in queue.merge_notes(run.merge_id)]
+    _show_list("Also changed by this merge, and tied to no run", notes)
     if run.approved_by:
         say(f"Approved by {run.approved_by} at {_time(run.approved_at)}")
     if run.started_at:
@@ -96,14 +72,14 @@ def show(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
         say(f"Output: `novare log` with run {run.id}")
 
 
-def _show_list(title: str, items, say: Say) -> None:
+def _show_list(title: str, items) -> None:
     if items:
         say(f"{title}:")
         for item in items:
             say(f"  {item}")
 
 
-def history(queue: Queue, limit: int, say: Say) -> None:
+def history(queue: Queue, limit: int) -> None:
     runs = queue.history(limit)
     if not runs:
         say("No runs yet.")
@@ -112,7 +88,7 @@ def history(queue: Queue, limit: int, say: Say) -> None:
         say(f"{when}  {_line(run, run.status)}")
 
 
-def log(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
+def log(settings: Settings, queue: Queue, run_id: int) -> None:
     run = queue.find_run(run_id)
     if run.log_file is None:
         raise QueueError(f"Run #{run.id} never started, so it has no output.")
@@ -127,17 +103,19 @@ def log(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
         ) from None
 
 
-def approve(queue: Queue, run_id: int, say: Say) -> None:
-    run = queue.approve(run_id, queue.find_run(run_id).commit, _who())
-    say(f"Approved run #{run.id}. {_when_it_starts(queue, run.id)}")
+def approve(queue: Queue, run_id: int) -> None:
+    run = queue.approve(run_id, _who())
+    say(f"Approved run #{run.id}.")
+    status(queue)
 
 
-def retry(queue: Queue, run_id: int, say: Say) -> None:
+def retry(queue: Queue, run_id: int) -> None:
     run = queue.retry(run_id)
-    say(f"Run #{run_id} is queued again as run #{run.id}. {_when_it_starts(queue, run.id)}")
+    say(f"Run #{run_id} is queued again as run #{run.id}.")
+    status(queue)
 
 
-def skip(queue: Queue, run_id: int, say: Say) -> None:
+def skip(queue: Queue, run_id: int) -> None:
     run = queue.skip(run_id)
     say(
         f"Skipped run #{run.id}. A later merge that changes the same hosts includes its change, "
@@ -145,48 +123,29 @@ def skip(queue: Queue, run_id: int, say: Say) -> None:
     )
 
 
-def pause(queue: Queue, say: Say) -> None:
+def pause(queue: Queue) -> None:
     queue.set_paused(True)
     say("Paused. Nothing new starts until you run `novare resume`.")
-    try:
-        running = queue.snapshot().running
-    except QueueError as err:
-        say(f"Can't check whether a run is in progress. {err}")
-        return
-    if running:
+    if running := queue.snapshot().running:
         say(f"Run #{running.id} is still running, and will finish.")
 
 
-def resume(queue: Queue, say: Say) -> None:
+def resume(queue: Queue) -> None:
     queue.set_paused(False)
-    try:
-        status(queue, say)
-    except QueueError as err:
-        say(f"Deploys are on, but the queue can't be listed. {err}")
+    status(queue)
 
 
-def _when_it_starts(queue: Queue, run_id: int) -> str:
-    """Say what still stands between a ready run and its start. The change is already saved."""
-    try:
-        now = queue.snapshot()
-    except QueueError:
-        return "`novare status` shows when it can start."
-    if now.paused:
-        return "It starts after `novare resume`."
-    if now.problem:
-        return f"It's held until {_short(now.problem.commit)} is fixed."
-    for item in now.opened:
-        if item.run.id == run_id and item.blocking_reason:
-            return f"It's held: {item.blocking_reason}"
-    return LATER
+def say(line: str) -> None:
+    """One line, so a line break in a name from the repo can't start another."""
+    print(plain(line))
+
+
+def plain(text: str) -> str:
+    return "".join(char if char.isprintable() or char == "\t" else ascii(char)[1:-1] for char in text)
 
 
 def _line(run: QueuedRun, state: str) -> str:
     return f"#{run.id} {state}: {run.target}"
-
-
-def _short(commit: str) -> str:
-    return commit[:12]
 
 
 def _time(seconds: float) -> str:
@@ -196,5 +155,5 @@ def _time(seconds: float) -> str:
 def _who() -> str:
     try:
         return getpass.getuser()
-    except (KeyError, OSError):  # A container can run as a user with no name
+    except OSError:  # A container can run as a user with no name
         return f"user {os.getuid()}"

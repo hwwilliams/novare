@@ -4,8 +4,6 @@ Novare reads your Ansible repo to work out what a merge should deploy. It can on
 
 Most of it is [Ansible's own sample layout](https://docs.ansible.com/ansible/latest/tips_tricks/sample_setup.html). A repo that follows this page still works with plain `ansible-playbook`, with or without Novare. The [example](../example) folder is a small repo laid out this way.
 
-Use `novare check` to check the layout and `novare plan` to preview a merge. [The README](../README.md#run-the-service) says how far deploying has come.
-
 ## Check your repo
 
 Run this in your Ansible repo. It needs [uv](https://docs.astral.sh/uv/), and it only reads files.
@@ -14,7 +12,7 @@ Run this in your Ansible repo. It needs [uv](https://docs.astral.sh/uv/), and it
 uvx --from git+https://github.com/hwwilliams/novare novare check
 ```
 
-It lists the places where the repo breaks a rule, and how to fix them. It leaves out the settings in your `ansible.cfg`.
+It lists the places where the repo breaks a rule, and how to fix them. The check doesn't read your `ansible.cfg`, so a `roles_path` or `inventory` set there doesn't change the result.
 
 ## The folders
 
@@ -47,7 +45,6 @@ To see what a machine should be, you open one file. It also means a deploy is al
 - A host with two jobs has one playbook that lists both roles.
 - A playbook can hold several plays, as long as no other playbook targets the same hosts.
 - A host in the inventory without a playbook is fine. Novare leaves it alone.
-- A host's name can't start or end with a space, or hold a line break.
 
 ### 2. Playbooks only list roles
 
@@ -76,7 +73,7 @@ Unfinished work stays on a branch until it's ready. There's no folder or group f
 
 ## What a merge deploys
 
-Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merge. Novare checks the layout at `AFTER` first. Run it from your repo or pass `--repo PATH`. If you leave out `AFTER`, it uses `HEAD`.
+Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merge. Novare checks the layout at `AFTER` first. Run it from your repo or pass `--repo PATH`.
 
 | You change | Novare plans a run for |
 | --- | --- |
@@ -129,5 +126,4 @@ Delegation can also require approval. A `delegate_to` target is exempt if it is 
 
 An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask.
 
-Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy` and defaults to `false`.
-An invalid value counts as critical.
+Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy`. An invalid value counts as critical.

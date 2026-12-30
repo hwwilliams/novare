@@ -16,9 +16,17 @@ ALLOW_REASONS = VERSION_REASONS | {DELEGATED}
 class Run:
     playbook: str
     hosts: tuple[str, ...]
-    policy: str
     reasons: tuple[str, ...]
     steps: tuple[VersionStep, ...]
+
+    @property
+    def plan_reasons(self) -> tuple[str, ...]:
+        """Why the plan asks for approval. A queued run can carry more lines than these."""
+        return self.reasons
+
+    @property
+    def policy(self) -> str:
+        return "ask" if self.plan_reasons else "auto"
 
 
 def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
@@ -105,5 +113,5 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             hosts, reasons, steps = zip(*batch, strict=True)
             reasons = tuple(sorted(set().union(*reasons)))
             steps = tuple(sorted(set().union(*steps)))
-            runs.append(Run(change.playbook, hosts, "ask" if reasons else "auto", reasons, steps))
+            runs.append(Run(change.playbook, hosts, reasons, steps))
     return tuple(runs)

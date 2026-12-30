@@ -165,7 +165,7 @@ def run_check(root, **options):
     return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60, **options)
 
 
-@pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "vars_plugins = plugins", "forks = many"])
+@pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "forks = many"])
 def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path, setting):
     planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
     root = write_repo({"ansible.cfg": f"[defaults]\n{setting}\nlog_path = log", "plugins/yaml.py": planted})

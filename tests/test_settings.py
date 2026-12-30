@@ -2,7 +2,8 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from novare.settings import SettingsError, load_settings
+from novare import NovareError
+from novare.settings import load_settings
 
 
 def test_defaults_and_local_paths(tmp_path):
@@ -64,14 +65,14 @@ def test_addresses_and_custom_settings(tmp_path, address):
 def test_invalid_settings_name_the_key(tmp_path, source, key):
     config = tmp_path / "settings.toml"
     config.write_text(source)
-    with pytest.raises(SettingsError, match=key):
+    with pytest.raises(NovareError, match=key):
         load_settings(config)
 
 
 def test_address_errors_and_repr_hide_passwords(tmp_path):
     config = tmp_path / "settings.toml"
     config.write_text('repo = "http://git:fake-password@example.com/source"\ndata = "data"')
-    with pytest.raises(SettingsError, match="repo") as error:
+    with pytest.raises(NovareError, match="repo") as error:
         load_settings(config)
     assert "fake-password" not in str(error.value)
     config.write_text('repo = "https://git:fake-password@example.com/source"\ndata = "data"')
@@ -106,5 +107,5 @@ def test_reads_the_telegram_settings(tmp_path):
 def test_refuses_half_or_wrong_telegram_settings(tmp_path, extra):
     path = tmp_path / "novare.toml"
     path.write_text(f"repo='repo'\ndata='data'\n{extra}\n")
-    with pytest.raises(SettingsError, match="telegram"):
+    with pytest.raises(NovareError, match="telegram"):
         load_settings(path)

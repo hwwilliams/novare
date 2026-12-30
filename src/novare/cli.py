@@ -7,15 +7,16 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from novare import commands as queue_commands
+from novare import NovareError, commands
 from novare.changes import find_changes
 from novare.check import Problem, check
-from novare.commits import GitReadError, read_commits
+from novare.commands import plain
+from novare.commits import read_commits
 from novare.plan import make_plan
-from novare.queue import Queue, QueueError
-from novare.repo import CannotRead, Repo
+from novare.queue import Queue
+from novare.repo import Repo
 from novare.service import serve
-from novare.settings import SettingsError, load_settings
+from novare.settings import load_settings
 
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -26,82 +27,52 @@ def main(args: list[str] | None = None) -> int:
         prog="novare", description="Deploys your Ansible playbooks after a merge."
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('novare')}")
-    commands = parser.add_subparsers(required=True, metavar="COMMAND")
-    command = commands.add_parser("check", help="list where a repo breaks the layout Novare requires")
+    subcommands = parser.add_subparsers(required=True, metavar="COMMAND")
+    command = subcommands.add_parser("check", help="list where a repo breaks the layout Novare requires")
     command.add_argument(
         "repo", nargs="?", type=Path, default=Path(), help="the repo's folder (default: this one)"
     )
     command.set_defaults(run=run_check)
-    command = commands.add_parser("plan", help="show which runs a change calls for")
+    command = subcommands.add_parser("plan", help="show which runs a change calls for")
     command.add_argument("before", help="the earlier Git revision")
     command.add_argument("after", nargs="?", default="HEAD", help="the later Git revision (default: HEAD)")
     command.add_argument("--repo", type=Path, default=Path(), help="the repo's folder (default: this one)")
     command.set_defaults(run=run_plan)
-    command = commands.add_parser("serve", help="watch a branch and run its playbooks")
+    command = subcommands.add_parser("serve", help="watch a branch and run its playbooks")
     command.add_argument("settings", type=Path, help="the settings file (TOML)")
     command.set_defaults(run=run_serve)
-    _add_queue_commands(commands)
+    _add_queue_commands(subcommands)
     options = parser.parse_args(args)
     try:
         return options.run(options)
-    except (CannotRead, GitReadError, QueueError, SettingsError, OSError) as err:
-        print(f"novare: {_plain(str(err))}", file=sys.stderr)
+    except (NovareError, OSError) as err:
+        print(f"novare: {plain(str(err))}", file=sys.stderr)
         return 2
 
 
-def _add_queue_commands(commands: argparse._SubParsersAction) -> None:
-    def add(name: str, help: str, action, *, takes_run: bool = False) -> argparse.ArgumentParser:
-        command = commands.add_parser(name, help=help)
+def _add_queue_commands(subcommands: argparse._SubParsersAction) -> None:
+    def add(name: str, help: str, action) -> argparse.ArgumentParser:
+        command = subcommands.add_parser(name, help=help)
         command.add_argument("settings", type=Path, help="the settings file that `novare serve` uses")
-        if takes_run:
-            command.add_argument("number", type=_count, metavar="RUN", help="the run's number")
         command.set_defaults(run=run_queue_command, action=action)
         return command
 
-    q = queue_commands
-    add("status", "show what's queued and why it waits", lambda s, queue, o: q.status(queue, _print_line))
-    add(
-        "show",
-        "show one run's hosts, reasons and changes",
-        lambda s, queue, o: q.show(s, queue, o.number, _print_line),
-        takes_run=True,
-    )
-    add(
-        "log",
-        "print the output of a run",
-        lambda s, queue, o: q.log(s, queue, o.number, _print_output),
-        takes_run=True,
-    )
-    command = add("history", "list recent runs", lambda s, queue, o: q.history(queue, o.limit, _print_line))
-    command.add_argument("--limit", type=_count, default=20, help="how many runs (default: 20)")
-    add(
-        "approve",
-        "let a waiting run start",
-        lambda s, queue, o: q.approve(queue, o.number, _print_line),
-        takes_run=True,
-    )
-    add(
-        "retry",
-        "run a failed run again",
-        lambda s, queue, o: q.retry(queue, o.number, _print_line),
-        takes_run=True,
-    )
-    add(
-        "skip",
-        "drop a run that hasn't succeeded",
-        lambda s, queue, o: q.skip(queue, o.number, _print_line),
-        takes_run=True,
-    )
-    add("pause", "start no more runs", lambda s, queue, o: q.pause(queue, _print_line))
-    add("resume", "let runs start again", lambda s, queue, o: q.resume(queue, _print_line))
+    def add_for_run(name: str, help: str, action) -> None:
+        command = add(name, help, lambda settings, queue, options: action(settings, queue, options.number))
+        command.add_argument("number", type=int, metavar="RUN", help="the run's number")
 
-
-def _count(text: str) -> int:
-    """A whole number from 1 up that SQLite can hold."""
-    number = int(text)
-    if not 0 < number < 2**63:
-        raise argparse.ArgumentTypeError(f"{text} isn't a number from 1 up")
-    return number
+    add("status", "show what's queued and why it waits", lambda _, queue, options: commands.status(queue))
+    add_for_run("show", "show one run's hosts, reasons and changes", commands.show)
+    add_for_run("log", "print the output of a run", commands.log)
+    command = add(
+        "history", "list recent runs", lambda _, queue, options: commands.history(queue, options.limit)
+    )
+    command.add_argument("--limit", type=int, default=20, help="how many runs (default: 20)")
+    add_for_run("approve", "let a waiting run start", lambda _, queue, num: commands.approve(queue, num))
+    add_for_run("retry", "run a failed run again", lambda _, queue, num: commands.retry(queue, num))
+    add_for_run("skip", "drop a run that hasn't succeeded", lambda _, queue, num: commands.skip(queue, num))
+    add("pause", "start no more runs", lambda _, queue, options: commands.pause(queue))
+    add("resume", "let runs start again", lambda _, queue, options: commands.resume(queue))
 
 
 def run_queue_command(options: argparse.Namespace) -> int:
@@ -147,26 +118,12 @@ def _interrupt(number, frame) -> None:
 
 
 def _say(message: str) -> None:
-    print("\n".join(map(_plain, message.split("\n"))), flush=True)
-
-
-def _print_line(message: str) -> None:
-    """One line, so a line break in a name from the repo can't start another."""
-    print(_plain(message))
-
-
-def _print_output(line: str) -> None:
-    """A line of a run's output, which keeps its tabs."""
-    print("\t".join(map(_plain, line.split("\t"))))
-
-
-def _plain(text: str) -> str:
-    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+    print("\n".join(map(plain, message.split("\n"))), flush=True)
 
 
 def _print_problems(problems: list[Problem]) -> int:
     for problem in problems:
-        where, what, fix = map(_plain, (problem.where, problem.what, problem.fix))
+        where, what, fix = map(plain, (problem.where, problem.what, problem.fix))
         print(f"{where}\n  {what}\n  Fix: {fix}\n")
     count = "1 problem" if len(problems) == 1 else f"{len(problems)} problems"
     print(f"{count} to fix before Novare can deploy this repo.")
@@ -180,15 +137,15 @@ def run_plan(options: argparse.Namespace) -> int:
         changes = find_changes(change.before, change.after, change.paths)
         runs = make_plan(change.before, change.after, changes)
     for run in runs:
-        print(_plain(f"{run.policy} {run.playbook} on {', '.join(run.hosts)}"))
+        print(plain(f"{run.policy} {run.playbook} on {', '.join(run.hosts)}"))
         for reason in run.reasons:
-            print(f"  {_plain(reason)}")
+            print(f"  {plain(reason)}")
         for step in run.steps:
-            print(f"  {_plain(str(step))}")
+            print(f"  {plain(str(step))}")
     if changes.untied:
         print("Not part of any run:")
     for item in changes.untied:
-        print("  " + _plain(f"{item.path}: {item.reason}"))
+        print("  " + plain(f"{item.path}: {item.reason}"))
     if not runs and not changes.untied:
         print("Nothing to deploy.")
     return 0
