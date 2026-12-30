@@ -4,8 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 
-from novare.changes import Changes, _hosts, _inventory_variables, _read_role, _switched, _with_roles
-from novare.repo import Repo, _is_list_of, mappings
+from novare.changes import Changes, inventory_variables, read_role, switched_files, target_hosts, with_roles
+from novare.repo import Repo, is_list_of, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
 DELEGATED = "another host"
@@ -31,7 +31,7 @@ class Run:
 
 def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
     host = repo.inventory.hosts.get(name)
-    values, unreadable = _inventory_variables(repo, host)
+    values, unreadable = inventory_variables(repo, host)
     errors = {
         f"{path} can't be read and may set the policy or approvals."
         for path, err in unreadable.items()
@@ -41,7 +41,7 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
     # A host missing from the inventory asks anyway, because it has no policy.
     if host is not None:
         for kind, owner in [("host_vars", name), *(("group_vars", g.name) for g in host.get_groups())]:
-            errors.update(_switched(before, repo, kind, owner))
+            errors.update(switched_files(before, repo, kind, owner))
     policy = values.get("novare_policy", "ask")
     if not isinstance(policy, str) or policy not in ("auto", "ask"):
         errors.add("novare_policy must be auto or ask, in plain text.")
@@ -49,7 +49,7 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
         errors.add("The host's policy is ask.")
     allow = values.get("novare_allow", {})
     if not isinstance(allow, dict) or not all(
-        _is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons) for reasons in allow.values()
+        is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons) for reasons in allow.values()
     ):
         errors.add("novare_allow must map names to lists of known reasons.")
         allow = {}
@@ -57,7 +57,7 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
 
 
 def _roles(repo: Repo) -> dict:
-    return {role: _read_role(repo, role) for role in sorted(repo.own_roles)}
+    return {role: read_role(repo, role) for role in sorted(repo.own_roles)}
 
 
 def _play_details(repo, roles, path):
@@ -65,8 +65,8 @@ def _play_details(repo, roles, path):
         return []
     return [
         (
-            _hosts(repo.inventory, [play]),
-            _with_roles(repo, roles, [play])[0],
+            target_hosts(repo.inventory, [play]),
+            with_roles(repo, roles, [play])[0],
             [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )

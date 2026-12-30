@@ -29,7 +29,7 @@ def read_commits(root: Path, before: str, after: str) -> Iterator[CommitChanges]
     git_dir = Path(os.fsdecode(found.removesuffix(b"\n")))
     old, new = _commit(git_dir, before), _commit(git_dir, after)
     with read_commit(git_dir, old) as first, read_commit(git_dir, new) as second:
-        yield CommitChanges(first, second, _changed_paths(git_dir, old, new))
+        yield CommitChanges(first, second, changed_paths(git_dir, old, new))
 
 
 @contextmanager
@@ -40,7 +40,7 @@ def read_commit(git_dir: Path, commit: str) -> Iterator[Repo]:
         yield Repo(Path(folder))
 
 
-def _changed_paths(git_dir: Path, old: str, new: str) -> tuple[str, ...]:
+def changed_paths(git_dir: Path, old: str, new: str) -> tuple[str, ...]:
     changed = run_git(git_dir, "diff-tree", "-r", "--name-only", "-z", old, new, "--")
     return tuple(map(os.fsdecode, changed.split(b"\0")[:-1]))
 

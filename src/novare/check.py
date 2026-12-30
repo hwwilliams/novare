@@ -136,30 +136,30 @@ def _contents(repo: Repo, plays: Plays) -> Iterator[Problem]:
             tasks = _tasks(play, key)
             if any(map(_has_settings, tasks)):
                 yield Problem(path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory)
-            if any(_task_role(task) is None and not _inside(task) for task in tasks):
+            if any(task_role(task) is None and not _inside(task) for task in tasks):
                 yield Problem(
                     path,
                     f"{_name(play)} has a task in `{key}` that doesn't bring in a role.",
                     to_role,
                 )
-        for entry in _role_entries(play):
+        for entry in role_entries(play):
             extra = sorted(entry.keys() - ROLE_KEYS)
             if extra:
                 names = ", ".join(f"`{key}`" for key in extra)
                 yield Problem(
                     path,
-                    f"{_name(play)} gives the role `{_role(entry)}` settings: {names}.",
+                    f"{_name(play)} gives the role `{role_name(entry)}` settings: {names}.",
                     to_inventory,
                 )
 
 
 def _roles(repo: Repo, plays: Plays) -> Iterator[Problem]:
     for path, play in plays:
-        names = [_role(entry) for entry in _role_entries(play)]
+        names = [role_name(entry) for entry in role_entries(play)]
         if not all(isinstance(name, str) and name for name in names):
             yield Problem(path, f"{_name(play)} has a role without a name.", "Name the role with `role`.")
             continue
-        names += [_task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
+        names += [task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
         for name in dict.fromkeys(names):
             # Ansible finds a role in a collection by itself
             if name and name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"):
@@ -171,14 +171,14 @@ def _roles(repo: Repo, plays: Plays) -> Iterator[Problem]:
 
 
 def _import_playbook(play: dict[str, Any]) -> bool:
-    return any(_module(key) == "import_playbook" for key in play)
+    return any(module_name(key) == "import_playbook" for key in play)
 
 
-def _role_entries(play: dict[str, Any]) -> list[dict[str, Any]]:
+def role_entries(play: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"role": e} if isinstance(e, str) else e for e in play.get("roles") or []]
 
 
-def _role(entry: dict[str, Any]) -> str:
+def role_name(entry: dict[str, Any]) -> str:
     return entry.get("role") or entry.get("name") or ""
 
 
@@ -202,10 +202,10 @@ def _has_settings(task: dict[str, Any]) -> bool:
     return any(key in place for place in places for key in ROLE_SETTINGS)
 
 
-def _task_role(task: dict[str, Any]) -> str | None:
+def task_role(task: dict[str, Any]) -> str | None:
     """The role a task brings in, or None when it does something else."""
     for key, value in task.items():
-        if _module(key) in ("import_role", "include_role"):
+        if module_name(key) in ("import_role", "include_role"):
             try:
                 settings = parse_kv(value) if isinstance(value, str) else value
             except AnsibleError:
@@ -215,7 +215,7 @@ def _task_role(task: dict[str, Any]) -> str | None:
     return None
 
 
-def _module(key: str) -> str:
+def module_name(key: str) -> str:
     for prefix in MODULE_PREFIXES:
         key = key.removeprefix(prefix)
     return key
