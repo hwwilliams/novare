@@ -10,7 +10,7 @@ from stat import S_ISDIR, S_ISREG
 from typing import Any
 
 from ansible.errors import AnsibleError
-from ansible.inventory.manager import IGNORED, InventoryManager, split_host_pattern
+from ansible.inventory.manager import IGNORED, InventoryManager
 from ansible.parsing.dataloader import DataLoader
 from ansible.parsing.vault import EncryptedString, is_encrypted
 from ansible.playbook.role.requirement import RoleRequirement
@@ -114,20 +114,6 @@ class Repo:
             if (path := f"playbooks/{p.name}") not in read
             and (S_ISDIR(_mode(p)) or "." not in p.name or p.suffix.lower() in (".yml", ".yaml", ".json"))
         ]
-
-    def hosts(self, pattern: str | list[str]) -> set[str]:
-        """The hosts a play targets, worked out by Ansible itself."""
-        return {host.name for host in self.inventory.get_hosts(pattern)}
-
-    def unknown_groups(self, pattern: str | list[str]) -> list[str]:
-        """The parts of a play's `hosts` that aren't the name of a group."""
-        return [
-            part for part in split_host_pattern(pattern) if part.lstrip("!&") not in self.inventory.groups
-        ]
-
-    def hosts_named_like_groups(self, pattern: str | list[str]) -> list[str]:
-        """The parts of a play's `hosts` that name a host as well as a group. Ansible picks the host."""
-        return [part for part in split_host_pattern(pattern) if part in self.inventory.hosts]
 
     @cached_property
     def inventory(self) -> InventoryManager:

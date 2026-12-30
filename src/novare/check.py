@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ansible.errors import AnsibleError
+from ansible.inventory.manager import split_host_pattern
 from ansible.parsing.splitter import parse_kv
 from ansible.playbook.role.include import RoleInclude
 from ansible.utils.collection_loader import AnsibleCollectionRef
@@ -58,7 +59,7 @@ def _folders(repo: Repo) -> Iterator[Problem]:
 
 def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     """Rule 1: each host belongs to exactly one playbook, which targets a group."""
-    _ = repo.inventory  # a repo without playbooks still needs one
+    inventory = repo.inventory  # A repo without playbooks still needs one
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
     used_by = defaultdict(set)
@@ -72,23 +73,25 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
         if "{{" in str(pattern):
             yield Problem(path, f"{_name(play)} only knows its hosts once it runs.", "Name a group.")
             continue
-        unknown = repo.unknown_groups(pattern)
+        parts = split_host_pattern(pattern)
+        unknown = [part for part in parts if part.lstrip("!&") not in inventory.groups]
         for part in unknown:
             yield Problem(
                 path,
                 f"{_name(play)} targets `{part}`, which isn't a group in the inventory.",
                 "Put the hosts in a group, and target the group.",
             )
-        for part in repo.hosts_named_like_groups(pattern) if not unknown else []:
-            yield Problem(
-                path,
-                f"{_name(play)} targets `{part}`, a group and also a host. Ansible picks the host.",
-                "Rename the host or the group.",
-            )
         if unknown:
             continue
-        for host in repo.hosts(pattern):
-            used_by[host].add(path)
+        for part in parts:
+            if part in inventory.hosts:
+                yield Problem(
+                    path,
+                    f"{_name(play)} targets `{part}`, a group and also a host. Ansible picks the host.",
+                    "Rename the host or the group.",
+                )
+        for host in inventory.get_hosts(pattern):
+            used_by[host.name].add(path)
     for host in sorted(used_by):
         # Ansible strips each line of the list of hosts a run is limited to, so `all ` would mean `all`.
         if host != host.strip() or len(host.splitlines()) != 1:
