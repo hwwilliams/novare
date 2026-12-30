@@ -118,6 +118,7 @@ def test_skips_intermediate_commits(remote):
         third = save(second)
         assert check_merges(settings, queue)
         assert queue.planned_commit() == third
+        assert [run.commit for run in queue.history()] == [third]
         assert not check_merges(settings, queue)
         assert queue.start_next().commit == third
 
