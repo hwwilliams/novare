@@ -18,7 +18,6 @@ from ansible.utils.collection_loader import AnsibleCollectionRef
 from novare.check import _module, _role, _role_entries, _task_role
 from novare.repo import CannotRead, Repo, _has_encrypted, _mode, _paths, mappings
 
-YAML = {"", ".yml", ".yaml", ".json"}
 TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
 DYNAMIC_VARS = re.compile(
     r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)|(?<![\w.'"])vars\b"""
@@ -110,7 +109,10 @@ class _Changes:
                 _hosts(self.inventory, plays), roles, _read_expressions(_expressions(plays)), tuple(doubts)
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
-        self.aliases = _inventory_aliases(after, self.inventory)
+        self.aliases = {
+            name: list(_aliases(_inventory_variables(after, host)[0]))
+            for name, host in self.inventory.hosts.items()
+        }
         self.reads = {
             (name, host): self.book_reads(book, host)
             for name, book in self.books.items()
@@ -472,34 +474,6 @@ def _through(read: _Reads, aliases: list[tuple[str, _Reads]]) -> _Reads:
         if added <= names:
             return _Reads(frozenset(names), dynamic, other_hosts)
         names.update(added)
-
-
-def _inventory_aliases(repo: Repo, inventory: InventoryManager) -> dict[str, list[tuple[str, _Reads]]]:
-    aliases = {host.name: list(_aliases(host.vars)) for host in inventory.hosts.values()}
-    for group in inventory.groups.values():
-        values = list(_aliases(group.vars))
-        for host in group.get_hosts():
-            aliases[host.name].extend(values)
-    for kind in ("group_vars", "host_vars"):
-        folder = repo.root / "inventory" / kind
-        known = inventory.groups if kind == "group_vars" else inventory.hosts
-        for file in sorted(_paths(folder)):
-            parts = list(file.relative_to(folder).parts)
-            if not S_ISREG(_mode(file)) or any(part.startswith(".") or part.endswith("~") for part in parts):
-                continue
-            if len(parts) > 1 and file.suffix not in YAML:
-                continue
-            owner = _vars_owner(parts, known)
-            if owner not in known:
-                continue
-            try:
-                values = list(_aliases(_vars(repo, file.relative_to(repo.root).as_posix())))
-            except CannotRead:
-                continue
-            hosts = _group_hosts(inventory, owner) if kind == "group_vars" else {owner}
-            for host in hosts:
-                aliases[host].extend(values)
-    return aliases
 
 
 def _vars_owner(parts: list[str], known: Iterable[str]) -> str:

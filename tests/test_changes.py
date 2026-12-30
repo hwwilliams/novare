@@ -136,6 +136,18 @@ def test_inventory_and_role_defaults_can_chain_on_one_host(plan):
     assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB}, set())
 
 
+def test_a_group_value_that_a_host_overrides_is_not_followed(plan):
+    [run] = plan(
+        {"inventory/group_vars/all.yml": "shared_port: 81"},
+        {
+            "inventory/group_vars/all.yml": "shared_port: 80",
+            GROUP: 'web_port: "{{ shared_port }}"',
+            HOST: "web_port: 8080",
+        },
+    ).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {PEER})
+
+
 def test_role_templates_use_inventory_variables(plan):
     [run] = plan(
         {GROUP: "greeting: Hello"},

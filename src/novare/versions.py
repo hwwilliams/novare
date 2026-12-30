@@ -13,7 +13,6 @@ from ansible.parsing.splitter import parse_kv
 
 from novare.changes import (
     TEMPLATE,
-    YAML,
     _aliases,
     _changed_keys,
     _expressions,
@@ -31,6 +30,7 @@ REMOVED = "container removed"
 UNKNOWN = "versions can't be compared"
 VERSION_REASONS = {MAJOR, OLDER, IMAGE, DATABASE, REMOVED, UNKNOWN}
 
+YAML = {"", ".yml", ".yaml", ".json"}
 DATABASES = re.compile(r"postgres|pgvector|timescale|mariadb|mysql|mssql|mongo|redis|valkey", re.I)
 VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
 IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:\s*(['"]?)(.+?)\1\s*(?:\s+#.*)?$""", re.M)
