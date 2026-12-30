@@ -126,6 +126,18 @@ def test_fix_for_one_host_of_a_failed_run_starts_while_the_other_stays_failed(qu
     assert (started.hosts, started.follows) == ((APP,), failed.id)
 
 
+@pytest.mark.parametrize("by_the_fix", [True, False], ids=["by the fix's merge", "by a later merge"])
+def test_host_marked_critical_after_its_run_failed_still_holds_unrelated_runs(queue, by_the_fix):
+    queue.add_merge("first", [plan(APP, WEB)])
+    failed = queue.finish(queue.start_next().id, 1)
+    queue.add_merge("fix", [plan(APP)], critical_hosts=(WEB,) if by_the_fix else ())
+    queue.add_merge("other", [plan(DNS, paths=("playbooks/dns.yml",))], critical_hosts=(WEB,))
+    rest, fix, other = queue.snapshot().opened
+    assert (rest.run.hosts, rest.run.status, fix.blocking_reason) == ((WEB,), "failed", None)
+    assert other.blocking_reason == f"Run #{rest.run.id} still has an open failure from run #{failed.id}."
+    assert queue.start_next().hosts == (APP,)
+
+
 def test_critical_failure_holds_until_every_host_finishes_or_is_skipped(queue):
     queue.set_first_commit("base", (APP, WEB, DNS))
     queue.add_merge("first", [plan(APP, WEB), plan(DNS, paths=("playbooks/dns.yml",))], critical_hosts=(APP,))

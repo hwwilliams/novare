@@ -218,8 +218,11 @@ def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
             if latest_critical in own and latest_critical not in other:
                 continue  # It waits for this run, so waiting for it too would never end
             handling = holder.status != "failed"  # A failed run can't start by itself
-            if handling and holder.critical:
-                return f"Run #{holder_id} is handling a failure on a critical host."
+            if holder.critical:
+                if handling:
+                    return f"Run #{holder_id} is handling a failure on a critical host."
+                if not own & other:  # Its broken host still holds everything but a fix for that failure
+                    return _failure_reason(max(other), held[max(other)])
             for failed_id in sorted(other - own, reverse=True):
                 failed = stored[failed_id]
                 if set(failed.hosts).intersection(run.hosts) or _shares_change(failed, run):
