@@ -74,10 +74,10 @@ def _critical(repo: Repo) -> set[str]:
     return critical
 
 
-def check_merges(settings: Settings, queue: Queue) -> bool | None:
+def check_merges(settings: Settings, queue: Queue) -> bool:
     """Save the newest plan if the branch has moved.
 
-    Returns None when the queue changed during planning, so the newest commit still isn't planned.
+    Returns whether to check again: a plan was saved, or the queue changed while it was being made.
     """
     state = queue.snapshot()
     root, tip = _fetch(settings)
@@ -104,21 +104,21 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
         else:
             trouble = "\n".join(f"{p.where}\n{p.what}\n{p.fix}" for p in problems)
         if trouble:
-            return False if queue.set_problem(tip, trouble, revision=state.revision) else None
+            return not queue.set_problem(tip, trouble, revision=state.revision)
         if planned is None:
             queue.set_first_commit(tip, repo.inventory.hosts)
             return True
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
         plan = _plan(root, repo, planned, tip, bases, opened, skipped, rewritten)
-        saved = queue.add_merge(
+        queue.add_merge(
             tip,
             critical_hosts=_critical(repo),
             revision=state.revision,
             ask_kept=REWRITTEN if rewritten else None,  # Their commits may have left the branch
             **plan,
         )
-        return saved or None
+        return True
 
 
 def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten) -> dict:

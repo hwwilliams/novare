@@ -182,12 +182,22 @@ class Stop(BaseException):
     pass
 
 
-def test_a_step_sends_what_waits_before_it_starts_a_run(deploy, telegram):  # noqa: F811
-    _, settings, queue = deploy
-    plan_change(deploy, **ASK)
-    with queue.service() as lock:
-        step(settings, queue, lock, str, telegram.messenger())
-    assert "needs your approval" in telegram.sent[0]
+def test_serve_sends_an_interrupted_run_before_it_starts_the_retry(deploy, telegram, monkeypatch):  # noqa: F811
+    queue = deploy[2]
+    plan_change(deploy)
+    with queue.service():
+        queue.start_next()  # The service stopped during this run.
+    sent = []
+
+    def playbook(*args):
+        sent.extend(telegram.sent)
+        raise Stop
+
+    monkeypatch.setattr(service, "run_playbook", playbook)
+    monkeypatch.setattr(service, "Messenger", lambda s, say: telegram.messenger())
+    with pytest.raises(Stop):
+        service.serve(telegram.settings, str)
+    assert len(sent) == 1 and sent[0].startswith("Run #1 failed")
 
 
 def test_serve_sends_failures_and_lasting_problems(deploy, telegram, monkeypatch):  # noqa: F811

@@ -496,7 +496,7 @@ def test_operator_change_during_planning_rejects_the_stale_merge(remote, monkeyp
 
         with monkeypatch.context() as patch:
             patch.setattr(merges, "make_plan", plan)
-            assert not check_merges(settings, queue)
+            assert check_merges(settings, queue)  # Check again
         assert after_action == (queue.snapshot(), queue.history())
         assert check_merges(settings, queue)
         [new] = runs(queue)
@@ -725,7 +725,9 @@ def test_a_rewrite_is_still_found_after_a_failed_save(remote, monkeypatch):
 
         with monkeypatch.context() as patch:
             patch.setattr(merges, "make_plan", interrupted)
-            assert not check_merges(settings, queue)
+            before = queue.history()
+            assert check_merges(settings, queue)  # Check again
+            assert queue.history() == before
         assert check_merges(settings, queue)
     [run] = runs(queue)
     assert (run.status, run.reasons) == ("waiting", (REWRITTEN,))

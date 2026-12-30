@@ -51,9 +51,12 @@ def test_deploys_a_merge(deploy):
     first = commit()
     said = []
     with queue.service() as lock:
+        assert step(settings, queue, lock, said.append) == (True, None)
         assert step(settings, queue, lock, said.append) == (False, None)
         second = change(commit, first)
-        assert step(settings, queue, lock, said.append) == (True, None)
+        assert step(settings, queue, lock, said.append) == (True, None)  # Planned
+        assert queue.history()[0].status == "ready"
+        assert step(settings, queue, lock, said.append) == (True, None)  # Run
     assert queue.snapshot().deployed == {"app-01.example.com": second}
     assert said[-1] == "Run #1 done."
     assert "second" in (settings.data / "logs" / "1.log").read_text()
@@ -76,6 +79,7 @@ def test_holds_runs_while_the_newest_commit_cannot_be_planned(deploy, monkeypatc
         git(settings.data.parent.parent, "update-ref", "refs/heads/main", second)
         monkeypatch.setattr(service, "run_playbook", lambda *args: 0)
         assert step(settings, queue, lock, str) == (True, None)
+        assert queue.history()[0].status == "done"
 
 
 def test_a_failed_fetch_starts_nothing(deploy, monkeypatch):
@@ -103,6 +107,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
         step(settings, queue, lock, str)
         change(commit, first)
         monkeypatch.setattr(service, "run_playbook", interrupt)
+        step(settings, queue, lock, str)
         with pytest.raises(KeyboardInterrupt):
             step(settings, queue, lock, str)
 
@@ -111,6 +116,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
 
         monkeypatch.setattr(service, "run_playbook", refuse)
         said = []
+        assert step(settings, queue, lock, said.append) == (True, None)  # Recovered
         assert step(settings, queue, lock, said.append) == (True, None)
     assert said == [
         "Run #1 was interrupted.",
@@ -154,7 +160,7 @@ def test_serve_reports_bad_settings(tmp_path, capsys):
 def test_nothing_starts_until_the_newest_commit_is_planned(deploy, monkeypatch):
     commit, settings, queue = deploy
     commit()
-    monkeypatch.setattr(service, "check_merges", lambda *args: None)
+    monkeypatch.setattr(service, "check_merges", lambda *args: True)
     monkeypatch.setattr(queue, "start_next", lambda: pytest.fail("A run started"))
     with queue.service() as lock:
         assert step(settings, queue, lock, str) == (True, None)
@@ -177,6 +183,7 @@ def test_keeps_a_result_until_it_can_be_saved(deploy, monkeypatch):
     with queue.service() as lock:
         step(settings, queue, lock, str)
         change(commit, first)
+        step(settings, queue, lock, str)
         assert step(settings, queue, lock, said.append) == (True, None)
     assert (len(attempts), ran) == (3, [1])
     assert said[1:] == ["Can't save the result of run #1. Trying again. The queue is locked.", "Run #1 done."]
