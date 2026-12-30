@@ -38,6 +38,7 @@ def test_the_example_follows_the_layout():
         ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "has no"),
         ({"inventory/hosts.yml": None}, "inventory/", "has no inventory file"),
         ({"inventory/hosts.yml": "a: [b"}, "inventory/hosts.yml", "can't be read"),
+        ({"inventory/web.yml": "$HOME: {hosts: {web-01.example.com: }}"}, "inventory/", "variable"),
         ({"playbooks/wiki.yml": None, "playbooks/dns.yml": None}, "playbooks/", "no playbooks"),
         ({"playbooks/later/new.yml": "[]"}, "playbooks/later", "would miss"),
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),

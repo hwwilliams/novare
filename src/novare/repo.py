@@ -126,6 +126,10 @@ class Repo:
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:
             raise CannotRead(where, f"has a part that Ansible leaves out: {skipped[0]}")
+        # Ansible fills in such a name when it looks for variables, so it would skip that name's files
+        for name in [*inventory.groups, *inventory.hosts]:
+            if os.path.expandvars(name) != name:
+                raise CannotRead(where, f"has the name `{name}`, which holds an environment variable")
         return inventory
 
     @cached_property
