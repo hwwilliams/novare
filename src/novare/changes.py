@@ -189,6 +189,7 @@ class _Changes:
         inventories = (self.old_inventory, self.inventory)
         known = set().union(*(each.hosts if host_file else each.groups for each in inventories))
         owners = [name for name in dict.fromkeys((parts[0], bare)) if name in known] or [bare]
+        read, unread = False, set()
         for owner in owners:
             hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
             if not hosts:
@@ -197,7 +198,13 @@ class _Changes:
             # A skipped file can hold a policy, so a switch asks whatever the file says
             for reason in _switched(self.before, self.after, kind, owner):
                 self.settings(path, hosts, reason)
-            self.read_variables(path, host_file, hosts)
+            if _reads(self.before, self.after, kind, owner, path):
+                read = True
+                self.read_variables(path, host_file, hosts)
+            else:
+                unread |= hosts
+        if unread and not read:
+            self.ignored(path, unread)
 
     def read_variables(self, path: str, host_file: bool, hosts: set[str]) -> None:
         try:
@@ -220,6 +227,23 @@ class _Changes:
             self.settings(path, hosts, CONNECTION)
         cross_host = self.other_hosts(path, hosts)
         self.group_variables(path, hosts, changed - connection, cross_host)
+
+    def ignored(self, path: str, hosts: set[str]) -> None:
+        """A file Ansible never reads still asks, because someone may count on a policy in it."""
+        if not S_ISREG(_mode(self.after.root / path)) or path.lower().endswith(".md"):
+            return
+        try:
+            if not _changed_keys(_vars(self.before, path), _vars(self.after, path)):
+                return
+        except CannotRead:
+            pass
+        found = False
+        for name, book in self.books.items():
+            if reached := book.hosts & hosts:
+                self.add(name, path, reached, f"Ansible ignores {path}.")
+                found = True
+        if not found:
+            self.note(path, "Ansible ignores this file.")
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
         found = set()
@@ -326,6 +350,15 @@ def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]
                 if skipped
                 else f"Ansible now reads {path}, which it skipped before."
             )
+
+
+def _reads(before: Repo, after: Repo, kind: str, owner: str, path: str) -> bool:
+    """Whether Ansible reads this file for the owner on either side of a merge, perhaps through a link."""
+    return any(
+        (repo.root / path).resolve()
+        in {(repo.root / read).resolve() for read in repo.variable_files(kind, owner)}
+        for repo in (before, after)
+    )
 
 
 def _hosts(inventory: InventoryManager, plays: list[dict]) -> set[str]:

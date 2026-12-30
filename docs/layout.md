@@ -93,6 +93,8 @@ You can put variables in one file, such as `group_vars/web.yml`, or in a folder,
 
 Keep only one of the two for each name, because Ansible reads just one. A `group_vars/web/` folder makes it skip `group_vars/web.yml`. When a merge makes Ansible skip a variables file that's still there, or read one it skipped before, Novare asks for approval for every host the file covers, and for a run that delegates to one of them. It asks even if the file only holds Novare settings, because one of them could be `novare_policy`.
 
+Ansible also ignores some files under `group_vars/` and `host_vars/`, such as `group_vars/web.yml` beside `group_vars/web/`, or a hidden file inside that folder. When a merge adds or changes settings in such a file, Novare says that Ansible ignores it and asks for approval for every host the file is named for. It asks because the file may hold a `novare_policy` that isn't in effect. Markdown files and files that set nothing are left alone.
+
 When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to an `ansible_*` setting or a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
 
 Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. They don't make any run ask for approval.

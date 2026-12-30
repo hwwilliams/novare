@@ -3,7 +3,14 @@ from textwrap import dedent
 
 import pytest
 
-from novare.changes import Changes, PlaybookChange, _expressions, _read_expressions, find_changes
+from novare.changes import (
+    Changes,
+    PlaybookChange,
+    UntiedChange,
+    _expressions,
+    _read_expressions,
+    find_changes,
+)
 from novare.repo import Repo
 
 WEB = "web-01.example.com"
@@ -546,3 +553,56 @@ def test_a_file_that_two_names_read_reaches_both(plan):
     source = f"web: {{hosts: {{node: , {NODE}: , {PEER}: }}}}"
     [run] = plan({path: "web_port: 81"}, {SOURCE: source, path: "web_port: 80"}).playbooks
     assert run.hosts == {"node", NODE}
+
+
+@pytest.mark.parametrize("text", ["novare_policy: ask", "ansible_user: example", "web_port: 81", VAULT])
+@pytest.mark.parametrize(
+    ("path", "read", "hosts"),
+    [
+        (GROUP, "inventory/group_vars/web/main.yml", {WEB, PEER}),
+        (f"inventory/host_vars/{WEB}.yml", HOST, {WEB}),
+        ("inventory/group_vars/web/.hidden.yml", "inventory/group_vars/web/main.yml", {WEB, PEER}),
+        ("inventory/group_vars/web/main.yml~", "inventory/group_vars/web/main.yml", {WEB, PEER}),
+        ("inventory/group_vars/web/main.yml.off", "inventory/group_vars/web/main.yml", {WEB, PEER}),
+    ],
+)
+def test_a_file_that_ansible_ignores_is_unsure(plan, path, read, hosts, text):
+    result = plan({path: text}, {read: "unused: 1"})
+    [run] = result.playbooks
+    assert (run.playbook, run.hosts, run.paths) == (BOOK, hosts, {path})
+    assert run.reasons == {f"Ansible ignores {path}."}
+    assert not result.untied
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (GROUP, None, "# Nothing is set here"),
+        (GROUP, "web_port: 80", "web_port: 80 # Changed"),
+        (GROUP, "novare_policy: ask", None),
+        ("inventory/group_vars/web/.gitkeep", None, ""),
+        ("inventory/group_vars/web/README.md", None, "# Web\nWhat these settings are for."),
+    ],
+)
+def test_an_ignored_file_that_sets_nothing_new_is_no_reason_to_ask(plan, path, old, new):
+    baseline = {"inventory/group_vars/web/main.yml": "unused: 1", path: old}
+    assert plan({path: new}, baseline) == Changes((), ())
+
+
+def test_an_ignored_file_for_hosts_without_a_playbook_is_reported(plan):
+    path = "inventory/group_vars/idle.yml"
+    source = f"{INVENTORY}\nidle: {{hosts: {{{IDLE}: }}}}"
+    result = plan(
+        {path: "novare_policy: ask"}, {SOURCE: source, "inventory/group_vars/idle/main.yml": "unused: 1"}
+    )
+    assert result == Changes((), (UntiedChange(path, "Ansible ignores this file."),))
+
+
+def test_a_file_that_ansible_reads_through_a_link_is_not_ignored(plan, tmp_path):
+    folder = "inventory/group_vars/web"
+    for side in ("before", "after"):
+        (tmp_path / side / folder).mkdir(parents=True)
+        (tmp_path / side / folder / "main.yml").symlink_to(".shared.yml")
+    path = f"{folder}/.shared.yml"
+    [run] = plan({path: "web_port: 81"}, {path: "web_port: 80"}).playbooks
+    assert (run.hosts, run.reasons) == ({WEB, PEER}, set())
