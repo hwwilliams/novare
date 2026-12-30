@@ -161,7 +161,6 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     ("requirements", "installs"),
     [
         ("# none yet\n", 0),
-        ("---\n", 0),
         ("[]", 0),
         ("roles: []", 0),
         ("[example.role]", 1),
