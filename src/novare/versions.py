@@ -185,7 +185,6 @@ class Versions:
         self.repos = (before, after)
         self.roles = (old_roles, new_roles)
         self.images = cache(_images)
-        self.inventory = cache(lambda repo: repo.read_inventory(allow_empty=True))
 
     def _read_images(self, repo, book, roles, errors):
         images = {}
@@ -204,7 +203,7 @@ class Versions:
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
             defaults, ambiguous_defaults = _role_variables(own, "defaults")
             overrides, ambiguous_overrides = _role_variables(own, "vars")
-            inventory, bad = _inventory_variables(repo, self.inventory(repo).hosts.get(host))
+            inventory, bad = _inventory_variables(repo, repo.inventory.hosts.get(host))
             effective = defaults | inventory | overrides
             image_values = self._read_images(repo, book, own, errors)
             tracked, database, whole = _image_variables(effective, image_values)

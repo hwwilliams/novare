@@ -57,6 +57,8 @@ def _folders(repo: Repo) -> Iterator[Problem]:
 def _targets(repo: Repo, playbooks: list[Playbook]) -> Iterator[Problem]:
     """Rule 1: each host belongs to exactly one playbook, which targets a group."""
     _ = repo.inventory  # a repo without playbooks still needs one
+    if not repo.inventory_sources:
+        raise CannotRead("inventory/", "has no inventory file")
     used_by = defaultdict(set)
     for playbook in playbooks:
         for play in playbook.plays:

@@ -55,10 +55,9 @@ def _roles(repo: Repo) -> dict:
 def _play_details(repo, roles, path):
     if path not in repo.playbook_paths():
         return []
-    inventory = repo.inventory if repo.inventory_sources else repo.read_inventory(allow_empty=True)
     return [
         (
-            _hosts(inventory, [play]),
+            _hosts(repo.inventory, [play]),
             _with_roles(repo, roles, [play])[0],
             [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
             "serial" in play,

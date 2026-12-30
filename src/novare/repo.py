@@ -138,8 +138,6 @@ class Repo:
 
     @cached_property
     def inventory(self) -> InventoryManager:
-        if not self._entries("inventory"):
-            raise CannotRead("inventory/", "doesn't exist or is empty")
         return self.read_inventory()
 
     @cached_property
@@ -148,15 +146,15 @@ class Repo:
         files = sorted(p.relative_to(folder.parent) for p in _paths(folder) if S_ISREG(_mode(p)))
         return [str(f) for f in files if not any(IGNORED.search(os.fsencode(part)) for part in f.parts)]
 
-    def read_inventory(self, path: str | None = None, *, allow_empty: bool = False) -> InventoryManager:
+    def read_inventory(self, path: str | None = None) -> InventoryManager:
         """Read YAML sources without looking up files based on host or group names."""
         self._check_inventory_links()
         inventory = InventoryManager(self._loader, parse=False)
-        sources = [path] if path else self.inventory_sources
         where = path or "inventory/"
         try:
             with _kept_warnings() as warnings:
-                parsed = [inventory.parse_source(self._loader.path_dwim(source)) for source in sources]
+                for source in [path] if path else self.inventory_sources:
+                    inventory.parse_source(self._loader.path_dwim(source))
                 inventory.reconcile_inventory()
         except AnsibleError as err:
             raise CannotRead(where, f"can't be read: {_reason(err)}") from err
@@ -164,8 +162,6 @@ class Repo:
             if self._loader.io_error is not None:
                 error, self._loader.io_error = self._loader.io_error, None
                 raise error from None
-        if not any(parsed) and (sources or not allow_empty):
-            raise CannotRead(where, "has no readable inventory source")
         # Ansible only warns about a part it leaves out, such as a misspelled `hosts`
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:

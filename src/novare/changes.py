@@ -82,8 +82,7 @@ class _Changes:
     def __init__(self, before: Repo, after: Repo):
         self.before, self.after = before, after
         self.roles = {name: _read_role(after, name) for name in sorted(after.own_roles)}
-        self.old_inventory = before.read_inventory(allow_empty=True)
-        self.inventory = after.read_inventory(allow_empty=True)
+        self.old_inventory, self.inventory = before.inventory, after.inventory
         self.old_hosts, _ = _inventory_state(self.old_inventory)
         self.new_hosts, _ = _inventory_state(self.inventory)
         self.old_targets = {
