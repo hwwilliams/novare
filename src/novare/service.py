@@ -3,12 +3,11 @@
 import time
 from collections.abc import Callable
 
-from novare.commits import GitReadError
-from novare.merges import MergeError, check_merges
+from novare import NovareError
+from novare.merges import check_merges
 from novare.messages import Messenger
-from novare.queue import Queue, QueuedRun, QueueError
-from novare.repo import CannotRead
-from novare.runner import RunError, run_playbook
+from novare.queue import Queue
+from novare.runner import run_playbook
 from novare.settings import Settings
 
 
@@ -18,13 +17,13 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
     queue = Queue(settings.queue_file)
     with queue.service() as lock:
         say(f"Watching the {settings.branch} branch.")
-        if queue.paused():
+        if queue.snapshot().paused:
             say("The queue is paused, so nothing will deploy until you run `novare resume`.")
         messenger = Messenger(settings, say)
         said = None
         while True:
-            busy, trouble = step(settings, queue, lock, say, messenger)
-            messenger.send_runs(queue)
+            messenger.send_runs(queue)  # Before a run, which can take an hour
+            busy, trouble = step(settings, queue, lock, say)
             if not busy:  # A check cut short says nothing about whether the problem is gone
                 messenger.watch(trouble)
             # The same trouble comes back on every check, so say it once.
@@ -35,62 +34,35 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
                 time.sleep(settings.check_every)
 
 
-def step(
-    settings: Settings,
-    queue: Queue,
-    lock: int,
-    say: Callable[[str], None],
-    messenger: Messenger | None = None,
-) -> tuple[bool, str | None]:
-    """Plan any new merge and run the next playbook.
+def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]) -> tuple[bool, str | None]:
+    """Plan any new merge, or run the next playbook.
 
     Returns whether to check again at once, and what stopped Novare from going ahead, if anything did.
     """
     try:
         _remove_old_logs(settings)
-        # No playbook of ours is running here, so a run still marked as running was interrupted.
+        # No playbook of ours is running here, so a run still marked as running never had its end saved.
         if interrupted := queue.recover():
-            say(f"Run #{interrupted.id} was interrupted.")
-        if check_merges(settings, queue) is None:
-            return True, None  # Plan the newest commit again before anything starts
-        if messenger:  # Before a run, which can take an hour
-            messenger.send_runs(queue)
+            say(f"Run #{interrupted.id} failed. {interrupted.failure}")
+            return True, None
+        if check_merges(settings, queue):
+            return True, None  # Check again before anything starts
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
-        if problem := queue.problem():
+        if problem := queue.snapshot().problem:
             return False, problem.message
         run = queue.start_next()
         if run is None:
             return False, None
-        say(f"Run #{run.id}: {run.playbook} on {', '.join(run.hosts)}")
+        say(f"Run #{run.id} started: {run.target}")
         try:
             code, failure = run_playbook(settings, run, lock), None
-        except (RunError, OSError) as err:
+        except (NovareError, OSError) as err:
             code, failure = None, str(err)
-        done = _save_result(settings, queue, run.id, code, failure, say)
+        done = queue.finish(run.id, code, failure=failure)
         say(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else ""))
         return True, None
-    except (MergeError, QueueError, CannotRead, GitReadError, OSError) as err:
+    except (NovareError, OSError) as err:
         return False, str(err)
-
-
-def _save_result(
-    settings: Settings,
-    queue: Queue,
-    run_id: int,
-    code: int | None,
-    failure: str | None,
-    say: Callable[[str], None],
-) -> QueuedRun:
-    """Keep trying. Going on would mark the run as interrupted and could run its playbook again."""
-    said = False
-    while True:
-        try:
-            return queue.finish(run_id, code, failure=failure)
-        except QueueError as err:
-            if not said:
-                say(f"Can't save the result of run #{run_id}. Trying again. {err}")
-                said = True
-            time.sleep(settings.check_every)
 
 
 def _remove_old_logs(settings: Settings) -> None:

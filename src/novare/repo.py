@@ -15,10 +15,12 @@ from ansible.playbook.role.requirement import RoleRequirement
 from ansible.template import trust_as_template
 from ansible.utils.display import Display
 
+from novare import NovareError
+
 PLAY_LISTS = {"roles": (str, dict), "pre_tasks": (dict,), "post_tasks": (dict,)}
 
 
-class CannotRead(Exception):
+class CannotRead(NovareError):
     """A file or folder that's missing or that Ansible can't read."""
 
     def __init__(self, path: str | Path, reason: str, encrypted: bool = False):

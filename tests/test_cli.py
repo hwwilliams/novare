@@ -81,3 +81,11 @@ def test_plan_reports_cannot_read_on_one_line(history, capsys):
     out = capsys.readouterr()
     assert not out.out
     assert out.err.splitlines() == [r"novare: 'no\ncommit\x1b' doesn't name a commit Git can read"]
+
+
+def test_plan_says_when_git_is_missing(history, capsys, monkeypatch):
+    root, save = history
+    save()
+    monkeypatch.setenv("PATH", "")
+    assert main(["plan", "HEAD", "--repo", str(root)]) == 2
+    assert "No such file or directory: 'git'" in capsys.readouterr().err
