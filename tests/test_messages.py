@@ -1,14 +1,18 @@
+import time
 import urllib.error
 from dataclasses import replace
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import pytest
 from test_commands import ASK, plan_change, run_step
 from test_service import deploy  # noqa: F401 (a fixture)
 
-from novare import messages
+from novare import messages, service
+from novare.merges import MergeError
 from novare.messages import Messenger
-from novare.queue import Queue
+from novare.queue import Queue, QueueError
+from novare.service import step
 
 TOKEN = "123:secret-token"
 
@@ -93,11 +97,12 @@ def test_one_message_for_a_problem_that_lasts(telegram):
     messenger = telegram.messenger(clock=lambda: now[0])
     for now[0], problem in ((0, "a"), (299, "b"), (300, "b"), (900, "b")):
         messenger.watch(problem)
-    assert telegram.sent == ["Novare has been stuck for five minutes.\nb"]
+    assert telegram.sent == ["Novare has been stuck for over five minutes.\nb"]
     messenger.watch(None)
     for now[0] in (1000, 1301):
-        messenger.watch("c" * 5000)
+        messenger.watch("c" * 5000 + "\nDo this.")
     assert len(telegram.sent) == 2 and len(telegram.sent[1]) == messages.LONGEST
+    assert telegram.sent[1].endswith("c\n…\nDo this.")
 
 
 @pytest.mark.parametrize(
@@ -105,6 +110,7 @@ def test_one_message_for_a_problem_that_lasts(telegram):
     [
         ("not a token", None, "doesn't hold a bot token"),
         (None, None, "Can't read the Telegram token file"),
+        (TOKEN, ValueError(f"proxy URL with no authority {TOKEN}"), "Can't reach Telegram"),
         (TOKEN, urllib.error.HTTPError(f"/bot{TOKEN}", 401, "no", {}, None), "HTTP 401"),
     ],
 )
@@ -126,3 +132,81 @@ def test_without_the_settings_nothing_is_sent(deploy, telegram):  # noqa: F811
     messenger.send_runs(queue)
     messenger.watch("a")
     assert telegram.sent == [] and telegram.said == [] and queue.unsent()
+
+
+def test_a_message_the_queue_cannot_record_is_not_sent_again(deploy, telegram, monkeypatch):  # noqa: F811
+    queue = deploy[2]
+    plan_change(deploy, **ASK)
+    now = [0]
+    messenger = telegram.messenger(clock=lambda: now[0])
+
+    def full(self, run_id, kind):
+        raise QueueError("The disk is full.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Queue, "mark_sent", full)
+        for now[0] in (0, 60, 120):
+            messenger.send_runs(queue)
+    messenger.send_runs(queue)
+    assert len(telegram.sent) == 1 and not queue.unsent()
+
+
+def test_slow_messages_wait_for_the_next_check(deploy, telegram, monkeypatch):  # noqa: F811
+    queue = deploy[2]
+    plan_change(deploy, **ASK)
+    run = queue.unsent()[0]
+    monkeypatch.setattr(Queue, "unsent", lambda self: (run, replace(run, id=2), replace(run, id=3)))
+    monkeypatch.setattr(Queue, "mark_sent", lambda self, run_id, kind: None)
+    now = iter(range(0, 1000, 5))
+    telegram.messenger(clock=lambda: next(now)).send_runs(queue)
+    assert len(telegram.sent) == 1
+
+
+def test_says_an_interrupted_run_is_queued_again(deploy, telegram, monkeypatch):  # noqa: F811
+    _, settings, queue = deploy
+    plan_change(deploy)
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(service, "run_playbook", interrupt)
+    with queue.service() as lock:
+        with pytest.raises(KeyboardInterrupt):
+            step(settings, queue, lock, str)
+        queue.recover()
+    telegram.messenger().send_runs(queue)
+    assert "stopped during this run. It's queued again" in telegram.sent[0]
+
+
+class Stop(BaseException):
+    pass
+
+
+def test_a_step_sends_what_waits_before_it_starts_a_run(deploy, telegram):  # noqa: F811
+    _, settings, queue = deploy
+    plan_change(deploy, **ASK)
+    with queue.service() as lock:
+        step(settings, queue, lock, str, telegram.messenger())
+    assert "needs your approval" in telegram.sent[0]
+
+
+def test_serve_sends_failures_and_lasting_problems(deploy, telegram, monkeypatch):  # noqa: F811
+    plan_change(deploy)
+    now = [0]
+
+    def broken(*args):
+        raise MergeError("Can't fetch the branch.")
+
+    def sleep(seconds):
+        now[0] += 400
+        if len(telegram.sent) == 2:
+            raise Stop
+        assert now[0] < 4000, telegram.sent
+        monkeypatch.setattr(service, "check_merges", broken)
+
+    monkeypatch.setattr(service, "run_playbook", lambda *args: 4)
+    monkeypatch.setattr(service, "time", SimpleNamespace(sleep=sleep, time=time.time))
+    monkeypatch.setattr(service, "Messenger", lambda s, say: telegram.messenger(clock=lambda: now[0]))
+    with pytest.raises(Stop):
+        service.serve(telegram.settings, str)
+    assert "Run #1 failed" in telegram.sent[0] and "stuck" in telegram.sent[1]

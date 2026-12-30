@@ -25,7 +25,8 @@ def serve(settings: Settings, say: Callable[[str], None]) -> None:
         while True:
             busy, trouble = step(settings, queue, lock, say, messenger)
             messenger.send_runs(queue)
-            messenger.watch(trouble)
+            if not busy:  # A check cut short says nothing about whether the problem is gone
+                messenger.watch(trouble)
             # The same trouble comes back on every check, so say it once.
             if trouble and trouble != said:
                 say(trouble)
