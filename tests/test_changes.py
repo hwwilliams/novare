@@ -169,6 +169,13 @@ def test_a_group_setting_does_not_report_hosts_without_a_playbook(plan):
     assert not result.untied
 
 
+@pytest.mark.parametrize("task", ["- debug: var=web_port", "- debug: {var: web_port}"])
+def test_printing_a_setting_is_no_reason_to_run(plan, task):
+    result = plan({GROUP: "web_port: 81"}, {TASKS: task})
+    assert not result.playbooks
+    assert [item.path for item in result.untied] == [GROUP]
+
+
 def test_role_templates_use_inventory_variables(plan):
     [run] = plan(
         {GROUP: "greeting: Hello"},

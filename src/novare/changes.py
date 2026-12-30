@@ -11,7 +11,6 @@ from ansible.errors import AnsibleError
 from ansible.inventory.helpers import sort_groups
 from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
-from ansible.parsing.splitter import parse_kv
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
@@ -23,7 +22,7 @@ DYNAMIC_VARS = re.compile(
     r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)|(?<![\w.'"])vars\b"""
 )
 OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
-CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
+CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
@@ -428,9 +427,7 @@ def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from _expressions(key)
-            yield from _expressions(item, isinstance(key, str) and key in CONDITIONS)
-            if isinstance(key, str) and _module(key) == "debug" and isinstance(item, str):
-                yield from _expressions(parse_kv(item).get("var"), bare=True)
+            yield from _expressions(item, key in CONDITIONS)
     elif isinstance(value, list):
         for item in value:
             yield from _expressions(item, bare)
