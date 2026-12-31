@@ -121,7 +121,7 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
         if saved:
             say(f"Planned {tip[:12]}.")
             for note in plan["notes"]:
-                say(plain(f"No run covers {note.path}. {note.reason}"))  # One line each
+                say(plain(f"No run covers a change in {note.path}. {note.reason}"))  # One line each
         return True
 
 
