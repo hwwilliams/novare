@@ -55,7 +55,7 @@ def test_reports_a_change_without_a_run_in_a_file_that_has_a_run(commit, setting
     assert [run.paths for run in queue.history()] == [(group,)]
     assert said == [
         f"Planned {second[:12]}.",
-        f"No run covers a change in {group}. No role or play that runs on the group's hosts uses spare.",
+        f"No run covers a change in {group}. No task, template or play on the group's hosts uses spare.",
     ]
 
 
