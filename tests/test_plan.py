@@ -49,6 +49,13 @@ def plan(tmp_path):
         ("example.com/web@sha256:aaa", "example.com/web@sha256:bbb", ("versions can't be compared",)),
         ("example.com/web:1.2@sha256:aaa", "example.com/web:1.2@sha256:bbb", ()),
         ("example.com/web:{{ tag }}", "example.com/web:{{ newer }}", ("versions can't be compared",)),
+        # Docker Compose's default, which has a colon of its own
+        ("example.com/web:${TAG:-release}", "example.com/web:${TAG:-next}", ("versions can't be compared",)),
+        (
+            "example.com/web:${TAG:-${RELEASE}}",
+            "example.com/web:${TAG:-${NEXT}}",
+            ("versions can't be compared",),
+        ),
     ],
 )
 def test_image_steps(plan, old, new, reasons):

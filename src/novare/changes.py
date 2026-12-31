@@ -544,7 +544,7 @@ def _group_hosts(inventory: InventoryManager, name: str) -> set[str]:
     return {host.name for host in group.get_hosts()} if group else set()
 
 
-def host_settings(values: dict) -> dict:
+def comparable_variables(values: dict) -> dict:
     """These variables without Novare's own, and without the ones that differ between two checkouts."""
     return {
         key: value
@@ -556,7 +556,7 @@ def host_settings(values: dict) -> dict:
 def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
     groups = {}
     for name, group in inventory.groups.items():
-        values = host_settings(group.vars)
+        values = comparable_variables(group.vars)
         if group.priority != 1:
             values["ansible_group_priority"] = group.priority
         groups[name] = values, sorted(child.name for child in group.child_groups)
@@ -564,7 +564,7 @@ def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
     for name, host in inventory.hosts.items():
         # The order says which group wins when two of them set the same variable
         order = [group.name for group in sort_groups(host.get_groups())]
-        hosts[name] = host_settings(host.vars), {group: groups[group][0] for group in order}, order
+        hosts[name] = comparable_variables(host.vars), {group: groups[group][0] for group in order}, order
     return hosts, groups
 
 
@@ -573,9 +573,11 @@ def _host_settings(repo: Repo, host: Host | None) -> tuple[dict, dict[str, dict]
     later = {}
     values, _ = inventory_variables(repo, host, later)
     locked = {
-        path: _settings(found) for path, found in later.items() if path.startswith("inventory/group_vars/")
+        path: comparable_variables(found)
+        for path, found in later.items()
+        if path.startswith("inventory/group_vars/")
     }
-    return _settings(values), locked
+    return comparable_variables(values), locked
 
 
 def _source(repo: Repo, path: str) -> tuple[dict, dict]:

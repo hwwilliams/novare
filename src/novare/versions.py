@@ -14,9 +14,9 @@ from jinja2 import Environment, TemplateSyntaxError, nodes
 from novare.changes import (
     TEMPLATE,
     changed_keys,
+    comparable_variables,
     find_expressions,
     follow_aliases,
-    host_settings,
     inventory_variables,
     read_aliases,
     read_expressions,
@@ -42,6 +42,8 @@ KEY_LINE = re.compile(r"^([ \t]*(?:-[ \t]+)*)(?!{[%#])([^\s#].*?):(?=\s|$)", re.
 # Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
 YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
+# What Docker Compose fills in, such as ${TAG:-release}, which may hold another one
+FILLED_IN = re.compile(r"\$\{(?:[^{}]|\$\{[^{}]*\})*\}")
 UNREADABLE = "<unreadable>"
 SUFFIXES = ("_version", "_tag", "_image")
 # Files that only set variables, so a change to one shows in the values themselves
@@ -63,8 +65,11 @@ class VersionStep:
 
 
 def _image(value: str) -> tuple[str, str]:
-    # Colons and slashes in Jinja expressions do not split an image name.
-    plain = TEMPLATE.sub(lambda m: "x" * len(m[0]), value).split("@")[0]
+    # Colons and slashes in Jinja and Compose expressions do not split an image name.
+    plain = value
+    for expression in (TEMPLATE, FILLED_IN):  # Jinja first, since its braces can sit inside Compose's
+        plain = expression.sub(lambda m: "x" * len(m[0]), plain)
+    plain = plain.split("@")[0]
     colon = plain.rfind(":", plain.rfind("/") + 1)
     name, tag = value[: len(plain)], ""
     if colon >= 0:
@@ -287,7 +292,7 @@ class Versions:
             errors.add(f"{name} has different values in the playbook's roles.")
 
         unfollowed = set()
-        changed = changed_keys(*map(host_settings, values))
+        changed = changed_keys(*map(comparable_variables, values))
         # A name two roles disagree on can change in one of them and keep its value here
         hidden = (changed | default_conflicts | role_conflicts) - names
         # A change to anything else can't reach an image without showing in its text or in a version
