@@ -549,6 +549,9 @@ NESTED = f"both: {{children: {{web: , worker: }}}}\n{INVENTORY}"
     [
         (INVENTORY, REORDERED, "groups['web'] | first"),
         (INVENTORY, REORDERED, "groups.web[0]"),
+        (INVENTORY, REORDERED, "ansible_play_hosts | first"),
+        (INVENTORY, REORDERED, "ansible_play_hosts_all[0]"),
+        (INVENTORY, REORDERED, "ansible_play_batch[0]"),
         (NESTED, NESTED.replace("web: , worker: ", "worker: , web: "), "groups['both'] | first"),
     ],
 )
@@ -564,6 +567,13 @@ def test_a_new_order_is_seen_across_inventory_files(plan):
     task = "- debug: {msg: \"{{ groups['both'] | first }}\"}"
     result = plan({nest: "both: {children: {worker: , web: }}"}, {nest: old, TASKS: task})
     assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({nest})),), ())
+
+
+def test_a_new_host_is_not_a_new_order_for_another_file(plan):
+    extra = "inventory/extra.yml"
+    new = INVENTORY.replace(f"{PEER}: ", f"{PEER}: , new-01.example.com: ")
+    result = plan({SOURCE: new, extra: "worker: {} # Changed"}, {extra: "worker: {}"})
+    assert ([run.paths for run in result.playbooks], result.untied) == ([{SOURCE}], ())
 
 
 def test_the_plays_name_does_not_read_the_order_of_hosts(plan):
