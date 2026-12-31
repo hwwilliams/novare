@@ -818,3 +818,128 @@ def test_a_variable_that_only_a_connection_setting_uses_is_reported_as_that(plan
     assert [item.reason for item in result.untied] == [
         "Only a connection setting uses jump_address, so it plans no run by itself."
     ]
+
+
+def _book(play="", entry=""):
+    return f"- {{hosts: web, {play}roles: [{{role: web{entry}}}]}}"
+
+
+TEMPLATED = "remote_user: '{{ deploy_user }}', "
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (GROUP, "deploy_user: a", "deploy_user: b"),
+        (HOST, "deploy_user: a", "deploy_user: b"),
+        ("inventory/extra.yml", "web: {vars: {deploy_user: a}}", "web: {vars: {deploy_user: b}}"),
+        (DEFAULTS, "deploy_user: a", "deploy_user: b"),
+    ],
+    ids=["group variables", "host variables", "inventory", "role default"],
+)
+@pytest.mark.parametrize(
+    "book",
+    [
+        _book(TEMPLATED),
+        _book("user: '{{ deploy_user }}', "),
+        _book("port: '{{ deploy_user }}', "),
+        _book("connection: '{{ deploy_user }}', "),
+        _book(entry=", remote_user: '{{ deploy_user }}'"),
+        _book("remote_user: \"{{ lookup('vars', 'deploy_user') }}\", "),
+    ],
+    ids=["remote_user", "user", "port", "connection", "role entry", "quoted name"],
+)
+def test_a_play_keyword_that_reads_a_changed_variable_is_unsure(plan, book, path, old, new):
+    [run] = plan({path: new, TASKS: "[]"}, {BOOK: book, path: old}).playbooks
+    assert run.playbook == BOOK
+    assert run.reasons >= ASKS  # A lookup by name has reasons of its own too
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (_book(), _book("remote_user: root, ")),
+        (_book("remote_user: root, "), _book()),
+        (_book("remote_user: example, "), _book("remote_user: root, ")),
+        (_book(), _book("user: root, ")),
+        (_book("port: 22, "), _book("port: 2222, ")),
+        (_book(), _book("connection: local, ")),
+        (_book(), _book(entry=", remote_user: root")),
+        (_book(), "- {hosts: web, pre_tasks: [{import_role: {name: web}, remote_user: root}]}"),
+        (_book(), "- {hosts: web, post_tasks: [{port: 2222, block: [{import_role: {name: web}}]}]}"),
+        (_book(), f"{_book()}\n- {{hosts: web, remote_user: root}}"),
+        (
+            "- {hosts: web, roles: [web]}\n- {hosts: web, remote_user: root, roles: [login]}",
+            "- {hosts: web, roles: [login]}\n- {hosts: web, remote_user: root, roles: [web]}",
+        ),
+    ],
+    ids=[
+        "added",
+        "removed",
+        "changed",
+        "old name",
+        "port",
+        "connection",
+        "role entry",
+        "role task",
+        "block",
+        "another play",
+        "roles swap plays",
+    ],
+)
+def test_a_playbook_change_to_a_connection_keyword_is_unsure(plan, old, new):
+    [run] = plan({BOOK: new}, {BOOK: old, "roles/login/tasks/main.yml": "[]"}).playbooks
+    assert (run.hosts, run.reasons) == ({WEB, PEER}, ASKS)
+
+
+def test_a_dependency_entry_can_set_a_connection_keyword(plan):
+    meta = "roles/web/meta/main.yml"
+    baseline = {meta: "dependencies: [{role: login}]", "roles/login/tasks/main.yml": "[]"}
+    [run] = plan({meta: "dependencies: [{role: login, remote_user: root}]"}, baseline).playbooks
+    assert run.reasons == ASKS
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        _book("remote_user: root, serial: 1, "),
+        f"{_book('remote_user: root, ')}\n- {{hosts: web, remote_user: root, roles: [login]}}",
+    ],
+    ids=["other keyword", "another play with the same"],
+)
+def test_a_playbook_change_that_keeps_the_connection_keywords_is_sure(plan, new):
+    baseline = {BOOK: _book("remote_user: root, "), "roles/login/tasks/main.yml": "[]"}
+    [run] = plan({BOOK: new}, baseline).playbooks
+    assert run.reasons == set()
+
+
+def test_a_connection_keyword_plans_no_run_by_itself(plan):
+    baseline = {BOOK: _book(TEMPLATED), "inventory/group_vars/worker.yml": "deploy_user: a"}
+    result = plan({"inventory/group_vars/worker.yml": "deploy_user: b"}, baseline)
+    assert not result.playbooks
+
+
+@pytest.mark.parametrize("joins", [True, False])
+def test_a_move_can_change_a_connection_that_a_play_keyword_sets(plan, joins):
+    keyword = """remote_user: "{{ 'a' if 'special' in group_names else 'b' }}", """
+    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
+    [run] = plan({SOURCE: new}, {BOOK: _book(keyword), SOURCE: old}).playbooks
+    assert (run.hosts, run.reasons) == ({WEB}, ASKS)
+
+
+@pytest.mark.parametrize("joins", [True, False])
+def test_a_move_keeps_a_connection_keyword_that_is_written_out(plan, joins):
+    book = "- {hosts: web, remote_user: root, roles: [web, example.external]}"
+    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
+    baseline = {BOOK: book, SOURCE: old, SPECIAL: "web_port: 81"}
+    [run] = plan({SOURCE: new}, baseline).playbooks
+    assert run.reasons == set()
+
+
+def test_a_new_order_of_hosts_can_change_a_connection_keyword(plan):
+    first, second = "jump-01.example.com: ", "jump-02.example.com: "
+    old, new = (f"{INVENTORY}\njump: {{hosts: {{{a}, {b}}}}}" for a, b in ((first, second), (second, first)))
+    keyword = """remote_user: "{{ jump }}", """
+    baseline = {SOURCE: old, BOOK: _book(keyword), DEFAULTS: "jump: \"{{ groups['jump'] | first }}\""}
+    [run] = plan({SOURCE: new, TASKS: "[]"}, baseline).playbooks
+    assert run.reasons == {FAR}
