@@ -82,11 +82,12 @@ class Messenger:
 def _about(kind: str, run: QueuedRun) -> str:
     if kind == "approval":
         why = "\n".join(run.reasons)
-        return f"Run #{run.id} needs your approval: {run.target}\nSee it with `novare show`.\n{why}"
+        how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
+        return f"Run #{run.id} needs your approval: {run.target}\n{how}\n{why}"
     why = run.failure
     if run.failure == INTERRUPTED and run.status == "replaced":
         why += " It's queued again: see `novare status`."
-    return f"Run #{run.id} failed: {run.target}\nRead its output with `novare log`.\n{why}"
+    return f"Run #{run.id} failed: {run.target}\nRead its output with `novare log {run.id}`.\n{why}"
 
 
 def send(settings: Settings, text: str) -> None:

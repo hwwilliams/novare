@@ -37,6 +37,8 @@ roles/                  your own roles
 - a host name that starts with `!` or `&`, because a run for that host could reach other hosts
 - a name that starts or ends with a space, for a host that a playbook targets
 
+It also refuses a setting in an inventory file when YAML reads its name as a number, true, false or null, such as `80` or `on`.
+
 ## The four rules
 
 Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:
@@ -64,7 +66,7 @@ A role keeps its own templates and files. A file shared from outside the role hi
 
 ### 3. Everything in `playbooks/` can be deployed
 
-Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it.
+Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it. A playbook's file name has to be UTF-8.
 
 ### 4. Deploying and one-off jobs are kept apart
 
@@ -103,6 +105,8 @@ When Novare can't tell which hosts a change reaches, it asks you. For example, i
 An inventory change needs approval when it changes the `ansible_*` settings a host really gets, or a variable they use. Novare takes `hosts.yml` and the variables files together, so a move between groups that keeps those settings doesn't need it. It can't read a wholly encrypted group variables file, so it asks when a change alters which other settings take that file's place, or when a host that moves gains or loses such a file. It also asks when a host moves and one of its `ansible_*` settings uses something the move can change: `group_names`, `groups`, `hostvars`, an `ansible_play_*` variable, a variable looked up by name, the `inventory_hostnames` lookup or a variable that one of your roles defines. Where the playbook uses an installed role, that includes any variable the inventory doesn't set.
 
 The `ansible_*` settings in your own roles' defaults and vars count too. A planned run needs approval when a merge changes one of them, or a variable that one of the host's `ansible_*` settings uses. It also needs approval when the host gains or loses a role that has such a setting or variable. A setting that reads `hostvars` or `vars` also uses the names it has in quotes or after a dot. For example, `lookup('vars', 'address')` uses `address`. Novare can't follow a name that's only put together while Ansible runs, such as `'address_' ~ site`. None of this adds a run.
+
+The `remote_user`, `port` and `connection` keywords count too: on a play (also as `user`), on a role entry or a meta dependency, and on a task that brings in a role, including its `apply`. A role that another one brings in runs with that one's keywords. A planned run needs approval when a merge changes what a host or one of its roles runs with, or a variable these keywords use. The inventory may override a keyword, and Novare asks all the same. None of this adds a run either. Novare doesn't follow `become` settings written as keywords, or keywords on a role's other tasks.
 
 Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
 
