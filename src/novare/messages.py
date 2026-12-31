@@ -9,6 +9,7 @@ import urllib.request
 from collections.abc import Callable
 
 from novare import NovareError
+from novare.commands import plain
 from novare.queue import INTERRUPTED, Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
@@ -17,6 +18,8 @@ PROBLEM_AFTER = 5 * 60
 RETRY_AFTER = 60
 # Telegram refuses a message over 4096 characters.
 LONGEST = 4000
+# So that a run with many hosts keeps its commands in the message
+LONGEST_TARGET = 1000
 
 
 class Messenger:
@@ -80,14 +83,20 @@ class Messenger:
 
 
 def _about(kind: str, run: QueuedRun) -> str:
+    # Each part can hold a name from the repo, whose line break would start a line of the message.
+    target = _cut(plain(run.target), LONGEST_TARGET)
     if kind == "approval":
-        why = "\n".join(run.reasons)
+        why = "\n".join(map(plain, run.reasons))
         how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
-        return f"Run #{run.id} needs your approval: {run.target}\n{how}\n{why}"
-    why = run.failure
+        return f"Run #{run.id} needs your approval: {target}\n{how}\n{why}"
+    why = plain(run.failure)
     if run.failure == INTERRUPTED and run.status == "replaced":
         why += " It's queued again: see `novare status`."
-    return f"Run #{run.id} failed: {run.target}\nRead its output with `novare log {run.id}`.\n{why}"
+    return f"Run #{run.id} failed: {target}\nRead its output with `novare log {run.id}`.\n{why}"
+
+
+def _cut(text: str, longest: int) -> str:
+    return text if len(text) <= longest else f"{text[: longest - 1]}…"
 
 
 def send(settings: Settings, text: str) -> None:
@@ -99,8 +108,7 @@ def send(settings: Settings, text: str) -> None:
     # Say so here, rather than send the contents of a wrong file to Telegram.
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise NovareError("The Telegram token file doesn't hold a bot token.")
-    if len(text) > LONGEST:
-        text = f"{text[: LONGEST - 1]}…"
+    text = _cut(text, LONGEST)
     body = urllib.parse.urlencode({"chat_id": settings.telegram_chat_id, "text": text}).encode()
     try:
         with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", body, timeout=10):

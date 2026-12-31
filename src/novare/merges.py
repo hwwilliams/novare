@@ -124,10 +124,10 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
         except CannotRead as err:
             trouble = str(err)
         else:
-            trouble = "\n".join(f"{p.where}\n{p.what}\n{p.fix}" for p in problems)
+            # A name from the repo can hold a line break, which would start a line of the Telegram message.
+            # Writing it out also writes a byte that isn't UTF-8, which couldn't be saved.
+            trouble = "\n".join(plain(part) for p in problems for part in (p.where, p.what, p.fix))
         if trouble:
-            # A file name's bytes that aren't UTF-8 can't be saved, so write them out, such as \udce9
-            trouble = trouble.encode(errors="backslashreplace").decode()
             return not queue.set_problem(tip, trouble, revision=state.revision)
         if planned is None:
             queue.set_first_commit(tip, repo.inventory.hosts)
