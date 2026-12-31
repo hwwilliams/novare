@@ -167,6 +167,37 @@ def test_compose_files_ansible_cannot_parse_are_compared_line_by_line(plan, temp
     assert run.policy == "auto"
 
 
+RESET = "    ports: !reset []\n"
+CONDITION = "{% if true %}\n    ports: []\n{% endif %}\n"
+
+
+@pytest.mark.parametrize("unloadable", [RESET, CONDITION])
+def test_compose_fallback_sees_services_swap_images(plan, unloadable):
+    old = f"services:\n  primary:\n{unloadable}    image: postgres:16\n  standby:\n    image: postgres:17\n"
+    new = old.replace("primary", "other").replace("standby", "primary").replace("other", "standby")
+    [run] = plan({COMPOSE: new}, {COMPOSE: old})
+    assert run.steps == (
+        VersionStep("postgres", "postgres:16", "postgres:17", ("database", "major version")),
+        VersionStep("postgres", "postgres:17", "postgres:16", ("database", "major version", "older version")),
+    )
+
+
+@pytest.mark.parametrize("unloadable", [RESET, CONDITION])
+def test_compose_fallback_minor_bumps_and_other_role_files_stay_automatic(plan, unloadable):
+    template = f"services:\n  web:\n{unloadable}    image: example.com/web:1.2\n"
+    [run] = plan({COMPOSE: template.replace("1.2", "1.3")}, {COMPOSE: template})
+    assert [(step.new, step.reasons) for step in run.steps] == [("example.com/web:1.3", ())]
+    assert run.policy == "auto"
+    [run] = plan({TASK: "- debug: {msg: new}"}, {COMPOSE: template})
+    assert (run.steps, run.policy) == ((), "auto")
+
+
+def test_compose_fallback_compares_each_image_under_one_key(plan):
+    images = "{% if true %}\nx-images:\n  - image: postgres:16\n  - image: example.com/web:1.2\n{% endif %}\n"
+    [run] = plan({COMPOSE: images.replace("16", "17")}, {COMPOSE: images})
+    assert run.reasons == ("postgres: database", "postgres: major version")
+
+
 def test_free_form_docker_container_image(plan):
     task = "- community.docker.docker_container: name=app image=web:"
     [run] = plan({TASK: task + "2"}, {TASK: task + "1"})

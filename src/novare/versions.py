@@ -35,6 +35,8 @@ VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
 # Only a value that starts like an image or a template. Others can go on after this line.
 IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).*?)\1\s*(?:\s+#.*)?$""", re.M)
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
+# A mapping key that starts its line, after its indentation and any list dashes. A Jinja statement isn't one.
+KEY_LINE = re.compile(r"^([ \t]*(?:-[ \t]+)*)(?!{[%#])([^\s#].*?):(?=\s|$)", re.M)
 # Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
 YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
@@ -97,6 +99,20 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
     return VersionStep(name, old, new, tuple(reasons))
 
 
+def _by_service(content: str, found: list[re.Match]) -> dict[tuple, str]:
+    """Each image line's value, placed by the nearest less-indented key above it, such as its service."""
+    keys = list(KEY_LINE.finditer(content))
+    images, seen = {}, Counter()
+    for match in found:
+        at = content.index("image", match.start())
+        column = at - content.rfind("\n", 0, at) - 1
+        above = (key[2] for key in reversed(keys) if key.start() < at and len(key[1]) < column)
+        service = next(above, "").strip("'\"")
+        images[service, seen[service]] = match[2].strip()
+        seen[service] += 1
+    return images
+
+
 def _images(repo: Repo, path: str) -> dict[tuple, str]:
     if not (repo.root / path).is_file():
         return {}
@@ -114,7 +130,7 @@ def _images(repo: Repo, path: str) -> dict[tuple, str]:
         alias = found and YAML_ALIAS.search(content) and not TEMPLATE.search(content)
         if task or alias or len(IMAGE_KEY.findall(content)) != len(found):
             raise
-        return {(index,): match[2].strip() for index, match in enumerate(found)}
+        return _by_service(content, found)
     images = {}
     for place, item in mappings(value):
         if "image" in item:
