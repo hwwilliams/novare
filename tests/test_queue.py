@@ -206,6 +206,32 @@ def test_a_failure_ends_when_a_run_succeeds_or_is_skipped(queue):
     assert [item.run.follows for item in queue.snapshot().opened] == [None, None]
 
 
+def test_a_skipped_failure_holds_nothing_back(queue):
+    queue.add_merge("first", [plan(APP)], critical_hosts=(APP,))
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    queue.add_merge("next", [plan(APP), plan(WEB)])
+    app, web = queue.snapshot().opened
+    assert (app.run.follows, app.blocking_reason, web.blocking_reason) == (None, None, None)
+
+
+def test_a_skip_leaves_another_hosts_failure_open(queue):
+    queue.add_merge("first", [plan(APP)])
+    failed = queue.finish(queue.start_next().id, 1)
+    queue.add_merge("next", [plan(WEB)])
+    queue.skip(queue.snapshot().opened[1].run.id)
+    [item] = queue.snapshot().opened
+    assert item.failures == ((failed, APP),)
+
+
+def test_a_success_forgets_a_skipped_failure(queue):
+    queue.add_merge("first", [plan(APP)])
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    assert queue.snapshot().failed_paths == {APP: {SHARED}}
+    queue.add_merge("next", [plan(APP)])
+    queue.finish(queue.start_next().id, 0)
+    assert queue.snapshot().failed_paths == {}
+
+
 def test_retry_and_skip(queue):
     queue.add_merge("first", [plan(APP, policy="ask"), plan(DNS), plan(WEB, policy="ask")])
     waiting, ready, other = (item.run for item in queue.snapshot().opened)

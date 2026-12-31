@@ -109,7 +109,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
             return True
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
-        plan = _plan(root, repo, planned, tip, bases, opened, skipped, rewritten)
+        plan = _plan(root, repo, planned, tip, bases, opened, skipped, state.failed_paths, rewritten)
         queue.add_merge(
             tip,
             critical_hosts=_critical(repo),
@@ -120,7 +120,9 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
         return True
 
 
-def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten) -> dict:
+def _plan(
+    root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, failed_paths, rewritten
+) -> dict:
     """What `Queue.add_merge` saves for the new tip."""
     groups = defaultdict(set, {planned: set()})  # The planned commit is compared even without hosts
     for host in repo.inventory.hosts:
@@ -155,10 +157,6 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         targets.update(dict.fromkeys(target_hosts(repo.inventory, plays), book))
         if any("serial" in play for play in plays):
             serial.add(book)
-    failed_paths = defaultdict(set)
-    for item in opened:
-        for failed, host in item.failures:
-            failed_paths[host].update(failed.paths)
     reverted = {
         host
         for host in reached & failed_paths.keys()
@@ -173,10 +171,10 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     unknown = {host for item in opened for failed, host in item.failures if failed.failure == INTERRUPTED}
     candidates = _ask(candidates, unknown, UNKNOWN_END)
 
-    # A skipped change comes back only when a later one reaches the same host.
+    # A skipped change or revert comes back only when a later merge reaches the same host.
     again = skipped & latest.hosts
     again |= {host for item in opened if SKIPPED in item.run.plan_reasons for host in item.run.hosts}
-    left = skipped & reached - again
+    left = skipped & (reached | failed_paths.keys()) - again
     candidates = [
         (replace(run, hosts=tuple(host for host in run.hosts if host not in left)), base)
         for run, base in candidates
