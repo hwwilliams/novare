@@ -309,17 +309,18 @@ class _Changes:
         """
         roles = [self.roles[role] for role in self.host_roles[host]]
         defaults = (item for role in roles for item in role.defaults)
-        keywords = list(find_expressions(self.keyword_values(host)))
+        keywords = self.keyword_expressions(host)
         names = connection_reads([*self.aliases.get(host, []), *defaults], read_expressions(keywords))
         if not names & OWN_READS:
             return names
         own = [self.values.get(host, {}), *(values for role in roles for values in role.sources)]
         aliases = [alias for values in own for alias in word_aliases(values)]
-        return names | connection_reads(aliases, set(re.findall(r"[^\W\d]\w*", " ".join(keywords))))
+        return names | connection_reads(aliases, _words(keywords))
 
-    def keyword_values(self, host: str) -> list[Any]:
+    def keyword_expressions(self, host: str) -> list[str]:
         uses = self.keywords.get(host, {}).values()
-        return [value for found in uses for keywords in found for value in keywords.values()]
+        values = [value for found in uses for keywords in found.values() for value in keywords.values()]
+        return list(find_expressions(values))
 
     def swaps_connection(self, host: str) -> bool:
         """Whether a role that sets what a connection uses came to a host, or left it."""
@@ -335,13 +336,10 @@ class _Changes:
         """Whether the connection keywords changed that a host, or one of its roles, runs with."""
         if host not in self.old_keywords:  # It had no playbook
             return False
-        old, new = (
-            {role: set(map(_value, found)) for role, found in side.get(host, {}).items()}
-            for side in (self.old_keywords, self.keywords)
-        )
+        old, new = self.old_keywords[host], self.keywords.get(host, {})
         if set().union(*old.values()) != set().union(*new.values()):
             return True
-        return any(old[role] != new[role] for role in old.keys() & new.keys())  # Such as two that swap
+        return any(old[role].keys() != new[role].keys() for role in old.keys() & new.keys())  # Such as a swap
 
     def reconnect(self, name: str, path: str, hosts: set[str], changed: set[str]) -> None:
         """Marks the hosts whose connection may use a changed name, so that a planned run asks."""
@@ -404,7 +402,7 @@ class _Changes:
         return follow_aliases(reads, self.book_aliases(book, host))
 
     def reads_far_to_connect(self, book: _Book, host: str) -> bool:
-        keywords = read_expressions(find_expressions(self.keyword_values(host)))
+        keywords = read_expressions(self.keyword_expressions(host))
         return any(map(FAR_READS.fullmatch, connection_reads(self.book_aliases(book, host), keywords)))
 
     def source(self, path: str) -> None:
@@ -604,14 +602,17 @@ def host_roles(repo: Repo, inventory: InventoryManager, roles: dict[str, _Role])
 
 
 def host_keywords(repo: Repo, inventory: InventoryManager, roles: dict[str, _Role]) -> dict[str, dict]:
-    """For each host, the connection keywords that its plays, and each role in them, run with."""
-    found = defaultdict(lambda: defaultdict(list))
+    """For each host, the connection keywords that its plays, and each role in them, run with.
+
+    Each role has its different settings, keyed by what they compare as.
+    """
+    found = defaultdict(lambda: defaultdict(dict))
     for path in repo.playbook_paths():
         for play in repo.plays(path):
             uses = list(_keyword_uses(repo, roles, play))
             for host in target_hosts(inventory, [play]):
                 for role, keywords in uses:
-                    found[host][role].append(keywords)
+                    found[host][role][_value(keywords)] = keywords
     return found
 
 
@@ -687,7 +688,11 @@ def word_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
         if isinstance(key, str):
             plain = not key.startswith("ansible_")  # A plain value can name another variable
-            yield key, set(re.findall(r"[^\W\d]\w*", " ".join(find_expressions(value, plain))))
+            yield key, _words(find_expressions(value, plain))
+
+
+def _words(expressions: Iterable[str]) -> set[str]:
+    return set(re.findall(r"[^\W\d]\w*", " ".join(expressions)))
 
 
 def follow_aliases(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:

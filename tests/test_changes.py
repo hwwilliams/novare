@@ -828,6 +828,23 @@ TEMPLATED = "remote_user: '{{ deploy_user }}', "
 
 
 @pytest.mark.parametrize(
+    "book",
+    [
+        _book("user: '{{ deploy_user }}', "),
+        _book("port: '{{ deploy_user }}', "),
+        _book("connection: '{{ deploy_user }}', "),
+        _book(entry=", remote_user: '{{ deploy_user }}'"),
+        _book("remote_user: \"{{ lookup('vars', 'deploy_user') }}\", "),
+    ],
+    ids=["user", "port", "connection", "role entry", "quoted name"],
+)
+def test_each_kind_of_play_keyword_can_read_a_changed_variable(plan, book):
+    [run] = plan({HOST: "deploy_user: b", TASKS: "[]"}, {BOOK: book, HOST: "deploy_user: a"}).playbooks
+    assert run.playbook == BOOK
+    assert run.reasons >= ASKS  # A lookup by name has reasons of its own too
+
+
+@pytest.mark.parametrize(
     ("path", "old", "new"),
     [
         (GROUP, "deploy_user: a", "deploy_user: b"),
@@ -837,22 +854,9 @@ TEMPLATED = "remote_user: '{{ deploy_user }}', "
     ],
     ids=["group variables", "host variables", "inventory", "role default"],
 )
-@pytest.mark.parametrize(
-    "book",
-    [
-        _book(TEMPLATED),
-        _book("user: '{{ deploy_user }}', "),
-        _book("port: '{{ deploy_user }}', "),
-        _book("connection: '{{ deploy_user }}', "),
-        _book(entry=", remote_user: '{{ deploy_user }}'"),
-        _book("remote_user: \"{{ lookup('vars', 'deploy_user') }}\", "),
-    ],
-    ids=["remote_user", "user", "port", "connection", "role entry", "quoted name"],
-)
-def test_a_play_keyword_that_reads_a_changed_variable_is_unsure(plan, book, path, old, new):
-    [run] = plan({path: new, TASKS: "[]"}, {BOOK: book, path: old}).playbooks
-    assert run.playbook == BOOK
-    assert run.reasons >= ASKS  # A lookup by name has reasons of its own too
+def test_a_play_keyword_that_reads_a_changed_variable_is_unsure(plan, path, old, new):
+    [run] = plan({path: new, TASKS: "[]"}, {BOOK: _book(TEMPLATED), path: old}).playbooks
+    assert (run.playbook, run.reasons) == (BOOK, ASKS)
 
 
 @pytest.mark.parametrize(
