@@ -270,6 +270,12 @@ def test_an_encrypted_role_name_is_never_decrypted(plan):
     assert run.reasons == {"A role can't be read."}
 
 
+@pytest.mark.parametrize("dependencies", ["5", "[5]"])
+def test_dependencies_that_are_not_role_names_ask(plan, dependencies):
+    [run] = plan({"roles/web/meta/main.yml": f"dependencies: {dependencies}"}).playbooks
+    assert run.reasons == {"A role can't be read."}
+
+
 def test_a_change_in_which_group_wins(plan):
     other = f"zzz: {{hosts: {{{WEB}: }}}}"
     nested = f"zzz: {{hosts: {{{WEB}: }}, children: {{web: }}}}"

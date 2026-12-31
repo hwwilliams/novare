@@ -36,6 +36,12 @@ def plan(tmp_path):
     return run
 
 
+def test_a_task_ansible_cannot_parse_asks(plan):
+    broken = "- docker_container: name=web image='web:2"
+    [run] = plan({TASK: broken}, {TASK: "- docker_container: name=web image=web:1"})
+    assert f"{TASK} can't be read for version changes." in run.reasons
+
+
 @pytest.mark.parametrize(
     ("old", "new", "reasons"),
     [
@@ -707,21 +713,29 @@ def test_variable_that_holds_a_whole_image_or_a_registry(plan, image, old, new, 
     assert [step.reasons for step in run.steps] == [reasons]
 
 
-@pytest.mark.parametrize("override", [False, True])
-def test_roles_with_conflicting_version_defaults_ask(plan, override):
+@pytest.mark.parametrize(
+    ("kind", "override", "differs"),
+    [
+        ("defaults", False, "defaults"),
+        ("defaults", True, None),
+        ("vars", True, "values"),  # The inventory doesn't win over a role's vars
+    ],
+)
+def test_roles_with_conflicting_versions_ask(plan, kind, override, differs):
+    path = f"roles/web/{kind}/main.yml"
     [run] = plan(
-        {DEFAULTS: "app_version: '1.0.2'"},
+        {path: "app_version: '1.0.2'"},
         {
-            DEFAULTS: "app_version: '1.0.1'",
+            path: "app_version: '1.0.1'",
             BOOK: "- {hosts: web, roles: [web, helper]}",
-            "roles/helper/defaults/main.yml": "app_version: '2.0'",
+            f"roles/helper/{kind}/main.yml": "app_version: '2.0'",
             GROUP: "app_version: '1.1'" if override else "",
         },
     )
-    assert run.policy == ("auto" if override else "ask")
+    assert run.policy == ("ask" if differs else "auto")
     assert run.steps == ()
     assert run.reasons == (
-        () if override else ("app_version has different defaults in the playbook's roles.",)
+        (f"app_version has different {differs} in the playbook's roles.",) if differs else ()
     )
 
 

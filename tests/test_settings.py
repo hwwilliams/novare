@@ -70,6 +70,14 @@ def test_invalid_settings_name_the_key(tmp_path, source, key):
         load_settings(config)
 
 
+@pytest.mark.parametrize("content", [b"repo = ", b'repo = "\xff"'])
+def test_a_file_that_is_not_toml_is_refused(tmp_path, content):
+    config = tmp_path / "settings.toml"
+    config.write_bytes(content)
+    with pytest.raises(NovareError, match="Can't read the settings as TOML"):
+        load_settings(config)
+
+
 def test_address_errors_and_repr_hide_passwords(tmp_path):
     config = tmp_path / "settings.toml"
     config.write_text('repo = "http://git:fake-password@example.com/source"\ndata = "data"')

@@ -247,6 +247,12 @@ def test_serial_propagates_approval_across_bases(queue, merge):
     assert (other.base, other.status, other.reasons) == (second, "waiting", (SERIAL,))
 
 
+def test_without_serial_one_hosts_approval_does_not_make_the_other_ask(queue, merge):
+    merge({})
+    merge({WIKI_VARS: "novare_policy: ask\nvalue: second", WIKI2_VARS: "value: second"})
+    assert {run.hosts: run.status for run in runs(queue)} == {(WIKI,): "waiting", (WIKI2,): "ready"}
+
+
 def hold_for_serial(queue, merge):
     """Leave the second wiki host waiting for the first one's approval, and return the first one's run."""
     merge({WIKI_BOOK: SERIAL_WIKI})
@@ -381,7 +387,9 @@ def test_critical_setting_is_metadata_and_uses_inventory_precedence(queue, merge
     }
 
 
-@pytest.mark.parametrize(("text", "critical"), [("$ANSIBLE_VAULT;1.1;AES256\n6162", ()), ("[", (DNS,))])
+@pytest.mark.parametrize(
+    ("text", "critical"), [("$ANSIBLE_VAULT;1.1;AES256\n6162", ()), ("[", (DNS,)), ("- a_list", (DNS,))]
+)
 def test_a_broken_variables_file_makes_a_host_critical_but_an_encrypted_one_does_not(
     queue, merge, text, critical
 ):

@@ -42,6 +42,8 @@ def test_the_example_follows_the_layout():
         ({"playbooks/later/new.yml": "[]"}, "playbooks/later", "would miss"),
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
         ({"requirements.yml": "roles: [{version: 1}]"}, "requirements.yml", "can't be read"),
+        ({"requirements.yml": "roles: [{src: 5}]"}, "requirements.yml", "can't be read"),
+        ({"requirements.yml": "['a,b,c,d']"}, "requirements.yml", "can't be read"),
         ({"inventory/web.yml": 'dns: {hosts: {"all ": }}'}, "inventory/", "The host name 'all ' has a space"),
         ({"requirements.yml": "- src: !vault abc"}, "requirements.yml", "an encrypted value"),
         ({"requirements.yml": "- name: !vault abc"}, "requirements.yml", "an encrypted value"),
@@ -161,12 +163,26 @@ def test_an_inventory_script_is_never_run(write_repo, tmp_path):
     assert not (tmp_path / "ran").exists()
 
 
+def test_a_folder_that_cannot_be_read_is_not_passed_over(write_repo):
+    root = write_repo()
+    locked = root / "inventory/group_vars/locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            check(Repo(root))
+    finally:
+        locked.chmod(0o700)
+
+
 @pytest.mark.parametrize(
     ("link", "target", "what"),
     [
         ("inventory/loop", "..", "a link to a folder"),
         ("inventory/other.yml", "../../other.yml", "outside the repo"),
         ("inventory/gone.yml", "gone", "isn't a file"),
+        # A file that check never opens, but Ansible may
+        ("inventory/group_vars/nobody.yml", "../../../other.yml", "outside the repo"),
         ("playbooks/other.yml", "../../other.yml", "outside the repo"),
     ],
 )

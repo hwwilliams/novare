@@ -45,6 +45,7 @@ def test_resume_then_pause(queue, plan_change, run_step, novare):
     assert "Paused" in out and f"#1 ready: playbooks/app.yml on {HOST} ({second[:12]})" in out
     code, out = novare("resume")
     assert code == 0 and not queue.snapshot().paused and "Not paused:" in out and "#1 ready" in out
+    assert "Nothing is queued." not in out
     run_step()
     assert "Nothing is queued." in novare("status")[1]
     assert f"#1 done: playbooks/app.yml on {HOST}" in novare("history")[1]
@@ -90,7 +91,9 @@ def test_says_what_holds_an_approved_run(settings, queue, commit, plan_change, n
     commit({**ASK, "playbooks/app.yml": "[]"}, second)
     with queue.service() as lock:
         step(settings, queue, lock, str)
-    assert "Nothing will deploy until" in novare("status")[1]
+    out = novare("status")[1]
+    assert "Nothing will deploy until" in out
+    assert "\n  playbooks/app.yml has no plays.\n" in out  # A line from the repo stays indented
     queue.set_paused(True)
     out = novare("approve", 1)[1]  # Everything that holds the run, not only the first thing
     assert "Paused" in out and "Nothing will deploy until" in out

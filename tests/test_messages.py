@@ -1,3 +1,4 @@
+import http.client
 import time
 import urllib.error
 from contextlib import nullcontext
@@ -95,13 +96,15 @@ def test_one_message_for_a_problem_that_lasts(telegram):
     [
         ("not a token", None, "doesn't hold a bot token"),
         (None, None, "Can't read the Telegram token file"),
+        ("\xff", None, "Can't read the Telegram token file"),  # Not UTF-8
+        (TOKEN, http.client.BadStatusLine(f"/bot{TOKEN}"), "Can't reach Telegram"),
         (TOKEN, ValueError(f"proxy URL with no authority {TOKEN}"), "Can't reach Telegram"),
         (TOKEN, urllib.error.HTTPError(f"/bot{TOKEN}", 401, "no", {}, None), "HTTP 401"),
     ],
 )
 def test_errors_never_show_the_token(telegram, token, error, said):
     path = telegram.settings.telegram_token_file
-    path.write_text(token) if token else path.unlink()
+    path.write_text(token, encoding="latin-1") if token else path.unlink()
     telegram.error = error
     with pytest.raises(NovareError, match=said) as caught:
         messages.send(telegram.settings, "hello")

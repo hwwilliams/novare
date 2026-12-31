@@ -145,8 +145,9 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     folder = tmp_path / "repo-copy"
     folder.mkdir()
     (folder / "requirements.yml").write_text(REQUIREMENTS)
-    runner._install(Settings("unused", data), folder, {}, runner._ansible)
+    again = runner._install(Settings("unused", data), folder, {}, runner._ansible)
     assert len(galaxy) == 1
+    assert (again / "roles" / "greet").is_dir()
 
 
 @pytest.mark.parametrize(
