@@ -48,6 +48,13 @@ def main(args: list[str] | None = None) -> int:
     )
     command = subcommands.add_parser("serve", parents=[settings], help="watch a branch and run its playbooks")
     command.set_defaults(run=run_serve)
+    command = subcommands.add_parser(
+        "web", parents=[settings], help="show the queue, history and output on a local web page"
+    )
+    command.add_argument(
+        "--port", type=_port, default=8731, help="the page's port on this computer (default: 8731)"
+    )
+    command.set_defaults(run=run_web)
     _add_queue_commands(subcommands, settings)
     options = parser.parse_args(args)
     try:
@@ -115,6 +122,19 @@ def run_serve(options: argparse.Namespace) -> int:
         for number, handler in previous.items():
             signal.signal(number, handler)
     return 0
+
+
+def run_web(options: argparse.Namespace) -> int:
+    from novare.web import serve_page  # Its packages take a moment to load, and no other command needs them
+
+    serve_page(load_settings(options.settings), options.port, _say)
+    return 0
+
+
+def _port(text: str) -> int:
+    if text.isdecimal() and (number := int(text)) <= 65535:
+        return number
+    raise argparse.ArgumentTypeError(f"{text!r} isn't a port number, from 0 to 65535")
 
 
 def _interrupt(number, frame) -> None:

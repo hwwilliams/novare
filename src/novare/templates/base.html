@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{% if refresh %}
+<meta http-equiv="refresh" content="{{ refresh }}">
+{% endif %}
+<title>{% block title %}Novare{% endblock %}</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="page">
+<header>
+<h1>Novare</h1>
+<p>Deploys <code>{{ branch }}</code> of {{ repo }}</p>
+</header>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

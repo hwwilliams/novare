@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}Run #{{ run.id }} - Novare{% endblock %}
+
+{% block content %}
+<p><a href="/">Back to the queue</a></p>
+<ol class="line">
+  <li class="stop {{ state }}"><span class="dot"></span><div class="card">
+    <div class="top"><strong>#{{ run.id }} {{ run.playbook }}</strong> <span class="state">{{ word }}</span></div>
+  </div></li>
+</ol>
+<dl>
+  {% for label, value, mono in rows %}
+  <dt>{{ label }}</dt>
+  <dd{% if mono %} class="path"{% endif %}>
+    {% if value is string %}
+    {{ value }}
+    {% else %}
+    <ul class="plain">
+      {% for item in value %}
+      <li>{{ item }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </dd>
+  {% endfor %}
+</dl>
+<h2>Output</h2>
+{% if missing %}
+<p class="empty">{{ missing }}</p>
+{% elif not output %}
+<p class="empty">No output yet.</p>
+{% else %}
+{% if cut %}
+<p class="empty">This output is long, so only its end is shown. <code>novare log {{ run.id }}</code> prints all of it.</p>
+{% endif %}
+<pre class="log" tabindex="0">
+{% for text in output %}{{ text }}
+{% endfor %}</pre>
+{% endif %}
+{% endblock %}
