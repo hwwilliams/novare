@@ -522,3 +522,38 @@ def test_a_value_that_a_roles_ansible_setting_uses_reaches_every_host_in_the_gro
     result = plan({GROUP: "jump_address: b"}, {**default, GROUP: "jump_address: a"})
     [run] = result.playbooks
     assert (run.hosts, run.paths, result.untied) == ({WEB, PEER}, {GROUP}, ())
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["hostvars[inventory_hostname].address", "hostvars[inventory_hostname]['address']"],
+)
+def test_a_value_that_an_ansible_setting_reads_through_hostvars_reaches_the_group(plan, expression):
+    setting = 'ansible_host: "{{ ' + expression + ' }}"'
+    result = plan({GROUP: f"address: b\n{setting}"}, {GROUP: f"address: a\n{setting}"})
+    [run] = result.playbooks
+    assert (run.hosts, result.untied) == ({WEB, PEER}, ())
+
+
+REORDERED = INVENTORY.replace(f"{WEB}: , {PEER}: ", f"{PEER}: , {WEB}: ")
+NESTED = f"both: {{children: {{web: , worker: }}}}\n{INVENTORY}"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expression"),
+    [
+        (INVENTORY, REORDERED, "groups['web'] | first"),
+        (INVENTORY, REORDERED, "groups.web[0]"),
+        (NESTED, NESTED.replace("web: , worker: ", "worker: , web: "), "groups['both'] | first"),
+    ],
+)
+def test_a_new_order_of_a_groups_hosts_reaches_a_role_that_reads_groups(plan, old, new, expression):
+    task = '- debug: {msg: "{{ ' + expression + ' }}"}'
+    result = plan({SOURCE: new}, {SOURCE: old, TASKS: task})
+    assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({SOURCE})),), ())
+
+
+def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(plan):
+    result = plan({SOURCE: REORDERED})
+    assert not result.playbooks
+    assert [item.path for item in result.untied] == [SOURCE]

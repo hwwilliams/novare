@@ -264,8 +264,8 @@ class _Changes:
         if not changed_hosts and not changed_groups:
             return
         for group in changed_groups:
-            old_vars, old_children = old_groups.get(group, ({}, []))
-            new_vars, new_children = new_groups.get(group, ({}, []))
+            old_vars, old_children, _ = old_groups.get(group, ({}, [], []))
+            new_vars, new_children, _ = new_groups.get(group, ({}, [], []))
             scope = set(old_children) ^ set(new_children)
             if changed_keys(old_vars, new_vars):
                 scope.add(group)
@@ -424,7 +424,10 @@ def read_expressions(expressions: Iterable[str]) -> set[str]:
         if VARS_LOOKUP.search(expression):
             names.add("vars")
         unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
-        names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
+        found = re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted)
+        if "hostvars" in found:  # A setting read through it is named after a dot or in quotes
+            found = re.findall(r"[^\W\d]\w*", expression)
+        names.update(found)
     return names
 
 
@@ -504,12 +507,16 @@ def comparable_variables(values: dict) -> dict:
 
 
 def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
+    """Each host's settings and groups, and each group's settings, child groups and hosts in order."""
     groups = {}
     for name, group in inventory.groups.items():
         values = comparable_variables(group.vars)
         if group.priority != 1:
             values["ansible_group_priority"] = group.priority
-        groups[name] = values, sorted(child.name for child in group.child_groups)
+        # A role can pick a host from `groups` by its place. The order in `all` only follows how the
+        # groups are written.
+        members = [] if name == "all" else [host.name for host in group.get_hosts()]
+        groups[name] = values, sorted(child.name for child in group.child_groups), members
     hosts = {}
     for name, host in inventory.hosts.items():
         # The order says which group wins when two of them set the same variable

@@ -96,7 +96,7 @@ Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merg
 | A collection in `requirements.yml` | Every playbook |
 | `operations/`, documentation, and a role's tests | Nothing |
 
-You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run.
+You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run. The order of a group's hosts is the exception, because `groups['web'] | first` depends on it. A new order runs the hosts whose play or role reads `hostvars`, `groups` or the list of the play's hosts, or whose roles Novare can't follow. The order of `all` doesn't count, because it only follows how the groups are written.
 
 Keep only one of the two for each name, because Ansible reads just one. A `group_vars/web/` folder makes it skip `group_vars/web.yml`. When a merge makes Ansible skip a variables file that's still there, or read one it skipped before, Novare asks for approval for every host the file covers, and for a run that delegates to one of them. It asks even if the file only holds Novare settings, because one of them could be `novare_policy`.
 
