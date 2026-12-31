@@ -74,12 +74,6 @@ def test_resume_then_pause(queue, plan_change, run_step, novare):
     assert novare("pause")[0] == 0 and queue.snapshot().paused
 
 
-@pytest.mark.parametrize("command", ["show", "log", "approve", "retry", "skip"])
-def test_a_run_number_too_big_for_the_queue_doesnt_exist(queue, novare, command):
-    for number in (2**63, -(2**63) - 1):
-        assert novare(command, number) == (2, f"novare: Run #{number} doesn't exist.\n")
-
-
 def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatch):
     second = plan_change(ASK)
     _, out = novare("status")
@@ -131,8 +125,9 @@ def test_lost_output_and_unknown_runs(settings, queue, plan_change, run_step, no
     code, out = novare("log", 1)
     assert code == 2 and "30 days old" in out
     for command in ("show", "log", "approve", "retry", "skip"):
-        code, out = novare(command, 9)
-        assert code == 2 and "Run #9 doesn't exist." in out
+        for number in (9, 2**63, -(2**63) - 1):  # SQLite refuses the last two
+            code, out = novare(command, number)
+            assert code == 2 and f"Run #{number} doesn't exist." in out
     assert "must be zero or more" in novare("history", "--limit", -1)[1]
     assert queue.history(1)[0].status == "done"
 
