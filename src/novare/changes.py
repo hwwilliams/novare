@@ -12,7 +12,7 @@ from ansible.inventory.manager import InventoryManager
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.check import ROLE_KEYS, block_tasks, module_name, role_entries, role_name, task_role
+from novare.check import block_tasks, module_name, role_entries, role_name, task_role
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
@@ -23,15 +23,7 @@ OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_\w+")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
-CONNECTION_KEYWORDS = ("remote_user", "port", "connection")  # that say how Ansible connects
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
-CONNECTION = "An Ansible setting changed."
-FAR = "A connection setting may read the inventory or another host."
-OWN_READS = {"hostvars", "vars"}  # They can name the host's own value in quotes or after a dot
-# What can change a setting that's written the same: after a change elsewhere, or a move between groups
-GROUPS_LOOKUP = "inventory_hostnames()"  # Not a variable's name, so no variable counts as read
-FAR_READS = re.compile(rf"vars|{re.escape(GROUPS_LOOKUP)}|{OTHER_HOSTS.pattern}")
-MOVE_READS = re.compile(rf"group_names|{FAR_READS.pattern}")
 
 
 @dataclass(frozen=True)
@@ -67,8 +59,6 @@ class _Role:
     defaults: list[tuple[str, set[str]]]
     unreadable: bool
     delegates: tuple[Any, ...]
-    brings: list[tuple[str | None, dict, dict]]  # each call of another role, as `_role_tasks` gives it
-    sources: list[dict]  # each variables file's own values
 
 
 @dataclass(frozen=True)
@@ -89,8 +79,10 @@ class _Changes:
         self.before, self.after = before, after
         self.roles = {name: read_role(after, name) for name in sorted(after.own_roles)}
         self.old_inventory, self.inventory = before.inventory, after.inventory
-        self.old_hosts, _ = _inventory_state(self.old_inventory)
-        self.new_hosts, _ = _inventory_state(self.inventory)
+        # The hosts whose groups or settings changed
+        self.moved = changed_keys(
+            _inventory_state(self.old_inventory)[0], _inventory_state(self.inventory)[0]
+        )
         self.old_targets = {
             path: target_hosts(self.old_inventory, before.plays(path)) for path in before.playbook_paths()
         }
@@ -108,26 +100,15 @@ class _Changes:
                 tuple(doubts),
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
-        self.values = {
-            name: inventory_variables(after, host)[0] for name, host in self.inventory.hosts.items()
+        self.aliases = {
+            name: list(read_aliases(inventory_variables(after, host)[0]))
+            for name, host in self.inventory.hosts.items()
         }
-        self.aliases = {name: list(read_aliases(values)) for name, values in self.values.items()}
-        self.role_names = {key for role in self.roles.values() for key, _ in role.defaults}
-        self.old_roles = {name: read_role(before, name) for name in sorted(before.own_roles)}
-        self.old_host_roles = host_roles(before, self.old_inventory, self.old_roles)
-        self.host_roles = host_roles(after, self.inventory, self.roles)
-        self.old_keywords = host_keywords(before, self.old_inventory, self.old_roles)
-        self.keywords = host_keywords(after, self.inventory, self.roles)
         self.reads = {
             (name, host): self.book_reads(book, host)
             for name, book in self.books.items()
             for host in book.hosts
         }
-        self.connects = {host: self.run_connection_names(host) for host in self.targets}
-        self.far_connections = {
-            (name, host) for name, host in self.reads if self.reads_far_to_connect(self.books[name], host)
-        }
-        self.reconnects = set()  # (playbook, path, host, reason) where the path may change a connection
         self.reached = defaultdict(set)
         self.untied = set()
 
@@ -140,8 +121,6 @@ class _Changes:
             if top == "roles" and len(rest) >= 2:
                 if not _role_extra(rest[1:]):
                     self.role(path, rest[0])
-                    if rest[1] in ("defaults", "vars"):
-                        self.role_variables(path, rest[0])
             elif path in self.books or path in self.old_targets:
                 book = self.books.get(path)
                 if book and book.hosts:
@@ -160,21 +139,6 @@ class _Changes:
                 self.note(path, "Ansible settings can affect any run.")
             else:
                 self.note(path, "Novare can't tell what reads this file.")
-        # Only a run that's planned anyway asks: a connection by itself calls for no run
-        planned = defaultdict(set)
-        for name, impacts in self.reached.items():
-            for host, _, reason in impacts:
-                planned[name, host].add(reason)
-        for name, host in planned:
-            if self.swaps_connection(host) or self.rewrites_connection(host):
-                planned[name, host].add(CONNECTION)
-                paths = {path for member, path, _ in self.reached[name] if member == host}
-                self.reached[name].update((host, path, CONNECTION) for path in paths)
-        sure = {(name, host) for name, _, host, reason in self.reconnects if reason == CONNECTION}
-        for name, path, host, reason in self.reconnects:
-            if asks := planned.get((name, host)):  # One line is enough
-                line = CONNECTION if (name, host) in sure or CONNECTION in asks else reason
-                self.add(name, path, {host}, line)
         runs = tuple(
             PlaybookChange(
                 name,
@@ -209,15 +173,6 @@ class _Changes:
         if not found:
             self.note(path, f"No playbook with hosts uses the role {role}.")
 
-    def role_variables(self, path: str, role: str) -> None:
-        try:
-            changed = changed_keys(_vars(self.before, path), _vars(self.after, path))
-        except CannotRead:
-            return  # A broken file already makes the role ask. An encrypted one can't be compared.
-        for name, book in self.books.items():
-            hosts = {host for host in book.hosts if role in self.host_roles[host]}
-            self.reconnect(name, path, hosts, changed)
-
     def requirements(self, path: str) -> None:
         old_roles, old_collections = self.before.requirements
         new_roles, new_collections = self.after.requirements
@@ -250,16 +205,14 @@ class _Changes:
             return
         if not changed:
             return
-        for name in self.books:
-            self.reconnect(name, path, hosts, changed)
         if host_file:
-            self.settings(path, hosts, CONNECTION if self.connection(changed, hosts) else "")
+            self.settings(path, hosts)
             return
-        connection = self.connection(changed, hosts)
-        if connection:
-            self.settings(path, hosts, CONNECTION)
+        ansible = self.ansible_keys(changed, hosts)  # They matter to the host even when no role reads them
+        if ansible:
+            self.settings(path, hosts)
         cross_host = self.other_hosts(path, hosts)
-        self.group_variables(path, hosts, changed - connection, cross_host)
+        self.group_variables(path, hosts, changed - ansible, cross_host)
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
         found = set()
@@ -279,89 +232,19 @@ class _Changes:
                 self.add(name, path, {host}, *reasons)
                 found |= used
         if not cross_host:
-            connecting = set().union(*(self.connects.get(host, set()) for host in hosts))
             for key in keys - found:
-                if key in connecting:
-                    self.note(path, f"Only a connection setting uses {key}, so it plans no run by itself.")
-                else:
-                    self.note(path, f"No role or play that runs on the group's hosts uses {key}.")
+                self.note(path, f"No task, template or play on the group's hosts uses {key}.")
 
-    def connection(self, changed: set[str], hosts: set[str]) -> set[str]:
-        """The changed settings that say how Ansible connects, or that such a setting refers to."""
-        used = set().union(*map(self.connection_names, hosts))
-        return connection_keys(changed, used)
-
-    def connection_names(self, host: str) -> set[str]:
-        """A host's connection settings, and the names their values use."""
-        return connection_reads(self.aliases.get(host, []))
-
-    def run_connection_names(self, host: str) -> set[str]:
-        """Like `connection_names`, with the host's roles, its connection keywords and the names in quotes
-        or after a dot.
-        """
-        roles = [self.roles[role] for role in self.host_roles[host]]
-        defaults = (item for role in roles for item in role.defaults)
-        keywords = self.keyword_expressions(host)
-        names = connection_reads([*self.aliases.get(host, []), *defaults], read_expressions(keywords))
-        if not names & OWN_READS:
-            return names
-        own = [self.values.get(host, {}), *(values for role in roles for values in role.sources)]
-        aliases = [alias for values in own for alias in word_aliases(values)]
-        return names | connection_reads(aliases, _words(keywords))
-
-    def keyword_expressions(self, host: str) -> list[str]:
-        uses = self.keywords.get(host, {}).values()
-        values = [value for found in uses for keywords in found.values() for value in keywords.values()]
-        return list(find_expressions(values))
-
-    def swaps_connection(self, host: str) -> bool:
-        """Whether a role that sets what a connection uses came to a host, or left it."""
-        old = self.old_host_roles.get(host)
-        if old is None:  # It had no playbook, so it has no connection to change
-            return False
-        new = self.host_roles[host]
-        roles = [*(self.old_roles[role] for role in old - new), *(self.roles[role] for role in new - old)]
-        keys = {key for role in roles for values in role.sources for key in values}
-        return bool(connection_keys(keys, self.connects[host]))
-
-    def rewrites_connection(self, host: str) -> bool:
-        """Whether the connection keywords changed that a host, or one of its roles, runs with."""
-        if host not in self.old_keywords:  # It had no playbook
-            return False
-        old, new = self.old_keywords[host], self.keywords.get(host, {})
-        if set().union(*old.values()) != set().union(*new.values()):
-            return True
-        return any(old[role].keys() != new[role].keys() for role in old.keys() & new.keys())  # Such as a swap
-
-    def reconnect(self, name: str, path: str, hosts: set[str], changed: set[str]) -> None:
-        """Marks the hosts whose connection may use a changed name, so that a planned run asks."""
-        for host in self.books[name].hosts & hosts:
-            if connection_keys(changed, self.connects[host]):
-                self.reconnects.add((name, path, host, CONNECTION))
-
-    def changed_connection(self, host: str) -> bool:
-        """Whether a merge can change how Ansible connects to a host, going by its inventory settings."""
-        if host not in self.new_hosts:  # A play for localhost still runs on it, by Ansible's own settings
-            return True
-        old, old_locked = _host_settings(self.before, self.old_inventory.hosts.get(host))
-        new, new_locked = _host_settings(self.after, self.inventory.hosts[host])
-        changed = changed_keys(old, new)
-        names = self.connects[host]
-        # What loads after a file that Novare can't read replaces what that file sets
-        for path in old_locked.keys() & new_locked.keys():
-            changed |= changed_keys(old_locked[path], new_locked[path])
-        if host in self.old_hosts and self.old_hosts[host][2] != self.new_hosts[host][2]:
-            if list(old_locked) != list(new_locked):  # A file it can't read came, went or changed places
-                return True
-            used = self.connection_names(host)
-            if used & self.role_names or any(map(MOVE_READS.fullmatch, names)):
-                return True
-            installed = any(
-                host in book.hosts and book.roles - self.roles.keys() for book in self.books.values()
-            )
-            if installed and names - self.role_names - new.keys():  # An installed role may define it
-                return True
-        return bool(connection_keys(changed, names))
+    def ansible_keys(self, changed: set[str], hosts: set[str]) -> set[str]:
+        """The changed `ansible_*` settings, and the changed names that the hosts' and roles' ones use."""
+        used = set()
+        for host in hosts:
+            aliases = list(self.aliases.get(host, []))
+            for book in self.books.values():
+                if host in book.hosts:
+                    aliases += self.role_defaults(book)
+            used |= follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
+        return {key for key in changed if key.startswith("ansible_") or key in used}
 
     def settings(self, path: str, hosts: set[str], reason: str = "") -> None:
         for name, book in self.books.items():
@@ -373,29 +256,19 @@ class _Changes:
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
         found = False
         for (name, host), reads in self.reads.items():
-            if not (inventory or changed - {host}):
-                continue
-            if (name, host) in self.far_connections:
-                self.reconnects.add((name, path, host, FAR))
-            if any(map(OTHER_HOSTS.fullmatch, reads)):
+            if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
                 self.add(name, path, {host}, "It reads settings from the inventory or another host.")
                 found = True
         return found
 
-    def book_roles(self, book: _Book) -> list[_Role]:
-        return [self.roles[role] for role in book.roles & self.roles.keys()]
-
-    def book_aliases(self, book: _Book, host: str) -> list[tuple[str, set[str]]]:
-        defaults = (item for role in self.book_roles(book) for item in role.defaults)
-        return [*self.aliases.get(host, []), *defaults]
-
     def book_reads(self, book: _Book, host: str) -> set[str]:
-        reads = book.reads.union(*(role.reads for role in self.book_roles(book)))
-        return follow_aliases(reads, self.book_aliases(book, host))
+        reads = book.reads.union(*(self.roles[role].reads for role in book.roles & self.roles.keys()))
+        return follow_aliases(reads, [*self.aliases.get(host, []), *self.role_defaults(book)])
 
-    def reads_far_to_connect(self, book: _Book, host: str) -> bool:
-        keywords = read_expressions(self.keyword_expressions(host))
-        return any(map(FAR_READS.fullmatch, connection_reads(self.book_aliases(book, host), keywords)))
+    def role_defaults(self, book: _Book) -> Iterator[tuple[str, set[str]]]:
+        """What the values in its roles' defaults and vars use."""
+        for role in book.roles & self.roles.keys():
+            yield from self.roles[role].defaults
 
     def source(self, path: str) -> None:
         if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
@@ -406,9 +279,6 @@ class _Changes:
         changed_hosts = changed_keys(old_hosts, new_hosts)
         changed_groups = changed_keys(old_groups, new_groups)
         if not changed_hosts and not changed_groups:
-            # A new order of a group's hosts changes what `groups['web'] | first` finds
-            if self.old_inventory.get_groups_dict() != self.inventory.get_groups_dict():
-                self.reconnects.update((name, path, host, FAR) for name, host in self.far_connections)
             return
         for group in changed_groups:
             old_vars, old_children = old_groups.get(group, ({}, []))
@@ -420,11 +290,10 @@ class _Changes:
                 changed_hosts |= _group_hosts(self.old_inventory, member) | _group_hosts(
                     self.inventory, member
                 )
-        hosts = changed_hosts & changed_keys(self.old_hosts, self.new_hosts)
+        hosts = changed_hosts & self.moved
         for name, book in self.books.items():
             if affected := book.hosts & hosts:
-                reason = CONNECTION if any(map(self.changed_connection, affected)) else ""
-                self.add(name, path, affected, reason)
+                self.add(name, path, affected)
         self.without_run(path, hosts - self.targets)
         cross_host = self.other_hosts(path, hosts, inventory=True)
         if not hosts and not cross_host:
@@ -459,7 +328,7 @@ def _role_extra(parts: list[str]) -> bool:
 
 def read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
-    includes, defaults, expressions, delegates, sources, brings = set(), [], [], [], [], []
+    includes, defaults, expressions, delegates = set(), [], [], []
     unreadable = False
     for file in sorted(paths_below(folder)):
         parts = list(file.relative_to(folder).parts)
@@ -469,22 +338,16 @@ def read_role(repo: Repo, role: str) -> _Role:
         section = parts[0]
         try:
             if section in ("defaults", "vars"):
-                values = _vars(repo, path)
-                defaults.extend(read_aliases(values))
-                sources.append(values)
+                defaults.extend(read_aliases(_vars(repo, path)))
             elif section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
                 if has_encrypted(value):
                     unreadable = True
                     continue
-                calls_of_roles = list(_role_tasks(value, {}))
-                includes.update(name for name, _, _ in calls_of_roles)
-                brings.extend(calls_of_roles)
+                includes.update(_role_tasks(value))
                 delegates.extend(place["delegate_to"] for place in mappings(value) if "delegate_to" in place)
                 if isinstance(value, dict):  # meta/main.yml
-                    needed = role_entries({"roles": value.get("dependencies")})
-                    includes.update(map(role_name, needed))
-                    brings.extend((role_name(entry), entry, _keywords(entry)) for entry in needed)
+                    includes.update(map(role_name, role_entries({"roles": value.get("dependencies")})))
                 expressions.extend(find_expressions(value))
             else:
                 expressions.extend(find_expressions(file.read_text(errors="replace")))
@@ -498,8 +361,6 @@ def read_role(repo: Repo, role: str) -> _Role:
         defaults,
         unreadable,
         tuple(delegates),
-        brings,
-        sources,
     )
 
 
@@ -519,36 +380,27 @@ def calls(task: dict) -> Iterator[tuple[str, list]]:
             yield module_name(key), [*settings, task.get("args")]
 
 
-def _role_tasks(tasks: Any, inherited: dict) -> Iterator[tuple[str | None, dict, dict]]:
-    """Each task that brings in a role: the role's name, the task, and the connection keywords it runs with,
-    which are its own, its blocks' and the ones it applies. Other data that looks like such a task doesn't.
+def _role_tasks(tasks: Any) -> Iterator[str | None]:
+    """The role each task brings in, or None when the name can't be told.
+
+    Other data that looks like such a task doesn't bring one in.
     """
     for task in tasks if isinstance(tasks, list) else []:
         if not isinstance(task, dict):
             continue
-        keywords = inherited | _keywords(task)
         for inner in (block_tasks(task), *map(task.get, ("pre_tasks", "tasks", "post_tasks", "handlers"))):
-            yield from _role_tasks(inner, keywords)
+            yield from _role_tasks(inner)
         for module, settings in calls(task):
             if module in ("include_role", "import_role"):
-                # It can be named inline and under `args:`. Two different names ask.
+                # It can be named inline and under `args:`. Two different names give none.
                 named = {task_role({module: each}) for each in settings} - {None}
-                applied = {}
-                for each in settings:
-                    if isinstance(each, dict) and isinstance(each.get("apply"), dict):
-                        applied |= _keywords(each["apply"])
-                yield named.pop() if len(named) == 1 else None, task, keywords | applied
-
-
-def _keywords(place: dict) -> dict:
-    # Plain keys: one read from a file carries a mark that would make two equal mappings differ
-    return {str(key): value for key, value in place.items() if key in CONNECTION_KEYWORDS}
+                yield named.pop() if len(named) == 1 else None
 
 
 def with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
     """The roles these plays bring in, and whether there may be more that Novare can't name."""
     names = [role_name(entry) for play in plays for entry in role_entries(play)]
-    names += [name for name, _, _ in _role_tasks(plays, {})]
+    names += _role_tasks(plays)
     found = set()
     dynamic = False
     while names:
@@ -561,75 +413,6 @@ def with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[
             if name in roles:
                 names.extend(roles[name].includes)
     return found, dynamic
-
-
-def host_roles(repo: Repo, inventory: InventoryManager, roles: dict[str, _Role]) -> dict[str, set[str]]:
-    """The repo's own roles that each host's plays bring in."""
-    found = defaultdict(set)
-    for path in repo.playbook_paths():
-        for play in repo.plays(path):
-            names = with_roles(repo, roles, [play])[0] & roles.keys()
-            for host in target_hosts(inventory, [play]):
-                found[host] |= names
-    return dict(found)
-
-
-def host_keywords(repo: Repo, inventory: InventoryManager, roles: dict[str, _Role]) -> dict[str, dict]:
-    """For each host, the connection keywords that its plays, and each role in them, run with.
-
-    A role is filed under its name, and under its name with the call that brings it in, so that two calls
-    that swap their keywords show. Each has its different settings, keyed by what they compare as.
-    """
-    found = defaultdict(lambda: defaultdict(dict))
-    for path in repo.playbook_paths():
-        for play in repo.plays(path):
-            uses = list(_keyword_uses(roles, play))
-            for host in target_hosts(inventory, [play]):
-                for role, settings in uses:
-                    found[host][role][_value(settings)] = settings
-    return found
-
-
-def _keyword_uses(roles: dict[str, _Role], play: dict) -> Iterator[tuple[Any, dict]]:
-    """The connection keywords of a play itself, as None, and of each role it runs.
-
-    A role that another brings in runs with that one's keywords and parameters too.
-    """
-    own = _keywords(play)
-    if "user" in play:  # A play's older name for `remote_user`, which is a parameter anywhere else
-        own["remote_user"] = play["user"]
-    yield None, own
-    todo = [(role_name(entry), entry, own | _keywords(entry), {}) for entry in role_entries(play)]
-    for key in ("pre_tasks", "post_tasks"):
-        todo += [(*call, {}) for call in _role_tasks(play.get(key), own)]
-    seen = set()
-    while todo:
-        name, call, keywords, inherited = todo.pop()
-        name = name if isinstance(name, str) else None  # An older commit's playbooks aren't checked
-        given = call.get("vars")
-        parameters = inherited | {
-            key: value for key, value in call.items() if key not in (*ROLE_KEYS, "vars")
-        }
-        parameters |= given if isinstance(given, dict) else {}
-        settings = dict(keywords)
-        if any(find_expressions(list(keywords.values()))):  # A parameter can fill a template in
-            settings["parameters"] = parameters
-        this_call = name, _value(_without_keywords(call))
-        if (seen_as := (this_call, _value(settings), _value(parameters))) in seen:  # Roles can go in circles
-            continue
-        seen.add(seen_as)
-        yield name, settings
-        yield this_call, settings
-        for other, its_call, its_keywords in roles[name].brings if name in roles else ():
-            todo.append((other, its_call, keywords | its_keywords, parameters))
-
-
-def _without_keywords(value: Any) -> Any:
-    """A call of a role without the connection keywords it sets, which tells one call from another."""
-    if not isinstance(value, dict):
-        return value
-    left_out = (*CONNECTION_KEYWORDS, "apply")
-    return {key: _without_keywords(item) for key, item in value.items() if key not in left_out}
 
 
 def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
@@ -650,13 +433,11 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
 
 
 def read_expressions(expressions: Iterable[str]) -> set[str]:
-    """The names they use, `vars` for a lookup by name, and a marker for the lookup that reads the groups."""
+    """The names they use, and `vars` for a lookup by name."""
     names = set()
     for expression in expressions:
         if VARS_LOOKUP.search(expression):
             names.add("vars")
-        if "inventory_hostnames" in expression:  # A lookup that reads the groups, named in quotes
-            names.add(GROUPS_LOOKUP)
         unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
     return names
@@ -665,18 +446,6 @@ def read_expressions(expressions: Iterable[str]) -> set[str]:
 def read_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
         yield key, read_expressions(find_expressions(value))
-
-
-def word_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
-    """Every word of each value, so also one in quotes or after a dot."""
-    for key, value in values.items():
-        if isinstance(key, str):
-            plain = not key.startswith("ansible_")  # A plain value can name another variable
-            yield key, _words(find_expressions(value, plain))
-
-
-def _words(expressions: Iterable[str]) -> set[str]:
-    return set(re.findall(r"[^\W\d]\w*", " ".join(expressions)))
 
 
 def follow_aliases(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:
@@ -688,15 +457,6 @@ def follow_aliases(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[
         names = found
 
 
-def connection_reads(aliases: list[tuple[str, set[str]]], keywords: set[str] = frozenset()) -> set[str]:
-    """The connection settings, the names that connection keywords use, and the names behind both."""
-    return follow_aliases(keywords | {key for key, _ in aliases if key.startswith("ansible_")}, aliases)
-
-
-def connection_keys(changed: set[str], used: set[str]) -> set[str]:
-    return {key for key in changed if key.startswith("ansible_") or key in used}
-
-
 def _vars(repo: Repo, path: str) -> dict:
     value = repo.load(path) if (repo.root / path).is_file() else {}
     if value is None:
@@ -706,11 +466,8 @@ def _vars(repo: Repo, path: str) -> dict:
     return value
 
 
-def inventory_variables(
-    repo: Repo, host: Host | None, later: dict[str, dict] | None = None
-) -> tuple[dict, dict[str, CannotRead]]:
-    """A host's settings, and the files that can't be read. `later` gets what loads after each of those."""
-    later = {} if later is None else later
+def inventory_variables(repo: Repo, host: Host | None) -> tuple[dict, dict[str, CannotRead]]:
+    """A host's settings, and the files that can't be read."""
     if host is None:
         return {}, {}
     # Ansible loads every group's inline values before any of the groups' files.
@@ -720,16 +477,12 @@ def inventory_variables(
         values.update(group.vars)
     for kind, entity in [*(("group_vars", group) for group in groups), ("host_vars", host)]:
         if entity is host:
-            for loaded in (values, *later.values()):
-                loaded.update(host.vars)
+            values.update(host.vars)
         for path in repo.variable_files(kind, entity.name):
             try:
-                found = _vars(repo, path)
+                values.update(_vars(repo, path))
             except CannotRead as err:
-                unreadable[path], later[path] = err, {}
-            else:
-                for loaded in (values, *later.values()):
-                    loaded.update(found)
+                unreadable[path] = err
     return values, unreadable
 
 
@@ -778,18 +531,6 @@ def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
         order = [group.name for group in sort_groups(host.get_groups())]
         hosts[name] = comparable_variables(host.vars), {group: groups[group][0] for group in order}, order
     return hosts, groups
-
-
-def _host_settings(repo: Repo, host: Host | None) -> tuple[dict, dict[str, dict]]:
-    """A host's inventory settings, and for each group file that can't be read, the ones loaded after it."""
-    later = {}
-    values, _ = inventory_variables(repo, host, later)
-    locked = {
-        path: comparable_variables(found)
-        for path, found in later.items()
-        if path.startswith("inventory/group_vars/")
-    }
-    return comparable_variables(values), locked
 
 
 def _source(repo: Repo, path: str) -> tuple[dict, dict]:
