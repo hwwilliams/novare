@@ -202,7 +202,9 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             # A merge that reaches a host replaces its run, so only the newest one is left to check.
             for host in set(old.hosts) & planned_for.keys() - latest.hosts:
                 run = planned_for[host]
-                if (run.playbook, run.reasons, run.steps) == (old.playbook, old.plan_reasons, old.steps):
+                # Not knowing how it ended is no reason to replace the repeat of an interrupted run.
+                differ = set(run.reasons) ^ set(old.plan_reasons)
+                if (run.playbook, run.steps) == (old.playbook, old.steps) and differ <= {UNKNOWN_END}:
                     keep.add(host)
 
     runs = []

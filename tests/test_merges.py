@@ -873,12 +873,16 @@ def test_merges_ask_while_it_is_unknown_how_a_run_ended(remote):
         queue.recover()  # As when its result couldn't be saved
         [repeat] = runs(queue)
         assert (repeat.commit, repeat.status) == (parent, "ready")
+        put(root, **{WIKI_TASKS: "- debug: {msg: first}"})
+        parent = save(parent)
+        check_merges(settings, queue)
+        assert repeat in runs(queue)  # This merge left its host alone
 
         for value in ("older", "older still"):
             put(root, **{DNS_VARS: f"value: {value}"})
             parent = save(parent)
             check_merges(settings, queue)
-            [run] = runs(queue)
+            [run] = [run for run in runs(queue) if DNS in run.hosts]
             assert (run.commit, run.status, run.reasons) == (parent, "waiting", (UNKNOWN_END,))
             queue.approve(run.id, "me")  # It covers this merge, not the next one
 
