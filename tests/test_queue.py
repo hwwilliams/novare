@@ -107,6 +107,25 @@ def test_fix_for_one_host_of_a_failed_run_starts_while_the_other_stays_failed(qu
     assert (started.hosts, started.follows) == ((APP,), failed.id)
 
 
+@pytest.mark.parametrize(
+    ("path", "critical", "held"),
+    [("playbooks/app.yml", (), False), (SHARED, (), True), ("playbooks/app.yml", (WEB,), True)],
+    ids=["another change", "a change the failed run had", "the broken host critical"],
+)
+def test_a_repaired_host_takes_new_changes_while_the_other_stays_failed(queue, path, critical, held):
+    queue.add_merge("first", [plan(APP, WEB)], critical_hosts=critical)
+    failed = queue.finish(queue.start_next().id, 1)
+    queue.add_merge("fix", [plan(APP)])
+    _, fix = queue.snapshot().opened
+    if critical:
+        queue.approve(fix.run.id, "operator")
+    queue.finish(queue.start_next().id, 0)
+    queue.add_merge("later", [plan(APP, paths=(path,))])
+    rest, later = queue.snapshot().opened
+    reason = f"Run #{rest.run.id} still has an open failure from run #{failed.id}." if held else None
+    assert later.blocking_reason == reason
+
+
 @pytest.mark.parametrize("by_the_fix", [True, False], ids=["by the fix's merge", "by a later merge"])
 def test_host_marked_critical_after_its_run_failed_still_holds_unrelated_runs(queue, by_the_fix):
     queue.add_merge("first", [plan(APP, WEB)])

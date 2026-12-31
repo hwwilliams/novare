@@ -27,14 +27,17 @@ from novare.repo import CannotRead, Repo, mappings
 MAJOR = "major version"
 OLDER = "older version"
 IMAGE = "another image"
+SOURCE = "another source"
 DATABASE = "database"
 REMOVED = "container removed"
 UNKNOWN = "versions can't be compared"
-VERSION_REASONS = {MAJOR, OLDER, IMAGE, DATABASE, REMOVED, UNKNOWN}
+VERSION_REASONS = {MAJOR, OLDER, IMAGE, SOURCE, DATABASE, REMOVED, UNKNOWN}
 
 YAML = {"", ".yml", ".yaml", ".json"}
 DATABASES = re.compile(r"postgres|pgvector|timescale|mariadb|mysql|mssql|mongo|redis|valkey", re.I)
 VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
+# A version, a tag or all or part of an image's name, where each Jinja template is one name alone
+IMAGE_TEXT = re.compile(r"(?:[\w./:@+-]|{{\s*[\w.]+\s*}})*")
 # Only a value that starts like an image or a template. Others can go on after this line.
 IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).*?)\1\s*(?:\s+#.*)?$""", re.M)
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
@@ -43,9 +46,12 @@ KEY_LINE = re.compile(r"^([ \t]*(?:-[ \t]+)*)(?!{[%#])([^\s#].*?):(?=\s|$)", re.
 # Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
 YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
+# The user part of a URL, which can be a password or a token. A path, query or fragment ends the host.
+ADDRESS_USER = re.compile(r"^([a-z][a-z0-9+.-]*://)[^/?#]*@", re.I)
 # What Docker Compose fills in, such as ${TAG:-release}. It can hold another one, so this finds the innermost.
 FILLED_IN = re.compile(r"\$\{[^{}]*\}")
 UNREADABLE = "<unreadable>"
+HIDDEN = "<hidden>"
 WHOLE = "<whole>"  # Ends the place of a container that's one variable, whose image isn't written there
 SUFFIXES = ("_version", "_tag", "_image")
 # Files that only set variables, so a change to one shows in the values themselves
@@ -185,12 +191,27 @@ def _role_variables(roles, section):
     return values, conflicts
 
 
+def _shown(value: str, named: bool) -> str:
+    """A value as the plan prints it, or <hidden> when it can hold a password. A variable that Novare only
+    reaches through another one can sit beside an image, so only a version of it prints."""
+    if value in ("", UNREADABLE):  # Neither one is from the repo
+        return value
+    reads_right = IMAGE_TEXT.fullmatch(value) if named else "." in value and VERSION.fullmatch(value)
+    return value if reads_right else HIDDEN
+
+
 def _image_variables(values, images):
+    """The names that are versions, the database ones, the ones that hold a whole image, and the ones whose
+    values a plan can print. One that's only reached through another variable can be a password that sits
+    beside an image."""
     aliases = list(read_aliases(values))
     names = {name for name in values if name.endswith(SUFFIXES)}
     databases, whole_images = set(), {name for name in names if name.endswith("_image")}
+    printable = set(names)
     for value in [*images.values(), *(_literal(values[name]) for name in whole_images)]:
-        refs = follow_aliases(read_expressions(find_expressions(value)), aliases)
+        read = read_expressions(find_expressions(value))
+        printable.update(read)
+        refs = follow_aliases(read, aliases)
         names.update(refs)
         repository = _image(value)[0]
         repo_refs = follow_aliases(read_expressions(find_expressions(repository)), aliases)
@@ -201,7 +222,14 @@ def _image_variables(values, images):
         while (alias := IMAGE_ALIAS.fullmatch(value)) and alias[1] not in whole_images:
             whole_images.add(alias[1])
             value = _literal(values.get(alias[1]))
-    return names, databases, whole_images
+            printable.update(read_expressions(find_expressions(value)))
+    # `{{ other }}` alone is the same value under another name
+    same = [
+        (name, {alias[1]})
+        for name, value in values.items()
+        if (alias := IMAGE_ALIAS.fullmatch(_literal(value)))
+    ]
+    return names, databases, whole_images, follow_aliases(printable, same)
 
 
 def _unfollowed(image: str, values: dict, overridden: set) -> bool:
@@ -259,6 +287,11 @@ def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
         yield VersionStep(name, image, image, reasons)
 
 
+def _address(requirement: dict, role: str) -> str:
+    """Where a role is installed from, without a user name, password or token before the host."""
+    return ADDRESS_USER.sub(r"\1", _literal(requirement.get("src") or role))
+
+
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
     for role in roles & changed_keys(old, new):
         first, last = (
@@ -266,6 +299,13 @@ def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
         )
         if first != last:
             yield _step(role, first, last)
+        sources = [_address(side[role], role) for side in (old, new) if role in side]
+        # Novare can't tell whether two unreadable ones are the same
+        if len(sources) == 2 and (sources[0] != sources[1] or UNREADABLE in sources):
+            database = DATABASES.search(" ".join((role, *sources)))
+            reasons = (DATABASE, SOURCE) if database else (SOURCE,)
+            shown = (re.sub(r"\?.*", "?...", source) for source in sources)  # A query can hold a token
+            yield VersionStep(role, *shown, reasons)
 
 
 class Versions:
@@ -287,6 +327,7 @@ class Versions:
         values, images, unreadable = [], [], []
         default_conflicts, role_conflicts = set(), set()
         names, databases, whole_images = set(), set(), set()
+        indirect = set()  # On either side, a version that's only reached through another variable
         overridden = set()  # What either side sets as it runs, so the values here may not be the real ones
         for repo, roles, role_names in zip(self.repos, self.roles, used, strict=True):
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
@@ -298,10 +339,11 @@ class Versions:
             image_values = self._read_images(repo, book, own, errors)
             # A whole container's variables aren't versions, and can hold passwords
             written = {key: value for key, value in image_values.items() if key[-1] != WHOLE}
-            tracked, database, whole = _image_variables(effective, written)
+            tracked, database, whole, shown = _image_variables(effective, written)
             names.update(tracked)
             databases.update(database)
             whole_images.update(whole)
+            indirect.update(tracked - shown)
             values.append(effective)
             images.append(image_values)
             default_conflicts.update(ambiguous_defaults - inventory.keys() - overrides.keys())
@@ -347,7 +389,10 @@ class Versions:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             # A boolean rewritten as text reads the same here, but a template can tell them apart.
             if first != last or first in (UNREADABLE, "True", "False"):
-                steps.add(_step(name, first, last, image=name in whole_images, database=name in databases))
+                step = _step(name, first, last, image=name in whole_images, database=name in databases)
+                # Its reasons still come from the real values
+                named = name not in indirect
+                steps.add(replace(step, old=_shown(first, named), new=_shown(last, named)))
         if "requirements.yml" in paths:
             before, after = self.repos
             steps.update(_requirement_steps(before.requirements[0], after.requirements[0], used[0] | used[1]))

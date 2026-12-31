@@ -442,6 +442,102 @@ def test_a_whole_container_puts_none_of_its_values_in_the_plan(plan):
     assert run.steps == (VersionStep("{{ web }}", "{{ web }}", "{{ web }}", ("versions can't be compared",)),)
 
 
+PASSWORD_ENV = "env: {PASSWORD: '{{ db_password }}'}"
+UNCOMPARED = "versions can't be compared"
+
+
+@pytest.mark.parametrize(
+    ("image", "variables", "password", "reason"),
+    [
+        ("{{ web.image }}", "web: {image: 'x:1', " + PASSWORD_ENV + "}", "made-up", UNCOMPARED),
+        ("{{ apps[0].image }}", "apps: [{image: 'x:1', " + PASSWORD_ENV + "}]", "made-up", UNCOMPARED),
+        (
+            "{{ app_image }}",
+            "app_image: '{{ web.i }}'\nweb: {i: 'x:1', " + PASSWORD_ENV + "}",
+            "made-up",
+            UNCOMPARED,
+        ),
+        # One template that builds the whole mapping
+        ("{{ web.image }}", "web: \"{{ {'image': 'x:1', 'pw': db_password} }}\"", "made-up", UNCOMPARED),
+        # Digits alone can be a password as well as a version. The reason still comes from the value.
+        ("{{ web.image }}", "web: {image: 'x:1', " + PASSWORD_ENV + "}", "1234", "major version"),
+    ],
+)
+def test_a_password_beside_an_image_stays_out_of_the_plan(plan, image, variables, password, reason):
+    group = f"db_password: '{password}'\n{variables}"
+    changed = group.replace(f"'{password}'", f"'{password}5'")
+    [run] = plan({GROUP: changed}, {TASK: container(image), GROUP: group})
+    assert run.steps == (VersionStep("db_password", "<hidden>", "<hidden>", (reason,)),)
+
+
+@pytest.mark.parametrize(
+    ("image", "variables", "step"),
+    [
+        # A version reads as one, however Novare reaches it
+        (
+            "{{ web.image }}",
+            "web: {image: 'example.com/web:{{ release }}'}\nrelease: '1.4'",
+            VersionStep("release", "1.4", "1.5", ()),
+        ),
+        # The image is one variable, whose own value names the tag
+        (
+            "{{ app }}",
+            "app: 'example.com/web:{{ release }}'\nrelease: latest",
+            VersionStep("release", "latest", "stable", ("versions can't be compared",)),
+        ),
+        # A name that's only another name for what the image names
+        (
+            "example.com/web:{{ release }}",
+            "release: '{{ channel }}'\nchannel: latest",
+            VersionStep("channel", "latest", "stable", ("versions can't be compared",)),
+        ),
+    ],
+)
+def test_the_plan_prints_the_values_of_an_image(plan, image, variables, step):
+    changed = variables.replace(step.old, step.new)
+    [run] = plan({GROUP: changed}, {TASK: container(image), GROUP: variables})
+    assert run.steps == (step,)
+
+
+def test_a_password_that_a_merge_adds_stays_out_of_the_plan(plan):
+    task = {TASK: container("{{ web.image }}")}
+    [run] = plan(
+        {GROUP: "db_password: made-up\nweb: {image: 'x:1', " + PASSWORD_ENV + "}"},
+        {**task, GROUP: "web: {image: 'x:1'}"},
+    )
+    assert VersionStep("db_password", "", "<hidden>", (UNCOMPARED,)) in run.steps
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        # A password written into the text of a mapping, which the image reads one part of
+        "web: \"{{ {'image': 'x:1', 'pw': 'made-up'} }}\"",
+        """web: '{"image": "x:1", "pw": "made-up"}'""",
+    ],
+)
+def test_a_password_written_inside_a_value_stays_out_of_the_plan(plan, variables):
+    changed = variables.replace("made-up", "made-up-too")
+    [run] = plan({GROUP: changed}, {TASK: container("{{ web.image }}"), GROUP: variables})
+    assert run.steps == (VersionStep("web", "<hidden>", "<hidden>", (UNCOMPARED,)),)
+
+
+def test_a_password_that_only_one_side_names_stays_out_of_the_plan(plan):
+    group = "db_password: made-up\nweb: {image: 'x:1', " + PASSWORD_ENV + "}"
+    named = container("{{ web.image if db_password else web.image }}")
+    [run] = plan(
+        {TASK: container("{{ web.image }}"), GROUP: group.replace("made-up", "made-up-too")},
+        {TASK: named, GROUP: group},
+    )
+    assert VersionStep("db_password", "<hidden>", "<hidden>", (UNCOMPARED,)) in run.steps
+
+
+def test_the_plan_prints_a_variable_that_is_named_as_a_version(plan):
+    baseline = {TASK: "- debug: {msg: '{{ web_tag }}'}", GROUP: "web_tag: latest"}
+    [run] = plan({GROUP: "web_tag: stable"}, baseline)
+    assert run.steps == (VersionStep("web_tag", "latest", "stable", (UNCOMPARED,)),)
+
+
 def test_args_beside_an_image_are_not_a_whole_container(plan):
     task = "- docker_container: {image: 'example.com/web:1.2'}\n  args: '{{ options }}'"
     baseline = {TASK: task, GROUP: "options: {memory: 1g}"}
@@ -668,6 +764,103 @@ def test_pinning_a_role_with_an_unknown_old_version_asks(plan):
     assert run.steps[0].reasons == ("versions can't be compared",)
 
 
+def requirement(entry):
+    return {"requirements.yml": f"roles: [{entry}]"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "shown"),
+    [
+        (
+            "{name: web, src: 'git+https://git.example.com/web.git', version: '1.2'}",
+            "{name: web, src: 'git+https://other.example.com/web.git', version: '1.2'}",
+            ("https://git.example.com/web.git", "https://other.example.com/web.git"),
+        ),
+        # A Galaxy role that becomes a Git address
+        (
+            "{name: web, version: '1.2'}",
+            "{name: web, src: 'git+https://git.example.com/web.git', version: '1.2'}",
+            ("web", "https://git.example.com/web.git"),
+        ),
+        # The plan doesn't repeat a password or a token
+        (
+            "{name: web, src: 'git+ssh://user:p@ss@git.example.com/web.git', version: '1.2'}",
+            "{role: web, src: 'git+HTTPS://token@other.example.com/web.git', version: '1.2'}",
+            ("ssh://git.example.com/web.git", "git+HTTPS://other.example.com/web.git"),
+        ),
+        # An `@` in a query doesn't hide the host
+        (
+            "{name: web, src: 'https://git.example.com?by=a@example.com', version: '1.2'}",
+            "{name: web, src: 'https://other.example.com?by=a@example.com', version: '1.2'}",
+            ("https://git.example.com?...", "https://other.example.com?..."),
+        ),
+        # Sources that aren't text
+        (
+            "{name: web, src: [web], version: '1.2'}",
+            "{name: web, src: [other], version: '1.2'}",
+            ("<unreadable>", "<unreadable>"),
+        ),
+    ],
+)
+def test_a_role_from_another_source_asks(plan, old, new, shown):
+    [run] = plan(requirement(new), {**requirement(old), TASK: None})
+    assert run.steps == (VersionStep("web", *shown, ("another source",)),)
+    assert run.reasons == ("web: another source",)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("{src: web, version: '1.2'}", "{name: web, version: '1.2'}"),
+        ("'web,1.2'", "{name: web, src: '', version: '1.2'}"),
+        (
+            "{name: web, scm: git, src: 'https://git.example.com/web', version: '1.2'}",
+            "{name: web, src: 'git+https://git.example.com/web', version: '1.2'}",
+        ),
+        # A new token for the same address
+        (
+            "{name: web, src: 'https://old@git.example.com/web.tar.gz', version: '1.2'}",
+            "{name: web, src: 'https://new@git.example.com/web.tar.gz', version: '1.2'}",
+        ),
+    ],
+)
+def test_the_same_role_source_written_another_way_stays_automatic(plan, old, new):
+    [run] = plan(requirement(new), {**requirement(old), TASK: None})
+    assert run.steps == ()
+    assert run.policy == "auto"
+
+
+@pytest.mark.parametrize(
+    ("name", "src", "version", "allowed", "reasons"),
+    [
+        ("web", "new.web", "2.0", "[another source]", ("web: major version",)),
+        ("web", "new.web", "2.0", "[another source, major version]", ()),
+        ("postgresql", "new.role", "1.2", "[another source]", ("postgresql: database",)),
+        ("db", "new.postgresql", "1.2", "[another source]", ("db: database",)),
+    ],
+)
+def test_allowing_another_source_still_asks_for_the_other_reasons(plan, name, src, version, allowed, reasons):
+    [run] = plan(
+        requirement(f"{{name: {name}, src: {src}, version: '{version}'}}"),
+        {
+            **requirement(f"{{name: {name}, src: old.role, version: '1.2'}}"),
+            TASK: None,
+            BOOK: book(name),
+            GROUP: f"novare_allow: {{{name}: {allowed}}}",
+        },
+    )
+    assert run.reasons == reasons
+
+
+def test_adding_an_installed_role_is_not_another_source(plan):
+    [run] = plan(
+        {**requirement("{name: other, version: '1.2'}"), BOOK: book("web, other")},
+        {"requirements.yml": "roles: []"},
+    )
+    assert run.steps == (VersionStep("other", "", "1.2", ()),)
+    assert run.policy == "auto"
+
+
 @pytest.mark.parametrize("serial", ["", ", serial: 1"])
 def test_host_versions_only_reach_their_host(plan, serial):
     [first, *rest] = plan(
@@ -751,6 +944,12 @@ def test_changed_encrypted_version_asks(plan, old):
     )
     assert run.policy == "ask"
     assert any("can't be read" in reason or "can't be compared" in reason for reason in run.reasons)
+
+
+def test_the_plan_says_which_version_it_cannot_read(plan):
+    compose = "services: {web: {image: 'web:{{ app_tag }}'}}"
+    [run] = plan({HOST: "app_tag: '2.0'"}, {HOST: "app_tag: !vault abc", COMPOSE: compose})
+    assert [(step.old, step.new) for step in run.steps] == [("<unreadable>", "2.0")]
 
 
 def test_a_boolean_rewritten_as_text_still_asks(plan):
