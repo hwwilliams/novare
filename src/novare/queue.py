@@ -72,6 +72,10 @@ class QueueError(NovareError):
     """The queue can't be opened or the requested change can't be made."""
 
 
+class NoSuchRun(QueueError):
+    """No run has this number."""
+
+
 @dataclass(frozen=True)
 class PlannedRun:
     run: Run
@@ -144,6 +148,24 @@ class Snapshot:
     failed_paths: dict[str, set[str]]  # By host, from skipped failures too
 
 
+def _snapshot(db: sqlite3.Connection) -> Snapshot:
+    state = db.execute("SELECT * FROM state").fetchone()
+    commit, problem = state["problem_commit"], state["problem_text"]
+    running = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
+    return Snapshot(
+        paused=bool(state["paused"]),
+        revision=state["revision"],
+        planned=state["planned"],
+        problem=PlanningProblem(commit, problem) if commit is not None else None,
+        deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
+        pending=_undeployed_bases(db),
+        running=_run(running) if running is not None else None,
+        opened=tuple(_open_runs(db)),
+        skipped=_skipped_runs(db),
+        failed_paths=_failed_paths(db),
+    )
+
+
 @contextmanager
 def _connect(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
     try:
@@ -189,7 +211,7 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
 def _find(db: sqlite3.Connection, run_id: int, *allowed: str) -> QueuedRun:
     row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
     if row is None:
-        raise QueueError(f"Run #{run_id} doesn't exist.")
+        raise NoSuchRun(f"Run #{run_id} doesn't exist.")
     if allowed and row["status"] not in allowed:
         raise QueueError(f"Run #{run_id} is {row['status']}. It must be {' or '.join(allowed)}.")
     return _run(row)
@@ -552,21 +574,16 @@ class Queue:
     def snapshot(self) -> Snapshot:
         """Read it all at once, so a run that starts meanwhile is never missed or listed twice."""
         with _connect(self.path) as db:
-            state = db.execute("SELECT * FROM state").fetchone()
-            commit, problem = state["problem_commit"], state["problem_text"]
-            running = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
-            return Snapshot(
-                paused=bool(state["paused"]),
-                revision=state["revision"],
-                planned=state["planned"],
-                problem=PlanningProblem(commit, problem) if commit is not None else None,
-                deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
-                pending=_undeployed_bases(db),
-                running=_run(running) if running is not None else None,
-                opened=tuple(_open_runs(db)),
-                skipped=_skipped_runs(db),
-                failed_paths=_failed_paths(db),
+            return _snapshot(db)
+
+    def overview(self, limit: int) -> tuple[Snapshot, tuple[QueuedRun, ...]]:
+        """A snapshot and the newest finished runs, read at once too."""
+        with _connect(self.path) as db:
+            finished = db.execute(
+                "SELECT * FROM runs WHERE status IN ('done', 'skipped', 'replaced') ORDER BY id DESC LIMIT ?",
+                (limit,),
             )
+            return _snapshot(db), tuple(map(_run, finished))
 
     def unsent(self) -> tuple[QueuedRun, ...]:
         """Each run that waits for approval or failed lately, and hasn't had that message."""
