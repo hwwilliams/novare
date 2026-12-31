@@ -82,6 +82,20 @@ uv run ruff format --check
 uv run pytest
 ```
 
+### Try it from a merge to a deploy
+
+One of those tests tries the whole tool on your computer, on three made-up hosts that use `ansible_connection: local`. It makes a temporary repo, starts `novare serve` and resumes the queue. Then it commits a change, approves the run that waits and retries the one that fails. It takes about half a minute and then deletes what it made. To run it alone:
+
+```sh
+uv run pytest tests/test_end_to_end.py
+```
+
+To look around in the repo, the queue and the output afterward, name a folder that doesn't exist yet. The test builds everything there and leaves it, and `serve.log` in it holds what the service printed.
+
+```sh
+uv run pytest tests/test_end_to_end.py --keep ../novare-try
+```
+
 ## License
 
 Novare is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
