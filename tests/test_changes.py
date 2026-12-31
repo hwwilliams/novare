@@ -43,9 +43,7 @@ def plan(tmp_path):
 
 def test_playbook_and_role_changes_have_all_the_books_hosts(plan):
     changed = {BOOK: "- {hosts: web, roles: [web], serial: 1}", TASKS: "[]"}
-    assert plan(changed) == Changes(
-        (PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset(changed), frozenset()),), ()
-    )
+    assert plan(changed) == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset(changed)),), ())
 
 
 @pytest.mark.parametrize(
@@ -75,9 +73,7 @@ def test_role_dependencies_follow_static_roles_and_cycles(plan, file, text):
             "roles/leaf/meta/main.yml": "dependencies: [web]",
         },
     )
-    assert result == Changes(
-        (PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({path}), frozenset()),), ()
-    )
+    assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({path})),), ())
 
 
 @pytest.mark.parametrize("where", [BOOK, TASKS])
@@ -95,12 +91,11 @@ def test_data_that_looks_like_an_include_brings_in_no_role(plan, where):
         (TASKS, '- include_role: {name: "{{ chosen_role }}"}'),
     ],
 )
-def test_templated_role_name_is_unsure(plan, where, text):
+def test_a_templated_role_name_is_reached_by_any_role_change(plan, where, text):
     path = "roles/helper/tasks/main.yml"
     [run] = plan({path: "[]"}, {where: text}).playbooks
     assert run.playbook == BOOK
     assert run.hosts == {WEB, PEER}
-    assert run.reasons == {"A role name can't be followed."}
 
 
 @pytest.mark.parametrize(
@@ -114,9 +109,9 @@ def test_templated_role_name_is_unsure(plan, where, text):
         "- include_role: {role: web}\n  args: {name: helper}",
     ],
 )
-def test_a_role_with_two_different_names_is_unsure(plan, task):
+def test_a_role_with_two_different_names_is_reached_by_any_role_change(plan, task):
     [run] = plan({"roles/helper/tasks/main.yml": "[]"}, {TASKS: task}).playbooks
-    assert run.reasons == {"A role name can't be followed."}
+    assert run.hosts == {WEB, PEER}
 
 
 def test_known_files_that_never_deploy(plan):
@@ -141,7 +136,7 @@ def test_known_files_that_never_deploy(plan):
 )
 def test_group_vars_reach_roles_by_name(plan, path):
     [run] = plan({path: "web_port: 81"}).playbooks
-    assert (run.playbook, run.hosts, run.paths, run.reasons) == (BOOK, {WEB, PEER}, {path}, set())
+    assert (run.playbook, run.hosts, run.paths) == (BOOK, {WEB, PEER}, {path})
 
 
 def test_inventory_and_role_defaults_can_chain_on_one_host(plan):
@@ -153,7 +148,7 @@ def test_inventory_and_role_defaults_can_chain_on_one_host(plan):
             "roles/web/defaults/main.yml": 'web_port: "{{ fourth_port }}"\nfourth_port: "{{ third_port }}"',
         },
     ).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB}, set())
+    assert (run.playbook, run.hosts) == (BOOK, {WEB})
 
 
 def test_a_group_value_that_a_host_overrides_is_not_followed(plan):
@@ -182,17 +177,11 @@ def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
     ],
 )
 @pytest.mark.parametrize("added", [True, False])
-@pytest.mark.parametrize("text", ["ansible_user: deploy", "novare_policy: ask"])
-def test_a_folder_that_hides_or_shows_a_variables_file_is_unsure(plan, kept, folder, hosts, added, text):
+def test_a_folder_that_hides_or_shows_a_variables_file_reaches_its_hosts(plan, kept, folder, hosts, added):
+    text = "novare_policy: ask"  # Ansible skipping or reading it matters, whatever it holds
     baseline = {kept: text} if added else {kept: text, folder: "unused: 1"}
     [run] = plan({folder: "unused: 1" if added else None}, baseline).playbooks
-    reason = (
-        f"Ansible now skips {kept}, which is still there."
-        if added
-        else f"Ansible now reads {kept}, which it skipped before."
-    )
     assert (run.playbook, run.hosts, run.paths) == (BOOK, hosts, {folder})
-    assert run.reasons == {reason}
 
 
 def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):
@@ -234,31 +223,46 @@ def test_role_templates_use_inventory_variables(plan):
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
-def test_an_installed_role_might_use_a_variable_that_local_roles_do_not(plan):
+def test_an_installed_role_is_reached_by_a_variable_that_local_roles_do_not_use(plan):
     result = plan({GROUP: "external_port: 81"}, {BOOK: "- {hosts: web, roles: [web, example.external]}"})
     [run] = result.playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (
-        BOOK,
-        {WEB, PEER},
-        {"An installed role might use external_port."},
-    )
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
     assert result.untied == ()
 
 
-def test_an_installed_role_might_use_what_another_playbook_reads(plan):
+def test_an_installed_role_is_reached_by_what_another_playbook_reads(plan):
     result = plan(
         {"inventory/group_vars/all.yml": "web_port: 81"},
         {OTHER: "- {hosts: worker, roles: [example.external]}"},
     )
-    assert [(run.playbook, run.reasons) for run in result.playbooks] == [
-        (BOOK, set()),
-        (OTHER, {"An installed role might use web_port."}),
-    ]
+    assert [run.playbook for run in result.playbooks] == [BOOK, OTHER]
+
+
+@pytest.mark.parametrize(
+    "role",
+    [{TASKS: "- include_role: {name: ./helper}"}, {"roles/web/tasks/extra.yml": VAULT}],
+    ids=["used by path", "unreadable"],
+)
+@pytest.mark.parametrize(
+    "change",
+    [{GROUP: "unused_value: 1"}, {"roles/helper/tasks/main.yml": "[]"}],
+    ids=["group variable", "role"],
+)
+def test_a_role_novare_cannot_follow_is_reached_by_any_role_or_group_variable(plan, change, role):
+    [run] = plan(change, role).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+
+
+@pytest.mark.parametrize(("text", "books"), [(VAULT, []), ("a: [", [BOOK])])
+def test_an_encrypted_role_variables_file_is_not_an_unreadable_role(plan, text, books):
+    result = plan({GROUP: "unused_value: 1"}, {"roles/web/vars/main.yml": text})
+    assert [run.playbook for run in result.playbooks] == books
 
 
 def test_an_encrypted_role_name_is_never_decrypted(plan):
-    [run] = plan({TASKS: "- include_role: {name: !vault abc}"}).playbooks
-    assert run.reasons == {"A role can't be read."}
+    task = "- include_role: {name: !vault abc}"
+    [run] = plan({"roles/helper/tasks/main.yml": "[]"}, {TASKS: task}).playbooks
+    assert run.hosts == {WEB, PEER}
 
 
 def test_a_change_in_which_group_wins(plan):
@@ -293,12 +297,19 @@ def test_a_value_that_an_ansible_setting_uses_reaches_every_host_in_the_group(pl
     changed = baseline[GROUP].replace("80", "81")
     result = plan({GROUP: changed}, baseline)
     [run] = result.playbooks
-    assert (run.hosts, run.reasons, result.untied) == ({WEB, PEER}, set(), ())
+    assert (run.hosts, result.untied) == ({WEB, PEER}, ())
 
 
 def test_an_ansible_setting_that_is_removed_reaches_every_host_in_the_group(plan):
     [run] = plan({GROUP: "{}"}, {GROUP: "ansible_user: example"}).playbooks
     assert run.hosts == {WEB, PEER}
+
+
+def test_a_role_novare_cannot_follow_may_read_any_hosts_settings(plan):
+    path = f"inventory/host_vars/{WORKER}.yml"
+    included = '- include_role: {name: "{{ chosen }}"}'
+    result = plan({path: "address: b"}, {path: "address: a", TASKS: included})
+    assert {run.playbook: run.hosts for run in result.playbooks} == {BOOK: {WEB, PEER}, OTHER: {WORKER}}
 
 
 def test_a_group_of_one_host_is_not_another_host_to_itself(plan):
@@ -343,19 +354,18 @@ def test_an_unused_value_is_reported_even_when_another_value_reaches_a_host(plan
         (BOOK, "\"'{{ vars[key] }}' == '81'\""),
     ],
 )
-def test_names_built_at_run_time_make_variable_changes_unsure(plan, where, expression):
+def test_a_name_built_at_run_time_is_reached_by_any_group_variable(plan, where, expression):
     task = '- debug: {msg: "{{ ' + expression + ' }}"}'
     if where == BOOK:
         task = "- hosts: web\n  roles: [web]\n  when: " + expression
     [run] = plan({GROUP: "unknown_name: 81"}, {where: task}).playbooks
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
-    assert "built at run time" in next(iter(run.reasons))
 
 
 @pytest.mark.parametrize("path", [HOST, f"inventory/host_vars/{WEB}.yml"])
 def test_host_vars_reach_just_that_host(plan, path):
     [run] = plan({path: "an_unused_host_setting: 81"}).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB}, set())
+    assert (run.playbook, run.hosts) == (BOOK, {WEB})
 
 
 @pytest.mark.parametrize(
@@ -375,13 +385,14 @@ def test_policy_and_inventory_formatting_changes_do_not_deploy(plan, path, old, 
 @pytest.mark.parametrize(("path", "hosts"), [(GROUP, {WEB, PEER}), (HOST, {WEB})])
 def test_ansible_settings_reach_every_host_in_scope(plan, path, hosts):
     [run] = plan({path: "ansible_user: example"}).playbooks
-    assert (run.hosts, run.reasons) == (hosts, set())
+    assert run.hosts == hosts
 
 
-@pytest.mark.parametrize(("path", "hosts", "unsure"), [(GROUP, {WEB, PEER}, True), (HOST, {WEB}, False)])
-def test_whole_vault_file_is_counted_without_reading_its_variables(plan, path, hosts, unsure):
-    [run] = plan({path: VAULT + "62"}, {path: VAULT + "61"}).playbooks
-    assert (run.playbook, run.hosts, bool(run.reasons)) == (BOOK, hosts, unsure)
+@pytest.mark.parametrize(("path", "hosts"), [(GROUP, {WEB, PEER}), (HOST, {WEB})])
+@pytest.mark.parametrize(("old", "new"), [(VAULT + "61", VAULT + "62"), ("a: 1", "a: [")])
+def test_a_variables_file_novare_cannot_read_reaches_every_host_it_covers(plan, path, hosts, old, new):
+    [run] = plan({path: new}, {path: old}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, hosts)
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -407,7 +418,6 @@ def test_inventory_source_settings_can_apply_to_hosts_from_another_source(plan):
     source = "inventory/extra.yml"
     [run] = plan({source: "web: {vars: {ansible_user: example}}"}).playbooks
     assert (run.playbook, run.hosts, run.paths) == (BOOK, {WEB, PEER}, {source})
-    assert run.reasons == set()
 
 
 def test_each_inventory_source_keeps_its_own_causes(plan):
@@ -438,12 +448,11 @@ def test_removed_hosts_and_hosts_without_a_playbook_are_reported(plan):
     ("expression", "path"),
     [("hostvars[inventory_hostname].setting", HOST), ("groups['web']", SOURCE), ("groups | to_json", SOURCE)],
 )
-def test_other_host_reads_are_unsure(plan, expression, path):
+def test_a_role_that_reads_another_host_is_reached(plan, expression, path):
     text = INVENTORY.replace(f"{WEB}: ", f"{WEB}: {{setting: 1}}") if path == SOURCE else "setting: 1"
     result = plan({path: text}, {"roles/worker/tasks/main.yml": '- debug: {msg: "{{ ' + expression + ' }}"}'})
     run = next(r for r in result.playbooks if r.playbook == OTHER)
     assert (run.hosts, run.paths) == ({WORKER}, {path})
-    assert "another host" in next(iter(run.reasons))
 
 
 @pytest.mark.parametrize(
@@ -457,14 +466,12 @@ def test_other_host_reads_are_unsure(plan, expression, path):
 def test_requirements_role_source_and_version_reach_users(plan, new):
     [run] = plan({"requirements.yml": new}, {BOOK: "- {hosts: web, roles: [example.external]}"}).playbooks
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
-    assert run.reasons == ({"A role name can't be followed."} if new is None else set())
 
 
-def test_collection_change_is_unsure_for_every_playbook(plan):
+def test_a_collection_change_reaches_every_playbook(plan):
     old = "collections: [{name: example.tools, version: '1'}]"
     result = plan({"requirements.yml": old.replace("'1'", "'2'")}, {"requirements.yml": old})
     assert {run.playbook for run in result.playbooks} == {BOOK, OTHER}
-    assert all(run.reasons == {"A collection changed."} for run in result.playbooks)
 
 
 def test_unplaced_paths_are_reported(plan):

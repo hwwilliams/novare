@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from novare.changes import Changes, inventory_variables, read_role, switch_reasons, target_hosts, with_roles
-from novare.repo import Repo, is_list_of, mappings
+from novare.repo import Repo, has_encrypted, is_list_of, mappings
 
 DELEGATED = "another host"
 SERIAL = "This playbook uses serial and one of its runs needs approval."
@@ -45,6 +45,9 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
         errors.add("novare_policy must be auto or ask, in plain text.")
     elif policy == "ask":
         errors.add("The host's policy is ask.")
+    else:
+        encrypted = {path for path, err in unreadable.items() if err.encrypted}
+        errors.update(_hidden_policy(before, name, encrypted))
     allow = values.get("novare_allow", {})
     if not isinstance(allow, dict) or not all(
         name == "all" and is_list_of(str, reasons) and set(reasons) <= {DELEGATED}
@@ -55,15 +58,33 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
     return errors, allow
 
 
+def _hidden_policy(before: Repo, name: str, encrypted: set[str]) -> set[str]:
+    """A file that this merge encrypted can hold the `ask` that the host had before."""
+    host = before.inventory.hosts.get(name)
+    if not encrypted or host is None:
+        return set()
+    values, unreadable = inventory_variables(before, host)
+    if values.get("novare_policy") != "ask":
+        return set()
+    hidden = encrypted - set(unreadable)
+    return {f"{path} is now encrypted, and the host's policy was ask." for path in hidden}
+
+
 def _roles(repo: Repo) -> dict:
     return {role: read_role(repo, role) for role in sorted(repo.own_roles)}
+
+
+def _play_roles(repo, roles, play):
+    """The roles a play may bring in: all of your own when Novare can't follow them."""
+    found, unsure = with_roles(repo, roles, [play])
+    return set(roles) if unsure else found
 
 
 def _play_details(repo, roles, path):
     return [
         (
             target_hosts(repo.inventory, [play]),
-            with_roles(repo, roles, [play])[0],
+            _play_roles(repo, roles, play),
             [place["delegate_to"] for place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
@@ -72,7 +93,11 @@ def _play_details(repo, roles, path):
 
 
 def _delegates(host, targets, policy):
-    for target in map(str, targets):
+    for target in targets:
+        if has_encrypted(target):
+            yield "another host (an encrypted name)"
+            continue
+        target = str(target)
         if target not in (host, "localhost", "127.0.0.1") and policy(target)[0]:
             yield f"another host ({target})"
 
@@ -91,7 +116,7 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             plays = [(names, targets) for hosts, names, targets, _ in details if host in hosts]
             used = set().union(*(names for names, _ in plays))
             errors, allow = policy(host)
-            reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}
+            reasons = set(errors)  # A copy, because the policy is cached
             if DELEGATED not in allow.get("all", []):
                 targets = [target for _, targets in plays for target in targets]
                 targets.extend(target for role in used & roles.keys() for target in roles[role].delegates)

@@ -31,8 +31,7 @@ class PlaybookChange:
     playbook: str
     hosts: frozenset[str]
     paths: frozenset[str]
-    reasons: frozenset[str]
-    impacts: frozenset[tuple[str, str, str]] = field(default=frozenset(), compare=False, repr=False)
+    impacts: frozenset[tuple[str, str]] = field(default=frozenset(), compare=False, repr=False)
 
 
 @dataclass(frozen=True, order=True)
@@ -66,7 +65,7 @@ class _Book:
     hosts: set[str]
     roles: set[str]
     reads: set[str]
-    doubts: tuple[str, ...]  # why its roles may do more than Novare can see
+    unsure: bool  # Novare can't follow all its roles, so they may bring in and use anything
 
 
 def find_changes(before: Repo, after: Repo, paths: Iterable[str]) -> Changes:
@@ -89,15 +88,9 @@ class _Changes:
         self.books = {}
         for path in after.playbook_paths():
             plays = after.plays(path)
-            roles, dynamic = with_roles(after, self.roles, plays)
-            doubts = ["A role name can't be followed."] if dynamic else []
-            if any(self.roles[role].unreadable for role in roles & self.roles.keys()):
-                doubts.append("A role can't be read.")
+            roles, unsure = with_roles(after, self.roles, plays)
             self.books[path] = _Book(
-                target_hosts(self.inventory, plays),
-                roles,
-                read_expressions(find_expressions(plays)),
-                tuple(doubts),
+                target_hosts(self.inventory, plays), roles, read_expressions(find_expressions(plays)), unsure
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
         self.aliases = {
@@ -142,9 +135,8 @@ class _Changes:
         runs = tuple(
             PlaybookChange(
                 name,
-                frozenset(host for host, _, _ in impacts),
-                frozenset(path for _, path, _ in impacts),
-                frozenset(reason for _, _, reason in impacts if reason),
+                frozenset(host for host, _ in impacts),
+                frozenset(path for _, path in impacts),
                 frozenset(impacts),
             )
             for name, impacts in sorted(self.reached.items())
@@ -152,9 +144,8 @@ class _Changes:
         left = frozenset().union(*self.old_targets.values()) - self.targets
         return Changes(runs, tuple(sorted(self.untied)), left)
 
-    def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
-        reasons += self.books[name].doubts
-        self.reached[name].update((host, path, reason) for host in hosts for reason in reasons or ("",))
+    def add(self, name: str, path: str, hosts: set[str]) -> None:
+        self.reached[name].update((host, path) for host in hosts)
 
     def note(self, path: str, reason: str) -> None:
         self.untied.add(UntiedChange(path, reason))
@@ -167,7 +158,7 @@ class _Changes:
     def role(self, path: str, role: str) -> None:
         found = False
         for name, book in self.books.items():
-            if book.hosts and (role in book.roles or book.doubts):
+            if book.hosts and (role in book.roles or book.unsure):
                 self.add(name, path, book.hosts)
                 found = True
         if not found:
@@ -181,7 +172,7 @@ class _Changes:
         if _value(old_collections) != _value(new_collections):
             for name, book in self.books.items():
                 if book.hosts:
-                    self.add(name, path, book.hosts, "A collection changed.")
+                    self.add(name, path, book.hosts)
 
     def variables(self, path: str, kind: str, parts: list[str]) -> None:
         host_file = kind == "host_vars"
@@ -190,18 +181,14 @@ class _Changes:
         if not hosts:
             self.note(path, f"The group {owner} has no hosts.")
             return
-        # A skipped file can hold a policy, so a switch asks whatever the file says
-        for reason in switch_reasons(self.before, self.after, kind, owner):
-            self.settings(path, hosts, reason)
+        # What Ansible now skips, or newly reads, can set anything, whatever this file says
+        if any(switch_reasons(self.before, self.after, kind, owner)):
+            self.settings(path, hosts)
+            return
         try:
             changed = changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
-        except CannotRead as err:
-            reason = (
-                ("" if host_file else "The group's variables file is encrypted.")
-                if err.encrypted
-                else "The variables file can't be read."
-            )
-            self.settings(path, hosts, reason)
+        except CannotRead:  # It can set anything
+            self.settings(path, hosts)
             return
         if not changed:
             return
@@ -220,16 +207,11 @@ class _Changes:
             if host not in hosts:
                 continue
             book = self.books[name]
-            used = keys & reads
-            reasons = []
-            if book.roles - self.roles.keys():
-                reasons.extend(f"An installed role might use {key}." for key in keys - used)
-            if "vars" in reads:
-                reasons.append("It can look up a variable by a name built at run time.")
-            if reasons or book.doubts:
-                used = keys  # It may use any of them
+            # An installed role, or a lookup of a name built at run time, may use any of them
+            unsure = book.unsure or "vars" in reads or book.roles - self.roles.keys()
+            used = keys if unsure else keys & reads
             if used:
-                self.add(name, path, {host}, *reasons)
+                self.add(name, path, {host})
                 found |= used
         if not cross_host:
             for key in keys - found:
@@ -246,18 +228,19 @@ class _Changes:
             used |= follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
-    def settings(self, path: str, hosts: set[str], reason: str = "") -> None:
+    def settings(self, path: str, hosts: set[str]) -> None:
         for name, book in self.books.items():
             if reached := book.hosts & hosts:
-                self.add(name, path, reached, reason)
+                self.add(name, path, reached)
         self.without_run(path, hosts - self.targets)
         self.other_hosts(path, hosts)
 
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
         found = False
         for (name, host), reads in self.reads.items():
-            if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
-                self.add(name, path, {host}, "It reads settings from the inventory or another host.")
+            may_read = self.books[name].unsure or any(map(OTHER_HOSTS.fullmatch, reads))
+            if (inventory or changed - {host}) and may_read:
+                self.add(name, path, {host})
                 found = True
         return found
 
@@ -341,11 +324,12 @@ def read_role(repo: Repo, role: str) -> _Role:
                 defaults.extend(read_aliases(_vars(repo, path)))
             elif section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
+                # A vaulted value elsewhere in the file mustn't hide where it delegates
+                delegates.extend(place["delegate_to"] for place in mappings(value) if "delegate_to" in place)
                 if has_encrypted(value):
                     unreadable = True
                     continue
                 includes.update(_role_tasks(value))
-                delegates.extend(place["delegate_to"] for place in mappings(value) if "delegate_to" in place)
                 if isinstance(value, dict):  # meta/main.yml
                     includes.update(map(role_name, role_entries({"roles": value.get("dependencies")})))
                 expressions.extend(find_expressions(value))
@@ -398,21 +382,22 @@ def _role_tasks(tasks: Any) -> Iterator[str | None]:
 
 
 def with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
-    """The roles these plays bring in, and whether there may be more that Novare can't name."""
+    """The roles these plays bring in, and whether Novare can't follow all of them."""
     names = [role_name(entry) for play in plays for entry in role_entries(play)]
     names += _role_tasks(plays)
     found = set()
-    dynamic = False
+    unsure = False
     while names:
         name = names.pop()
         plain = isinstance(name, str) and not re.search("[/{]", name)  # Not a path or a template
         if not plain or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role")):
-            dynamic = True
+            unsure = True
         elif name not in found:
             found.add(name)
             if name in roles:
                 names.extend(roles[name].includes)
-    return found, dynamic
+                unsure |= roles[name].unreadable
+    return found, unsure
 
 
 def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:

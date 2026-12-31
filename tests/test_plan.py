@@ -45,22 +45,32 @@ def test_a_serial_run_waits_for_every_host_that_asks(plan, serial):
     assert [(run.hosts, run.policy) for run in rest] == ([] if serial else [((PEER,), "auto")])
 
 
-def test_a_role_path_is_unknown(plan):
+@pytest.mark.parametrize(
+    "role",
+    [
+        {TASK: "- include_role: {name: ./helper}"},
+        {TASK: '- include_role: {name: "{{ chosen }}"}'},
+        {"roles/web/tasks/extra.yml": VAULT},
+    ],
+    ids=["used by path", "templated name", "unreadable"],
+)
+def test_a_role_novare_cannot_follow_may_delegate_like_any_of_your_roles(plan, role):
     [run] = plan(
         {DEFAULTS: "app_version: '1.1'"},
         {
             DEFAULTS: "app_version: '1.0'",
-            TASK: "- include_role: {name: ./helper}",
             "roles/helper/tasks/main.yml": "- block: []\n  delegate_to: other.example.com",
+            **role,
         },
     )
-    assert run.reasons == ("A role name can't be followed.",)
+    assert run.reasons == ("another host (other.example.com)",)
 
 
 @pytest.mark.parametrize(
     ("settings", "why"),
     [
         ("novare_policy: ask", "The host's policy is ask."),
+        ("novare_policy: ask\nnovare_allow: {all: [another host]}", "The host's policy is ask."),
         ("novare_policy: false", "novare_policy must be auto or ask, in plain text."),
         ("novare_policy: !vault ciphertext", "novare_policy must be auto or ask, in plain text."),
         ('novare_policy: "{{ chosen }}"', "novare_policy must be auto or ask, in plain text."),
@@ -118,10 +128,13 @@ def test_an_encrypted_file_does_not_make_a_host_ask(plan):
     assert run.policy == "auto"
 
 
-@pytest.mark.parametrize(("text", "policy"), [(VAULT, "auto"), ("[", "ask")])
-def test_role_variables_ask_when_broken_but_not_when_encrypted(plan, text, policy):
-    [run] = plan({TASK: "- debug: {msg: changed}"}, {"roles/web/vars/main/extra.yml": text})
-    assert run.policy == policy
+@pytest.mark.parametrize(
+    "path", ["roles/web/tasks/extra.yml", "roles/web/vars/main/extra.yml"], ids=["tasks", "variables"]
+)
+@pytest.mark.parametrize("text", [VAULT, "["], ids=["encrypted", "broken"])
+def test_a_role_file_novare_cannot_read_is_no_reason_to_ask(plan, path, text):
+    [run] = plan({path: text})
+    assert run.policy == "auto"
 
 
 @pytest.mark.parametrize(
@@ -174,11 +187,6 @@ def test_delegating_from_a_task_inside_a_block(plan):
     assert run.reasons == ("another host (elsewhere.example.com)",)
 
 
-def test_an_encrypted_task_file_makes_a_role_unreadable(plan):
-    [run] = plan({"roles/web/tasks/extra.yml": VAULT})
-    assert run.reasons == ("A role can't be read.",)
-
-
 def test_delegating_to_an_ask_host_from_the_playbook(plan):
     [run] = plan(
         {HOST: "app_version: '1.1'"},
@@ -188,6 +196,16 @@ def test_delegating_to_an_ask_host_from_the_playbook(plan):
         },
     )
     assert run.reasons == (f"another host ({PEER})",)
+
+
+@pytest.mark.parametrize(
+    "owner", ["group_vars/web", "group_vars/all", f"host_vars/{WEB}"], ids=["group", "all", "host"]
+)
+def test_a_variables_file_that_is_now_skipped_may_have_held_the_policy(plan, owner):
+    skipped = f"inventory/{owner}.yml"
+    [run, *_] = plan({f"inventory/{owner}/main.yml": "unused: 1"}, {skipped: "novare_policy: ask"})
+    assert WEB in run.hosts
+    assert run.reasons == (f"Ansible now skips {skipped}, which is still there.",)
 
 
 def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
@@ -204,8 +222,28 @@ def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
     assert run.reasons == (f"another host ({target})",)
 
 
-def test_change_analysis_reasons_cannot_be_lifted(plan):
+@pytest.mark.parametrize(
+    ("target", "named"),
+    [("other.example.com", "other.example.com"), ("!vault ciphertext", "an encrypted name")],
+)
+def test_a_vaulted_value_does_not_hide_where_a_role_delegates(plan, target, named):
+    [run] = plan({TASK: f"- debug: {{msg: !vault ciphertext}}\n- block: []\n  delegate_to: {target}"})
+    assert run.reasons == (f"another host ({named})",)
+
+
+def test_encrypting_the_file_that_made_a_host_ask_still_asks(plan):
+    [run] = plan({GROUP: VAULT}, {GROUP: "novare_policy: ask"})
+    assert run.reasons == (f"{GROUP} is now encrypted, and the host's policy was ask.",)
+
+
+def test_an_older_encrypted_file_does_not_hold_back_a_change_to_auto(plan):
+    vault = "inventory/group_vars/web/vault.yml"
     [run] = plan(
-        {TASK: '- include_role: {name: "{{ chosen }}"}'}, {GROUP: "novare_allow: {all: [another host]}"}
+        {GROUP: "novare_policy: auto", TASK: "- debug:"}, {GROUP: "novare_policy: ask", vault: VAULT}
     )
-    assert run.reasons == ("A role name can't be followed.",)
+    assert run.policy == "auto"
+
+
+def test_a_new_encrypted_file_does_not_make_an_auto_host_ask(plan):
+    [run] = plan({"inventory/group_vars/web/vault.yml": VAULT, TASK: "- debug:"})
+    assert run.policy == "auto"

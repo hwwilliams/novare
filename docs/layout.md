@@ -93,14 +93,14 @@ Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merg
 | A group variables file | The group's hosts whose roles or plays use the changed setting |
 | `hosts.yml` or another inventory source | Hosts that are new or whose groups or settings changed, if they have a playbook |
 | A role's version or source in `requirements.yml` | Every playbook that uses that role |
-| A collection in `requirements.yml` | Every playbook, after approval |
+| A collection in `requirements.yml` | Every playbook |
 | `operations/`, documentation, and a role's tests | Nothing |
 
 You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run.
 
 Keep only one of the two for each name, because Ansible reads just one. A `group_vars/web/` folder makes it skip `group_vars/web.yml`. When a merge makes Ansible skip a variables file that's still there, or read one it skipped before, Novare asks for approval for every host the file covers, and for a run that delegates to one of them. It asks even if the file only holds Novare settings, because one of them could be `novare_policy`.
 
-When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
+When Novare can't tell which hosts a change reaches, it runs every host the change might reach, and each one's policy decides whether it asks. A change to a group variable runs the hosts whose playbook uses an installed role, or looks up a variable by a name built at run time. A playbook runs after a change to any role or group variable when Novare can't follow one of its roles. That happens when it uses a role by path or by a name built at run time, or when Novare can't read the role. A change to a variables file that's encrypted whole, or that Novare can't read, counts for every host the file covers. A host also runs after a change to another host's settings when its play or role reads `hostvars`, `groups` or the list of the play's hosts, or when Novare can't follow one of its roles. Novare doesn't look inside installed roles for this.
 
 A change to an `ansible_*` setting in a variables file reaches every host the file covers. So does a change to a variable that one of those settings uses, whether the setting is in the inventory or in a role's defaults or variables.
 
@@ -122,12 +122,12 @@ Novare follows Ansible's order when a host has more than one value. A host's own
 
 This is Ansible's default order, and Novare always uses it. If your `ansible.cfg` sets `precedence` or `hash_behaviour`, Novare can miss that a merge needs a run or your approval.
 
-Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
+Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there. When a merge turns a host from `ask` to `auto` and also encrypts one of its variables files, Novare still asks, because that file may hold the policy.
 
-Novare doesn't judge what a change does to your software. On an `auto` host, these deploy as soon as you merge them: a major update, a database upgrade, a role or image from a new address, a change to how Ansible connects, and a change inside a wholly encrypted variables file of a host or a role. Read a change before you merge it, or set the host to `ask`.
+Novare doesn't judge what a change does to your software. On an `auto` host, these deploy as soon as you merge them: a major update, a database upgrade, a role or image from a new address, a change to how Ansible connects, and a change inside a wholly encrypted variables file. Read a change before you merge it, or set the host to `ask`.
 
-Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
+Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. When Novare can't follow a play's roles, it checks the delegation in all of your own roles. It can't see a `delegate_to` in a task file that's encrypted whole, or in a role outside `roles/`. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 
-An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy. With `serial`, one host that needs approval makes the whole run ask. A host that waits for this reason keeps waiting until you approve or skip its run, even after the other host has deployed or no longer needs approval.
+An `ask` policy or an invalid setting always needs approval. Novare also asks if it can't read the policy. With `serial`, one host that needs approval makes the whole run ask. A host that waits for this reason keeps waiting until you approve or skip its run, even after the other host has deployed or no longer needs approval.
 
 Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy`. An invalid value counts as critical.
