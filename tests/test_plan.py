@@ -687,16 +687,18 @@ def test_a_password_that_a_version_variable_uses_stays_out_of_the_plan(plan, ver
     assert run.steps == (VersionStep("release", "<hidden>", "<hidden>", (UNCOMPARED,)),)
 
 
-def test_roles_that_disagree_on_what_a_version_uses_ask(plan):
+@pytest.mark.parametrize(("folder", "kind"), [("defaults", "defaults"), ("vars", "values")])
+def test_roles_that_disagree_on_what_a_version_uses_ask(plan, folder, kind):
+    path = f"roles/web/{folder}/main.yml"
     [run] = plan(
-        {DEFAULTS: "app_version: '{{ release }}'\nrelease: '1.1'"},
+        {path: "app_version: '{{ release }}'\nrelease: '1.1'"},
         {
-            DEFAULTS: "app_version: '{{ release }}'\nrelease: '1.0'",
+            path: "app_version: '{{ release }}'\nrelease: '1.0'",
             BOOK: "- {hosts: web, roles: [web, helper]}",
-            "roles/helper/defaults/main.yml": "release: '2.0'",
+            f"roles/helper/{folder}/main.yml": "release: '2.0'",
         },
     )
-    assert "release has different defaults in the playbook's roles." in run.reasons
+    assert f"release has different {kind} in the playbook's roles." in run.reasons
 
 
 @pytest.mark.parametrize("group_membership", [False, True])
