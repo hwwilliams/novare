@@ -795,6 +795,10 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
         return real_run(command, **options)
 
     def open_file(path, mode="r", *args, **kwargs):
+        if failure == "reopen" and path.name == "hosts.yml" and mode == "rb":
+            if path in opened:  # Ansible's own read, after Novare's
+                raise OSError("Too many open files.")
+            opened.add(path)
         if path.is_relative_to(settings.data) and (
             (failure == "write" and mode == "xb")
             or (failure == "playbook" and mode == "rb" and path.name == "wiki.yml")
@@ -804,12 +808,13 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
         return real_open(path, mode, *args, **kwargs)
 
     real_run, real_open = subprocess.run, Path.open
+    opened = set()
     with queue.service():
         check_merges(settings, queue)
         put(root, **{WIKI_TASKS: "- debug: {msg: new}"})
         second = save(first)
         before = queue.snapshot(), queue.history()
-        for failure in ("timeout", "git", "blob", "write", "playbook", "inventory"):
+        for failure in ("timeout", "git", "blob", "write", "playbook", "inventory", "reopen"):
             with monkeypatch.context() as patch:
                 patch.setattr(tempfile, "tempdir", str(settings.data))  # So the files to fail are under it
                 patch.setattr(subprocess, "run", run)
