@@ -38,10 +38,17 @@ def main(args: list[str] | None = None) -> int:
     command.add_argument("after", nargs="?", default="HEAD", help="the later Git revision (default: HEAD)")
     command.add_argument("--repo", type=Path, default=Path(), help="the repo's folder (default: this one)")
     command.set_defaults(run=run_plan)
-    command = subcommands.add_parser("serve", help="watch a branch and run its playbooks")
-    command.add_argument("settings", type=Path, help="the settings file (TOML)")
+    # An option, so a command Novare prints, such as `novare resume`, works as typed
+    settings = argparse.ArgumentParser(add_help=False)
+    settings.add_argument(
+        "--settings",
+        type=lambda text: Path(os.path.expanduser(text)),
+        default=os.environ.get("NOVARE_SETTINGS") or "novare.toml",
+        help="the settings file (default: $NOVARE_SETTINGS, or else novare.toml)",
+    )
+    command = subcommands.add_parser("serve", parents=[settings], help="watch a branch and run its playbooks")
     command.set_defaults(run=run_serve)
-    _add_queue_commands(subcommands)
+    _add_queue_commands(subcommands, settings)
     options = parser.parse_args(args)
     try:
         return options.run(options)
@@ -50,10 +57,9 @@ def main(args: list[str] | None = None) -> int:
         return 2
 
 
-def _add_queue_commands(subcommands: argparse._SubParsersAction) -> None:
+def _add_queue_commands(subcommands: argparse._SubParsersAction, settings: argparse.ArgumentParser) -> None:
     def add(name: str, help: str, action) -> argparse.ArgumentParser:
-        command = subcommands.add_parser(name, help=help)
-        command.add_argument("settings", type=Path, help="the settings file that `novare serve` uses")
+        command = subcommands.add_parser(name, parents=[settings], help=help)
         command.set_defaults(run=run_queue_command, action=action)
         return command
 

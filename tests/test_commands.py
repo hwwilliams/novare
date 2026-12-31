@@ -15,25 +15,47 @@ HOST = "app-01.example.com"
 
 
 @pytest.fixture
-def novare(settings, capsys):
+def novare(settings_file, capsys):
     """Run a queue command as the shell would, and return its exit code and output."""
-    path = settings.data.parent / "novare.toml"
-    path.write_text(f"repo = '{settings.repo}'\ndata = '{settings.data}'\n")
 
     def run(command, *args):
         capsys.readouterr()
-        code = cli.main([command, str(path), *map(str, args)])
+        code = cli.main([command, "--settings", str(settings_file), *map(str, args)])
         out = capsys.readouterr()
         return code, out.out + out.err
 
     return run
 
 
+def test_the_settings_file_can_come_from_the_environment(queue, settings_file, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(settings_file.parent))
+    monkeypatch.setenv("NOVARE_SETTINGS", "~/novare.toml")  # systemd leaves the `~` as it is
+    assert cli.main(["pause"]) == 0 and queue.snapshot().paused
+    other = settings_file.with_name("other.toml")
+    assert cli.main(["resume", "--settings", str(other)]) == 2
+    assert f"Can't read the settings file {other}: No such file" in capsys.readouterr().err
+    assert queue.snapshot().paused
+
+
+def test_a_settings_error_names_the_file_and_the_cause(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVARE_SETTINGS", "")  # An empty value counts as unset
+    assert cli.main(["status"]) == 2
+    path = tmp_path / "novare.toml"
+    assert f"Can't read the settings file {path}: No such file" in capsys.readouterr().err
+    path.write_text("repo =")
+    assert cli.main(["status"]) == 2
+    assert f"Can't read the settings file {path}: Invalid value (at " in capsys.readouterr().err
+    path.write_text("repo = 'repo'")
+    assert cli.main(["status"]) == 2
+    assert f"{path}: The data setting is required." in capsys.readouterr().err
+
+
 def test_a_missing_queue_is_not_created(tmp_path, capsys):
     path = tmp_path / "novare.toml"
     path.write_text("repo = 'repo'\ndata = 'data'\n")
     for command in ("status", "resume"):
-        assert cli.main([command, str(path)]) == 2
+        assert cli.main([command, "--settings", str(path)]) == 2
         assert "There's no queue" in capsys.readouterr().err
     assert not (tmp_path / "data").exists()
 
@@ -132,13 +154,14 @@ def test_status_shows_what_else_holds_a_failed_run(queue, plan_change, run_step,
     assert "Held: Run #9 has an open failure." in novare("status")[1]
 
 
-def test_output_to_a_reader_that_has_left(settings, plan_change, run_step, novare):
+def test_output_to_a_reader_that_has_left(settings_file, plan_change, run_step):
     plan_change()
     run_step()
     reader, writer = os.pipe()
     os.close(reader)
     done = subprocess.run(
-        [Path(sys.executable).with_name("novare"), "log", str(settings.data.parent / "novare.toml"), "1"],
+        [Path(sys.executable).with_name("novare"), "log", "1"],
+        cwd=settings_file.parent,  # Where `novare.toml` is found without `--settings`
         stdout=writer,
         stderr=subprocess.PIPE,
         timeout=60,
