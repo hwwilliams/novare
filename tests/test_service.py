@@ -26,6 +26,51 @@ def test_deploys_a_merge(commit, settings, queue):
     assert "second" in (settings.data / "logs" / "1.log").read_text()
 
 
+def test_reports_a_merge_and_what_no_run_covers(commit, settings, queue):
+    first = commit()
+    said = []
+    with queue.service() as lock:
+        step(settings, queue, lock, said.append)
+        # A file name from the repo can't start a line of its own
+        second = commit({"ansible.cfg": "[defaults]", "odd\nRun #1 done.": ""}, first)
+        assert step(settings, queue, lock, said.append) == (True, None)
+        assert step(settings, queue, lock, said.append) == (False, None)
+    assert queue.history() == ()
+    assert said == [
+        f"Planned {second[:12]}.",
+        "No run covers a change in ansible.cfg. Ansible settings can affect any run.",
+        "No run covers a change in odd\\nRun #1 done.. Novare can't tell what reads this file.",
+    ]
+
+
+def test_reports_a_change_without_a_run_in_a_file_that_has_a_run(commit, settings, queue):
+    files = {"roles/app/tasks/main.yml": "- debug: {msg: '{{ used }}'}"}
+    group = "inventory/group_vars/app.yml"
+    first = commit({**files, group: "{novare_policy: auto, used: 1, spare: 1}"})
+    said = []
+    with queue.service() as lock:
+        step(settings, queue, lock, said.append)
+        second = commit({**files, group: "{novare_policy: auto, used: 2, spare: 2}"}, first)
+        step(settings, queue, lock, said.append)
+    assert [run.paths for run in queue.history()] == [(group,)]
+    assert said == [
+        f"Planned {second[:12]}.",
+        f"No run covers a change in {group}. No role or play that runs on the group's hosts uses spare.",
+    ]
+
+
+def test_says_nothing_about_a_plan_that_was_not_saved(commit, settings, queue, monkeypatch):
+    first = commit()
+    said = []
+    with queue.service() as lock:
+        step(settings, queue, lock, said.append)
+        commit({"ansible.cfg": "[defaults]"}, first)
+        # As when a command changes the queue while the plan is being made
+        monkeypatch.setattr(queue, "add_merge", lambda *args, **kwargs: False)
+        assert step(settings, queue, lock, said.append) == (True, None)
+    assert said == []
+
+
 # A group's setting whose name YAML reads as a number
 NUMBERED = {
     "inventory/hosts.yml": "app: {vars: {80: x}, hosts: {app-01.example.com: {ansible_connection: local}}}"
