@@ -68,6 +68,7 @@ def test_a_role_path_is_unknown(plan):
         ("novare_policy: ask\nnovare_policy: auto", "can't be read and may set the policy"),
         ("novare_allow: {all: another host}", "novare_allow must map"),
         ("novare_allow: {all: [unknown]}", "novare_allow must map"),
+        ("novare_allow: {all: [major version]}", "novare_allow must map"),
         ("novare_allow: {all: [{unknown: true}]}", "novare_allow must map"),
         ("novare_allow: {5: [another host]}", "novare_allow must map"),
         ("novare_allow: {~: [another host]}", "novare_allow must map"),
@@ -158,6 +159,17 @@ def test_delegate_targets_in_a_role_dependency(plan, target, allow, ask):
     )
     run = next(run for run in runs if WEB in run.hosts)
     assert run.policy == ("ask" if ask else "auto")
+
+
+def test_delegating_from_a_task_inside_a_block(plan):
+    task = "- block:\n    - debug: {msg: hello}\n      delegate_to: elsewhere.example.com"
+    [run] = plan({TASK: task})
+    assert run.reasons == ("another host (elsewhere.example.com)",)
+
+
+def test_an_encrypted_task_file_makes_a_role_unreadable(plan):
+    [run] = plan({"roles/web/tasks/extra.yml": VAULT})
+    assert run.reasons == ("A role can't be read.",)
 
 
 def test_delegating_to_an_ask_host_from_the_playbook(plan):
