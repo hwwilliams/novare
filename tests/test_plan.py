@@ -688,14 +688,20 @@ def requirement(entry):
         ),
         # The plan doesn't repeat a password or a token
         (
-            "{name: web, src: 'git+https://user:secret@git.example.com/web.git', version: '1.2'}",
+            "{name: web, src: 'git+http://user:p@ss@git.example.com/web.git', version: '1.2'}",
             "{name: web, src: 'git+https://token@other.example.com/web.git', version: '1.2'}",
-            ("https://git.example.com/web.git", "https://other.example.com/web.git"),
+            ("http://git.example.com/web.git", "https://other.example.com/web.git"),
+        ),
+        # A source that isn't text doesn't stop the plan
+        (
+            "{name: web, version: '1.2'}",
+            "{name: web, src: [web], version: '1.2'}",
+            ("web", "<unreadable>"),
         ),
     ],
 )
 def test_a_role_from_another_source_asks(plan, old, new, shown):
-    [run] = plan(requirement(new), {**requirement(old), BOOK: "- {hosts: web, roles: [web]}"})
+    [run] = plan(requirement(new), requirement(old))
     assert run.steps == (VersionStep("web", *shown, ("another source",)),)
     assert run.reasons == ("web: another source",)
 
@@ -717,29 +723,38 @@ def test_a_role_from_another_source_asks(plan, old, new, shown):
     ],
 )
 def test_the_same_role_source_written_another_way_stays_automatic(plan, old, new):
-    [run] = plan(requirement(new), {**requirement(old), BOOK: "- {hosts: web, roles: [web]}"})
+    [run] = plan(requirement(new), requirement(old))
     assert run.steps == ()
     assert run.policy == "auto"
 
 
 @pytest.mark.parametrize(
-    ("name", "allowed", "reasons"),
+    ("name", "version", "allowed", "reasons"),
     [
-        ("web", "[another source]", ("web: major version",)),
-        ("web", "[another source, major version]", ()),
-        ("postgresql", "[another source, major version]", ("postgresql: database",)),
+        ("web", "2.0", "[another source]", ("web: major version",)),
+        ("web", "2.0", "[another source, major version]", ()),
+        ("postgresql", "1.2", "[another source]", ("postgresql: database",)),
     ],
 )
-def test_allowing_another_source_still_asks_for_the_other_reasons(plan, name, allowed, reasons):
+def test_allowing_another_source_still_asks_for_the_other_reasons(plan, name, version, allowed, reasons):
     [run] = plan(
-        requirement(f"{{name: {name}, src: new.role, version: '2.0'}}"),
+        requirement(f"{{name: {name}, src: new.role, version: '{version}'}}"),
         {
             **requirement(f"{{name: {name}, src: old.role, version: '1.2'}}"),
-            BOOK: f"- {{hosts: web, roles: [{name}]}}",
+            BOOK: book(name),
             GROUP: f"novare_allow: {{{name}: {allowed}}}",
         },
     )
     assert run.reasons == reasons
+
+
+def test_adding_an_installed_role_is_not_another_source(plan):
+    [run] = plan(
+        {**requirement("{name: other, version: '1.2'}"), BOOK: book("web, other")},
+        {"requirements.yml": "roles: []"},
+    )
+    assert run.steps == (VersionStep("other", "", "1.2", ()),)
+    assert run.policy == "auto"
 
 
 @pytest.mark.parametrize("serial", ["", ", serial: 1"])
