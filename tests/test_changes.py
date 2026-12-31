@@ -83,6 +83,14 @@ def test_role_dependencies_follow_static_roles_and_cycles(plan, file, text):
 
 
 @pytest.mark.parametrize("where", [BOOK, TASKS])
+def test_data_that_looks_like_an_include_brings_in_no_role(plan, where):
+    data = "set_fact: {saved: {include_role: {name: helper}}}"
+    text = f"- {{hosts: web, tasks: [{{{data}}}]}}" if where == BOOK else f"- {data}"
+    path = "roles/helper/tasks/main.yml"
+    assert plan({path: "[]"}, {where: text}).playbooks == ()
+
+
+@pytest.mark.parametrize("where", [BOOK, TASKS])
 def test_templated_role_name_is_unsure(plan, where):
     text = (
         '- {hosts: web, roles: ["{{ chosen_role }}"]}'

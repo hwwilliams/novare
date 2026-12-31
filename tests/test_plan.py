@@ -68,6 +68,24 @@ def test_image_steps(plan, old, new, reasons):
     assert run.policy == ("ask" if reasons else "auto")
 
 
+def test_a_role_named_in_plain_data_cannot_hide_an_upgrade(plan):
+    task = """
+- docker_container: {image: 'example.com/web:{{ web_version }}'}
+- set_fact: {saved: {include_role: {name: legacy}}}
+"""
+    [run] = plan(
+        {GROUP: "web_version: '2.0'"},
+        {
+            GROUP: "web_version: '1.0'",
+            TASK: task,
+            "roles/legacy/vars/main.yml": "web_version: '1.0'",
+            "roles/legacy/tasks/main.yml": "[]",
+        },
+    )
+    assert run.policy == "ask"
+    assert run.steps == (VersionStep("web_version", "1.0", "2.0", ("major version",)),)
+
+
 def test_allowing_another_image_still_asks_for_a_major_update(plan):
     [run] = plan(
         {COMPOSE: "services: {web: {image: 'new/web:2.0'}}"},

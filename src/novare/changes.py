@@ -380,8 +380,13 @@ def _read_role(repo: Repo, role: str) -> _Role:
     )
 
 
-def _includes(value: Any) -> Iterator[str | None]:
-    for _, task in mappings(value):
+def _includes(tasks: Any) -> Iterator[str | None]:
+    """The roles that a list of tasks or plays brings in by a task. Other data that looks like one doesn't."""
+    for task in tasks if isinstance(tasks, list) else []:
+        if not isinstance(task, dict):
+            continue
+        for part in ("block", "rescue", "always", "pre_tasks", "tasks", "post_tasks", "handlers"):
+            yield from _includes(task.get(part))
         for key, setting in task.items():
             settings = [setting]  # where the role's name can be, for a key that's the module
             if key in ("action", "local_action"):
