@@ -49,7 +49,8 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
         errors.add("The host's policy is ask.")
     allow = values.get("novare_allow", {})
     if not isinstance(allow, dict) or not all(
-        _is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons) for reasons in allow.values()
+        isinstance(name, str) and _is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons)
+        for name, reasons in allow.items()
     ):
         errors.add("novare_allow must map names to lists of known reasons.")
         allow = {}

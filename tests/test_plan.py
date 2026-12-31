@@ -398,6 +398,8 @@ def test_host_versions_only_reach_their_host(plan, serial):
         ("novare_allow: {all: older version}", "novare_allow must map"),
         ("novare_allow: {all: [unknown]}", "novare_allow must map"),
         ("novare_allow: {all: [{unknown: true}]}", "novare_allow must map"),
+        ("novare_allow: {5: [major version]}", "novare_allow must map"),
+        ("novare_allow: {~: [major version]}", "novare_allow must map"),
     ],
 )
 def test_bad_or_strict_policy_asks(plan, settings, why):
