@@ -3,12 +3,15 @@
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
+from ansible.errors import AnsibleError
 from ansible.inventory.helpers import sort_groups
 from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
+from ansible.parsing.splitter import parse_kv
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
@@ -67,6 +70,7 @@ class _Role:
     variables: dict[str, dict[tuple, dict]]
     unreadable_variables: set[str]
     files: list[str]
+    sets: set[str]
 
 
 @dataclass(frozen=True)
@@ -385,6 +389,7 @@ def read_role(repo: Repo, role: str) -> _Role:
     includes, defaults, expressions, delegates = set(), [], [], []
     unreadable = False
     variables, unreadable_variables, files = {"defaults": {}, "vars": {}}, set(), []
+    sets = set()
     for file in sorted(paths_below(folder)):
         parts = list(file.relative_to(folder).parts)
         if not file.is_file() or _role_extra(parts):
@@ -404,6 +409,7 @@ def read_role(repo: Repo, role: str) -> _Role:
                     unreadable = True
                     continue
                 includes.update(_includes(value))
+                sets.update(_sets(value))
                 delegates.extend(
                     place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
                 )
@@ -426,7 +432,25 @@ def read_role(repo: Repo, role: str) -> _Role:
         variables,
         unreadable_variables,
         files,
+        sets,
     )
+
+
+def _sets(tasks: Any) -> Iterator[str]:
+    """The names that a role sets as it runs, which win over what the inventory or its defaults hold."""
+    for _, item in mappings(tasks):
+        if isinstance(item.get("vars"), dict):
+            yield from item["vars"]
+        if isinstance(item.get("register"), str):
+            yield item["register"]
+        for key, setting in item.items():
+            if isinstance(key, str) and module_name(key) == "set_fact":
+                for given in (setting, item.get("args")):
+                    if isinstance(given, str):
+                        with suppress(AnsibleError):  # Ansible would stop at this task
+                            given = parse_kv(given)
+                    if isinstance(given, dict):
+                        yield from given
 
 
 def _includes(tasks: Any) -> Iterator[str | None]:

@@ -263,6 +263,13 @@ APPS = "roles/apps/tasks/main.yml"
 BASE_DEFAULTS = "roles/base/defaults/main.yml"
 FACT = "roles/web/templates/web.fact.j2"
 REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
+APP_DEFAULT = "app_image: 'postgres:16.4'"
+# A whole container as one variable, from a loop and under `args:`
+CONTAINERS = "- docker_container: '{{ item }}'\n  loop: '{{ containers }}'"
+CONTAINER_ARGS = "- docker_container:\n  args: '{{ item }}'\n  loop: '{{ containers }}'"
+CONTAINER_LIST = "containers: [{name: db, image: 'postgres:16.4'}]"
+NEWER_LIST = CONTAINER_LIST.replace("16.4", "17.0")
+REGISTERED = "- command: cat /etc/tag\n  register: app_image\n" + container("{{ app_image.stdout }}")
 
 
 @pytest.mark.parametrize(
@@ -324,6 +331,28 @@ REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
             {TASK: container("example.com/web:{{ ansible_local.web.tag }}"), FACT: "tag=1.0"},
             {FACT: "tag=2.0"},
         ),
+        ({TASK: CONTAINERS, GROUP: CONTAINER_LIST}, {GROUP: NEWER_LIST}),
+        ({TASK: CONTAINER_ARGS, GROUP: CONTAINER_LIST}, {GROUP: NEWER_LIST}),
+        (
+            {TASK: "- docker_container: '{{ web }}'", DEFAULTS: "web: {image: 'postgres:16.4'}"},
+            {DEFAULTS: "web: {image: 'postgres:17.0'}"},
+        ),
+        # A name that a task sets hides the value the role's defaults give it
+        ({TASK: SET_FACT, DEFAULTS: APP_DEFAULT}, {TASK: SET_FACT.replace("16.4", "17.0")}),
+        (
+            {
+                TASK: SET_FACT.replace("{app_image: 'postgres:16.4'}", "app_image=postgres:16.4"),
+                DEFAULTS: APP_DEFAULT,
+            },
+            {TASK: SET_FACT.replace("{app_image: 'postgres:16.4'}", "app_image=postgres:17.0")},
+        ),
+        ({TASK: TASK_VARS, DEFAULTS: APP_DEFAULT}, {TASK: TASK_VARS.replace("16.4", "17.0")}),
+        (
+            {TASK: REGISTERED, DEFAULTS: APP_DEFAULT},
+            {TASK: REGISTERED.replace("/etc/tag", "/etc/next-tag")},
+        ),
+        # The merge takes the override away, so the default applies again
+        ({TASK: SET_FACT, DEFAULTS: APP_DEFAULT}, {TASK: container("{{ app_image }}")}),
     ],
     ids=[
         "loop",
@@ -339,6 +368,14 @@ REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
         "new role",
         "role clash",
         "local fact",
+        "whole container",
+        "container args",
+        "known container",
+        "set_fact over a default",
+        "set_fact words",
+        "task vars over a default",
+        "register",
+        "override removed",
     ],
 )
 def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
@@ -361,6 +398,11 @@ def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
         (container("{{ app_image }}"), {TASK: container("{{ app_image }}", "- debug: {msg: new}")}),
         # Only a version that Novare compares changes
         (LOOP + "\n- debug: {msg: '{{ web_version }}'}", {GROUP: "web_version: '1.3'"}),
+        # A task sets another name
+        (
+            container("{{ app_image }}"),
+            {TASK: container("{{ app_image }}", "- set_fact: {other: 1}\n- debug: {}\n  register: found\n")},
+        ),
         # Names that Ansible and Jinja define
         (
             container("{{ app_image if range(1) else omit }}"),

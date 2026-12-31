@@ -157,9 +157,15 @@ def _images(repo: Repo, path: str) -> dict[tuple, str]:
         if "image" in item:
             images[place] = _literal(item["image"])
         for key in ("docker_container", "community.docker.docker_container"):
-            args = item.get(key)
+            if key not in item:
+                continue
+            args = item[key]
             if isinstance(args, str) and "image" in (options := parse_kv(args)):
                 images[(*place, key)] = _literal(options["image"])
+            # A whole container given as one variable holds an image that isn't written here
+            for source, value in ((key, args), ("args", item.get("args"))):
+                if isinstance(value, str) and value.lstrip().startswith("{{"):
+                    images[(*place, source, "whole")] = value
     return images
 
 
@@ -274,12 +280,14 @@ class Versions:
         values, images, unreadable = [], [], []
         default_conflicts, role_conflicts = set(), set()
         names, databases, whole_images = set(), set(), set()
+        overridden = set()  # What either side sets as it runs, so the values here may not be the real ones
         for repo, roles, role_names in zip(self.repos, self.roles, used, strict=True):
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
             defaults, ambiguous_defaults = _role_variables(own, "defaults")
             overrides, ambiguous_overrides = _role_variables(own, "vars")
             inventory, bad = inventory_variables(repo, repo.inventory.hosts.get(host))
             effective = defaults | inventory | overrides
+            overridden.update(*(role.sets for role in own))
             image_values = self._read_images(repo, book, own, errors)
             tracked, database, whole = _image_variables(effective, image_values)
             names.update(tracked)
@@ -306,13 +314,14 @@ class Versions:
         hidden = (changed | default_conflicts | role_conflicts) - names
         # A change to anything else can't reach an image without showing in its text or in a version
         if hidden or not all(map(VALUE_FILES.match, paths)):
-            known = {name: values[1][name] for name in values[0].keys() & values[1].keys()}
+            current = {name: value for name, value in values[1].items() if name not in overridden}
+            known = {name: current[name] for name in values[0].keys() & current.keys()}
             old_images = set(images[0].values())
             unfollowed = {
                 image
                 for image in images[1].values()
                 # An image that's new to the host had no earlier value to lose
-                if _unfollowed(image, known if image in old_images else values[1])
+                if _unfollowed(image, known if image in old_images else current)
             }
 
         # A role the host gains or loses brings or takes its images, though its own files didn't change.
