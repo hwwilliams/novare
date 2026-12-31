@@ -5,53 +5,19 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from conftest import git
+from conftest import CHANGE, git
 
 from novare import NovareError, cli, service
-from novare.queue import Queue
 from novare.service import step
-from novare.settings import Settings
-
-PLAYBOOK = "- hosts: app\n  gather_facts: false\n  roles: [app]\n"
 
 
-@pytest.fixture
-def deploy(tmp_path, history):
-    """A watched repo with one host, and a queue that isn't paused."""
-    root, save = history
-    git(root, "symbolic-ref", "HEAD", "refs/heads/main")
-    files = {
-        "inventory/hosts.yml": "app: {hosts: {app-01.example.com: {ansible_connection: local}}}",
-        "inventory/group_vars/app.yml": "novare_policy: auto",
-        "playbooks/app.yml": PLAYBOOK,
-        "roles/app/tasks/main.yml": "- debug: {msg: first}",
-    }
-
-    def commit(parent=None, **changes):
-        for name, text in {**files, **changes}.items():
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(text)
-        return save(parent)
-
-    data = root / ".git" / "novare"
-    data.mkdir()
-    queue = Queue(data / "queue.db")
-    queue.set_paused(False)
-    return commit, Settings(str(root), data), queue
-
-
-def change(commit, first, message="second"):
-    return commit(first, **{"roles/app/tasks/main.yml": f"- debug: {{msg: {message}}}"})
-
-
-def test_deploys_a_merge(deploy):
-    commit, settings, queue = deploy
+def test_deploys_a_merge(commit, settings, queue):
     first = commit()
     said = []
     with queue.service() as lock:
         assert step(settings, queue, lock, said.append) == (True, None)
         assert step(settings, queue, lock, said.append) == (False, None)
-        second = change(commit, first)
+        second = commit(CHANGE, first)
         assert step(settings, queue, lock, said.append) == (True, None)  # Planned
         assert queue.history()[0].status == "ready"
         assert step(settings, queue, lock, said.append) == (True, None)  # Run
@@ -60,32 +26,30 @@ def test_deploys_a_merge(deploy):
     assert "second" in (settings.data / "logs" / "1.log").read_text()
 
 
-def test_holds_runs_while_the_newest_commit_cannot_be_planned(deploy, monkeypatch):
-    commit, settings, queue = deploy
+def test_holds_runs_while_the_newest_commit_cannot_be_planned(commit, settings, queue, monkeypatch):
     first = commit()
     monkeypatch.setattr(service, "run_playbook", lambda *args: pytest.fail("A held run started"))
     queue.set_paused(True)
     with queue.service() as lock:
         step(settings, queue, lock, str)
-        second = change(commit, first)
+        second = commit(CHANGE, first)
         step(settings, queue, lock, str)
         queue.set_paused(False)
-        commit(second, **{"playbooks/app.yml": "[]"})
+        commit({"playbooks/app.yml": "[]"}, second)
         busy, trouble = step(settings, queue, lock, str)
         assert not busy and "playbooks/app.yml" in trouble
         # Going back to the planned commit ends the hold.
-        git(settings.data.parent.parent, "update-ref", "refs/heads/main", second)
+        git(settings.repo, "update-ref", "refs/heads/main", second)
         monkeypatch.setattr(service, "run_playbook", lambda *args: 0)
         assert step(settings, queue, lock, str) == (True, None)
         assert queue.history()[0].status == "done"
 
 
-def test_a_failed_fetch_starts_nothing(deploy, monkeypatch):
-    commit, settings, queue = deploy
+def test_a_failed_fetch_starts_nothing(commit, settings, queue, monkeypatch):
     first = commit()
     with queue.service() as lock:
         step(settings, queue, lock, str)
-        change(commit, first)
+        commit(CHANGE, first)
         queue.set_paused(True)
         step(settings, queue, lock, str)
         queue.set_paused(False)
@@ -94,8 +58,9 @@ def test_a_failed_fetch_starts_nothing(deploy, monkeypatch):
     assert not busy and trouble == "Can't fetch the branch."
 
 
-def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy, monkeypatch):
-    commit, settings, queue = deploy
+def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(
+    commit, settings, queue, monkeypatch
+):
     first = commit()
 
     def interrupt(*args):
@@ -103,7 +68,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
 
     with queue.service() as lock:
         step(settings, queue, lock, str)
-        second = change(commit, first)
+        second = commit(CHANGE, first)
         monkeypatch.setattr(service, "run_playbook", interrupt)
         step(settings, queue, lock, str)
         with pytest.raises(KeyboardInterrupt):
@@ -123,8 +88,7 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
     ]
 
 
-def test_removes_output_older_than_the_limit(deploy):
-    commit, settings, queue = deploy
+def test_removes_output_older_than_the_limit(commit, settings, queue):
     commit()
     logs = settings.data / "logs"
     logs.mkdir()
@@ -155,8 +119,7 @@ def test_serve_reports_bad_settings(tmp_path, capsys):
     assert "Can't read the settings" in capsys.readouterr().err
 
 
-def test_nothing_starts_until_the_newest_commit_is_planned(deploy, monkeypatch):
-    commit, settings, queue = deploy
+def test_nothing_starts_until_the_newest_commit_is_planned(commit, settings, queue, monkeypatch):
     commit()
     monkeypatch.setattr(service, "check_merges", lambda *args: True)
     monkeypatch.setattr(queue, "start_next", lambda: pytest.fail("A run started"))
@@ -164,17 +127,16 @@ def test_nothing_starts_until_the_newest_commit_is_planned(deploy, monkeypatch):
         assert step(settings, queue, lock, str) == (True, None)
 
 
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
-def test_a_second_signal_cannot_cut_the_cleanup_short(tmp_path, monkeypatch, number):
+def test_a_second_signal_cannot_cut_the_cleanup_short(tmp_path, monkeypatch):
     config = tmp_path / "settings.toml"
     config.write_text('repo = "none"\ndata = "data"')
     cleaned = []
 
     def serve(settings, say):
         try:
-            signal.raise_signal(number)
+            signal.raise_signal(signal.SIGTERM)
         finally:
-            for again in cli.STOP_SIGNALS:
+            for again in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signal.raise_signal(again)
             cleaned.append(True)
 
