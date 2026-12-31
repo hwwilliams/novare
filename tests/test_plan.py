@@ -668,6 +668,80 @@ def test_pinning_a_role_with_an_unknown_old_version_asks(plan):
     assert run.steps[0].reasons == ("versions can't be compared",)
 
 
+def requirement(entry):
+    return {"requirements.yml": f"roles: [{entry}]"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "shown"),
+    [
+        (
+            "{name: web, src: 'git+https://git.example.com/web.git', version: '1.2'}",
+            "{name: web, src: 'git+https://other.example.com/web.git', version: '1.2'}",
+            ("https://git.example.com/web.git", "https://other.example.com/web.git"),
+        ),
+        # A Galaxy role that becomes a Git address
+        (
+            "{name: web, version: '1.2'}",
+            "{name: web, src: 'git+https://git.example.com/web.git', version: '1.2'}",
+            ("web", "https://git.example.com/web.git"),
+        ),
+        # The plan doesn't repeat a password or a token
+        (
+            "{name: web, src: 'git+https://user:secret@git.example.com/web.git', version: '1.2'}",
+            "{name: web, src: 'git+https://token@other.example.com/web.git', version: '1.2'}",
+            ("https://git.example.com/web.git", "https://other.example.com/web.git"),
+        ),
+    ],
+)
+def test_a_role_from_another_source_asks(plan, old, new, shown):
+    [run] = plan(requirement(new), {**requirement(old), BOOK: "- {hosts: web, roles: [web]}"})
+    assert run.steps == (VersionStep("web", *shown, ("another source",)),)
+    assert run.reasons == ("web: another source",)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("{src: web, version: '1.2'}", "{name: web, version: '1.2'}"),
+        ("'web,1.2'", "{name: web, src: '', version: '1.2'}"),
+        (
+            "{name: web, scm: git, src: 'https://git.example.com/web', version: '1.2'}",
+            "{name: web, src: 'git+https://git.example.com/web', version: '1.2'}",
+        ),
+        # A new token for the same address
+        (
+            "{name: web, src: 'https://old@git.example.com/web.tar.gz', version: '1.2'}",
+            "{name: web, src: 'https://new@git.example.com/web.tar.gz', version: '1.2'}",
+        ),
+    ],
+)
+def test_the_same_role_source_written_another_way_stays_automatic(plan, old, new):
+    [run] = plan(requirement(new), {**requirement(old), BOOK: "- {hosts: web, roles: [web]}"})
+    assert run.steps == ()
+    assert run.policy == "auto"
+
+
+@pytest.mark.parametrize(
+    ("name", "allowed", "reasons"),
+    [
+        ("web", "[another source]", ("web: major version",)),
+        ("web", "[another source, major version]", ()),
+        ("postgresql", "[another source, major version]", ("postgresql: database",)),
+    ],
+)
+def test_allowing_another_source_still_asks_for_the_other_reasons(plan, name, allowed, reasons):
+    [run] = plan(
+        requirement(f"{{name: {name}, src: new.role, version: '2.0'}}"),
+        {
+            **requirement(f"{{name: {name}, src: old.role, version: '1.2'}}"),
+            BOOK: f"- {{hosts: web, roles: [{name}]}}",
+            GROUP: f"novare_allow: {{{name}: {allowed}}}",
+        },
+    )
+    assert run.reasons == reasons
+
+
 @pytest.mark.parametrize("serial", ["", ", serial: 1"])
 def test_host_versions_only_reach_their_host(plan, serial):
     [first, *rest] = plan(

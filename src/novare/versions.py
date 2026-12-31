@@ -27,10 +27,11 @@ from novare.repo import CannotRead, Repo, mappings
 MAJOR = "major version"
 OLDER = "older version"
 IMAGE = "another image"
+SOURCE = "another source"
 DATABASE = "database"
 REMOVED = "container removed"
 UNKNOWN = "versions can't be compared"
-VERSION_REASONS = {MAJOR, OLDER, IMAGE, DATABASE, REMOVED, UNKNOWN}
+VERSION_REASONS = {MAJOR, OLDER, IMAGE, SOURCE, DATABASE, REMOVED, UNKNOWN}
 
 YAML = {"", ".yml", ".yaml", ".json"}
 DATABASES = re.compile(r"postgres|pgvector|timescale|mariadb|mysql|mssql|mongo|redis|valkey", re.I)
@@ -259,6 +260,11 @@ def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
         yield VersionStep(name, image, image, reasons)
 
 
+def _address(requirement: dict, role: str) -> str:
+    """Where a role is installed from, without the password or token an HTTP address can hold."""
+    return re.sub(r"^(https?://)[^/]*@", r"\1", _literal(requirement.get("src") or role))
+
+
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
     for role in roles & changed_keys(old, new):
         first, last = (
@@ -266,6 +272,10 @@ def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
         )
         if first != last:
             yield _step(role, first, last)
+        sources = [_address(side[role], role) for side in (old, new) if role in side]
+        if len(set(sources)) > 1:
+            reasons = (DATABASE, SOURCE) if DATABASES.search(role) else (SOURCE,)
+            yield VersionStep(role, *sources, reasons)
 
 
 class Versions:
