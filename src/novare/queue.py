@@ -209,7 +209,8 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
 
 
 def _find(db: sqlite3.Connection, run_id: int, *allowed: str) -> QueuedRun:
-    row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    known = -(2**63) <= run_id < 2**63  # SQLite refuses any other integer
+    row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone() if known else None
     if row is None:
         raise NoSuchRun(f"Run #{run_id} doesn't exist.")
     if allowed and row["status"] not in allowed:

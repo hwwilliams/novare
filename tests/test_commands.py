@@ -74,6 +74,12 @@ def test_resume_then_pause(queue, plan_change, run_step, novare):
     assert novare("pause")[0] == 0 and queue.snapshot().paused
 
 
+@pytest.mark.parametrize("command", ["show", "log", "approve", "retry", "skip"])
+def test_a_run_number_too_big_for_the_queue_doesnt_exist(queue, novare, command):
+    for number in (2**63, -(2**63) - 1):
+        assert novare(command, number) == (2, f"novare: Run #{number} doesn't exist.\n")
+
+
 def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatch):
     second = plan_change(ASK)
     _, out = novare("status")
