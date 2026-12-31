@@ -77,13 +77,12 @@ def serving(folder, env):
     try:
         yield service
     finally:
+        service.terminate()  # Only this process. It stops its own playbook before it exits.
         try:
-            service.terminate()  # Only this process. It stops its own playbook before it exits.
-            try:
-                service.wait(LIMIT)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                raise
+            service.wait(LIMIT)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            raise
         finally:
             print(output.read_text())  # pytest shows this when the test fails
 
@@ -114,7 +113,8 @@ def test_deploys_from_a_merge_to_a_finished_run(folder):
     def runs():
         """The number and state of each playbook's newest run."""
         found = re.findall(r"#(\d+) (\w+): playbooks/(\w+)\.yml", novare("history"))
-        return {book: (int(number), state) for number, state, book in sorted(found, key=lambda x: int(x[0]))}
+        # The newest comes first, so read from the end and let it win
+        return {book: (int(number), state) for number, state, book in reversed(found)}
 
     def states():
         return {book: state for book, (_, state) in runs().items()}
