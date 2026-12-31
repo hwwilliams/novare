@@ -189,7 +189,7 @@ def _role_variables(roles, section):
 def _hide(value: str) -> str:
     """A value of a name that isn't printable, as the plan shows it. One that reads as a version stays."""
     version = "." in value and VERSION.fullmatch(value)
-    return value if version or value in ("", UNREADABLE) else HIDDEN
+    return value if version or not value else HIDDEN  # Empty means there's no value on this side
 
 
 def _image_variables(values, images):

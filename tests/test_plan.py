@@ -493,6 +493,21 @@ def test_the_plan_prints_the_values_of_an_image(plan, image, variables, step):
     assert run.steps == (step,)
 
 
+def test_a_password_that_a_merge_adds_stays_out_of_the_plan(plan):
+    task = {TASK: container("{{ web.image }}")}
+    [run] = plan(
+        {GROUP: "db_password: made-up\nweb: {image: 'x:1', " + PASSWORD_ENV + "}"},
+        {**task, GROUP: "web: {image: 'x:1'}"},
+    )
+    assert VersionStep("db_password", "", "<hidden>", (UNCOMPARED,)) in run.steps
+
+
+def test_the_plan_prints_a_variable_that_is_named_as_a_version(plan):
+    baseline = {TASK: "- debug: {msg: '{{ web_tag }}'}", GROUP: "web_tag: latest"}
+    [run] = plan({GROUP: "web_tag: stable"}, baseline)
+    assert run.steps == (VersionStep("web_tag", "latest", "stable", (UNCOMPARED,)),)
+
+
 def test_args_beside_an_image_are_not_a_whole_container(plan):
     task = "- docker_container: {image: 'example.com/web:1.2'}\n  args: '{{ options }}'"
     baseline = {TASK: task, GROUP: "options: {memory: 1g}"}
