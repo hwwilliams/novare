@@ -34,6 +34,7 @@ roles/                  your own roles
 - a name with a slash
 - a name with a character that can't be printed, such as a non-breaking space
 - a name with an environment variable that's set, such as `$HOME`
+- a host name that starts with `!` or `&`, because a run for that host could reach other hosts
 - a name that starts or ends with a space, for a host that a playbook targets
 
 ## The four rules

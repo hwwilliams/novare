@@ -187,6 +187,20 @@ def test_a_name_novare_cant_use_is_refused(write_repo, kind, name):
     assert problem.what.startswith(f"The {kind} name {name!r} ")
 
 
+@pytest.mark.parametrize("name", ["!app", "&app", "!", "&"])
+def test_a_host_name_that_ansible_reads_as_a_pattern_is_refused(write_repo, name):
+    inventory = json.dumps({"wiki": {"hosts": {name: None}}})
+    [problem] = check(Repo(write_repo({"inventory/web.yml": inventory})))
+    assert problem.where == "inventory/"
+    assert problem.what.startswith(f"The host name {name!r} starts with `!` or `&`")
+
+
+def test_a_host_may_keep_a_name_that_only_looks_like_a_pattern(write_repo):
+    names = ["~web.*", "@x", "web*", "web?", "a:b", "a,b", "#c", "-x", "a b", "all", "web1:&db", "a!b"]
+    inventory = json.dumps({"wiki": {"hosts": dict.fromkeys(names)}})
+    assert check(Repo(write_repo({"inventory/web.yml": inventory}))) == []
+
+
 @pytest.mark.parametrize("name", ["dns\n01", "dns-01\xa0"])
 def test_a_targeted_hosts_unprintable_name_is_one_problem(write_repo, name):
     inventory = json.dumps({"dns": {"hosts": {name: None}}})

@@ -65,7 +65,8 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
     # Novare can't follow `.`, `..` or a slash to a name's own variables files, so a host's `ask` could be
-    # lost. A name with a character that can't be printed is refused too.
+    # lost. A name with a character that can't be printed is refused too. So is a host name that starts
+    # with `!` or `&`: a run is limited to its host names, and Ansible would reach other hosts as well.
     for kind, names in (("host", inventory.hosts), ("group", inventory.groups)):
         for name in names:
             if name in (".", ".."):
@@ -74,6 +75,8 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
                 what = "has a slash"
             elif not name.isprintable():
                 what = "has a character that can't be printed"
+            elif kind == "host" and name.startswith(("!", "&")):
+                what = "starts with `!` or `&`, which Ansible reads as a pattern"
             else:
                 continue
             yield Problem("inventory/", f"The {kind} name {name!r} {what}.", f"Rename the {kind}.")
