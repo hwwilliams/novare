@@ -220,3 +220,30 @@ def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
         },
     )
     assert run.reasons == (f"another host ({target})",)
+
+
+@pytest.mark.parametrize(
+    ("target", "named"),
+    [("other.example.com", "other.example.com"), ("!vault ciphertext", "an encrypted name")],
+)
+def test_a_vaulted_value_does_not_hide_where_a_role_delegates(plan, target, named):
+    [run] = plan({TASK: f"- debug: {{msg: !vault ciphertext}}\n- block: []\n  delegate_to: {target}"})
+    assert run.reasons == (f"another host ({named})",)
+
+
+def test_encrypting_the_file_that_made_a_host_ask_still_asks(plan):
+    [run] = plan({GROUP: VAULT}, {GROUP: "novare_policy: ask"})
+    assert run.reasons == (f"{GROUP} is now encrypted, and the host's policy was ask.",)
+
+
+def test_an_older_encrypted_file_does_not_hold_back_a_change_to_auto(plan):
+    vault = "inventory/group_vars/web/vault.yml"
+    [run] = plan(
+        {GROUP: "novare_policy: auto", TASK: "- debug:"}, {GROUP: "novare_policy: ask", vault: VAULT}
+    )
+    assert run.policy == "auto"
+
+
+def test_a_new_encrypted_file_does_not_make_an_auto_host_ask(plan):
+    [run] = plan({"inventory/group_vars/web/vault.yml": VAULT, TASK: "- debug:"})
+    assert run.policy == "auto"

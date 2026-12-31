@@ -305,6 +305,13 @@ def test_an_ansible_setting_that_is_removed_reaches_every_host_in_the_group(plan
     assert run.hosts == {WEB, PEER}
 
 
+def test_a_role_novare_cannot_follow_may_read_any_hosts_settings(plan):
+    path = f"inventory/host_vars/{WORKER}.yml"
+    included = '- include_role: {name: "{{ chosen }}"}'
+    result = plan({path: "address: b"}, {path: "address: a", TASKS: included})
+    assert {run.playbook: run.hosts for run in result.playbooks} == {BOOK: {WEB, PEER}, OTHER: {WORKER}}
+
+
 def test_a_group_of_one_host_is_not_another_host_to_itself(plan):
     reads = '- debug: {msg: "{{ hostvars[inventory_hostname] }}"}'
     result = plan({"inventory/group_vars/worker.yml": "unused: 1"}, {"roles/worker/tasks/main.yml": reads})

@@ -238,7 +238,8 @@ class _Changes:
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
         found = False
         for (name, host), reads in self.reads.items():
-            if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
+            may_read = self.books[name].unsure or any(map(OTHER_HOSTS.fullmatch, reads))
+            if (inventory or changed - {host}) and may_read:
                 self.add(name, path, {host})
                 found = True
         return found
@@ -323,11 +324,12 @@ def read_role(repo: Repo, role: str) -> _Role:
                 defaults.extend(read_aliases(_vars(repo, path)))
             elif section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
+                # A vaulted value elsewhere in the file mustn't hide where it delegates
+                delegates.extend(place["delegate_to"] for place in mappings(value) if "delegate_to" in place)
                 if has_encrypted(value):
                     unreadable = True
                     continue
                 includes.update(_role_tasks(value))
-                delegates.extend(place["delegate_to"] for place in mappings(value) if "delegate_to" in place)
                 if isinstance(value, dict):  # meta/main.yml
                     includes.update(map(role_name, role_entries({"roles": value.get("dependencies")})))
                 expressions.extend(find_expressions(value))
