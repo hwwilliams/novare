@@ -35,6 +35,8 @@ NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
 NO_WIKI = {HOSTS: FILES[HOSTS].replace(f"{WIKI}: , {WIKI2}: ", "")}
 NO_WIKI_BOOK = {WIKI_BOOK: None}
+# The second wiki host moves to a group that no playbook targets.
+SPARE_WIKI2 = {HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "") + f"spare: {{hosts: {{{WIKI2}: }}}}\n"}
 
 
 @pytest.fixture
@@ -245,6 +247,69 @@ def test_serial_propagates_approval_across_bases(queue, merge):
     assert (other.base, other.status, other.reasons) == (second, "waiting", (SERIAL,))
 
 
+def hold_for_serial(queue, merge):
+    """Leave the second wiki host waiting for the first one's approval, and return the first one's run."""
+    merge({WIKI_BOOK: SERIAL_WIKI})
+    merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
+    [first] = runs(queue)
+    merge({WIKI2_VARS: "value: second"})
+    return first
+
+
+@pytest.mark.parametrize("other", ["done", "skipped"])
+def test_a_host_waiting_for_serial_still_waits_once_the_other_run_is_over(queue, merge, other):
+    first = hold_for_serial(queue, merge)
+    if other == "done":
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    else:
+        queue.skip(first.id)
+
+    for files in ({"README.md": "An unrelated change"}, {WIKI2_VARS: "value: third"}):
+        merge(files)
+        [run] = runs(queue)
+        assert (run.hosts, run.status, run.reasons) == ((WIKI2,), "waiting", (SERIAL,))
+    queue.approve(run.id, "me")
+    merge({WIKI2_VARS: "value: fourth"})
+    assert [(run.hosts, run.status) for run in runs(queue)] == [((WIKI2,), "ready")]
+
+
+def test_a_host_waiting_for_serial_still_waits_after_leaving_its_playbook(queue, merge):
+    first = hold_for_serial(queue, merge)
+    queue.skip(first.id)
+    merge(SPARE_WIKI2)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    assert run.status == "waiting"
+    assert SERIAL in run.reasons
+
+
+def test_an_approved_serial_run_stays_after_its_host_left_its_playbook(queue, merge):
+    queue.skip(hold_for_serial(queue, merge).id)
+    merge(SPARE_WIKI2)
+    [run] = runs(queue)
+    queue.approve(run.id, "me")
+    merge({"README.md": "An unrelated change"})
+    assert queue.find_run(run.id).status == "ready"
+
+
+def test_a_serial_host_that_shares_a_run_with_the_one_that_asks_keeps_waiting(queue, merge):
+    merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+    merge({WIKI_TASKS: "- debug: {msg: change}"})
+    [run] = runs(queue)
+    assert run.hosts == (WIKI, WIKI2)
+    assert SERIAL in run.reasons
+    merge({HOSTS: FILES[HOSTS].replace(f"{WIKI}: , ", "")})
+    [run] = runs(queue)
+    assert (run.hosts, run.status, run.reasons) == ((WIKI2,), "waiting", (SERIAL,))
+
+
+def test_a_host_waiting_for_serial_loses_its_run_once_it_leaves_the_inventory(queue, merge):
+    queue.skip(hold_for_serial(queue, merge).id)
+    merge({HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "")})
+    assert runs(queue) == []
+
+
 def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(queue, merge):
     merge({"playbooks/wiki.yml": SERIAL_WIKI})
     merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
@@ -273,7 +338,7 @@ def test_an_unrelated_merge_keeps_an_approved_run_that_holds_a_removed_host(queu
     assert queue.find_run(run.id).status == "ready"
 
 
-def test_serial_starts_and_stops_applying_to_a_queued_run(queue, merge):
+def test_serial_starts_applying_to_a_queued_run_and_stays(queue, merge):
     merge({"playbooks/wiki.yml": SERIAL_WIKI})
     merge({WIKI_VARS: "value: second"})
 
@@ -284,7 +349,7 @@ def test_serial_starts_and_stops_applying_to_a_queued_run(queue, merge):
 
     assert second_wiki({WIKI2_VARS: "value: third"}) == ("ready", ())
     assert second_wiki({WIKI_VARS: "novare_policy: ask\nvalue: fourth"}) == ("waiting", (SERIAL,))
-    assert second_wiki({WIKI_VARS: "value: auto again"}) == ("ready", ())
+    assert second_wiki({WIKI_VARS: "value: auto again"}) == ("waiting", (SERIAL,))
 
 
 def test_rewritten_history_asks(repo, settings, queue, merge):
