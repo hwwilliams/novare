@@ -42,7 +42,7 @@ def main(args: list[str] | None = None) -> int:
     settings = argparse.ArgumentParser(add_help=False)
     settings.add_argument(
         "--settings",
-        type=Path,
+        type=lambda text: Path(os.path.expanduser(text)),
         default=os.environ.get("NOVARE_SETTINGS") or "novare.toml",
         help="the settings file (default: $NOVARE_SETTINGS, or else novare.toml)",
     )

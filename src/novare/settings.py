@@ -37,7 +37,14 @@ def load_settings(path: Path) -> Settings:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as err:
         why = getattr(err, "strerror", None) or err  # `strerror` leaves out the path, already named
         raise NovareError(f"Can't read the settings file {path.absolute()}: {why}") from None
+    try:
+        return _check_settings(values, path.absolute().parent)
+    except NovareError as err:  # The user may not have named the file
+        raise NovareError(f"{path.absolute()}: {err}") from None
 
+
+def _check_settings(values: dict, anchor: Path) -> Settings:
+    """Relative paths start from `anchor`, the settings file's folder."""
     for key in values.keys() - {each.name for each in fields(Settings)}:
         raise NovareError(f"Unknown setting {key!r}.")
     for key in ("repo", "data"):
@@ -61,7 +68,6 @@ def load_settings(path: Path) -> Settings:
         if key in values and (type(values[key]) is not int or values[key] < least):
             raise NovareError(f"The {key} setting must be a whole number of at least {least} {unit}.")
 
-    anchor = path.absolute().parent
     repo = values["repo"]
     if "://" in repo:
         if not repo.startswith(("https://", "ssh://")):

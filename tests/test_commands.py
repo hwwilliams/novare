@@ -28,7 +28,8 @@ def novare(settings_file, capsys):
 
 
 def test_the_settings_file_can_come_from_the_environment(queue, settings_file, monkeypatch, capsys):
-    monkeypatch.setenv("NOVARE_SETTINGS", str(settings_file))
+    monkeypatch.setenv("HOME", str(settings_file.parent))
+    monkeypatch.setenv("NOVARE_SETTINGS", "~/novare.toml")  # systemd leaves the `~` as it is
     assert cli.main(["pause"]) == 0 and queue.snapshot().paused
     other = settings_file.with_name("other.toml")
     assert cli.main(["resume", "--settings", str(other)]) == 2
@@ -45,6 +46,9 @@ def test_a_settings_error_names_the_file_and_the_cause(tmp_path, monkeypatch, ca
     path.write_text("repo =")
     assert cli.main(["status"]) == 2
     assert f"Can't read the settings file {path}: Invalid value (at " in capsys.readouterr().err
+    path.write_text("repo = 'repo'")
+    assert cli.main(["status"]) == 2
+    assert f"{path}: The data setting is required." in capsys.readouterr().err
 
 
 def test_a_missing_queue_is_not_created(tmp_path, capsys):
