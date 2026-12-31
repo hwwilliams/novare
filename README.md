@@ -60,7 +60,7 @@ Run these as the same user as `novare serve`, with the same settings file. They 
 | `novare pause SETTINGS` | Starts no more runs. A run in progress finishes |
 | `novare resume SETTINGS` | Lets runs start again |
 
-A failed run holds back only the runs that depend on it, except on a critical host, where it holds back every other run. To roll back a deploy, merge a Git revert. It goes through the same queue and approval rules.
+A failed run holds back only the runs that depend on it, except on a critical host, where it holds back every other run. Otherwise, a host you've repaired takes new changes again while another host of the same run is still broken. A change to it still waits if it touches a file that the failed run changed, or one that an unfinished fix for the broken host changes. To roll back a deploy, merge a Git revert. It goes through the same queue and approval rules.
 
 ## Planned
 

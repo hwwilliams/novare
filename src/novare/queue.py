@@ -229,8 +229,7 @@ def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
                 if not own & other:  # Its broken host still holds everything but a fix for that failure
                     return _failure_reason(max(other), held[max(other)])
             for failed_id in sorted(other - own, reverse=True):
-                failed = stored[failed_id]
-                if set(failed.hosts).intersection(run.hosts) or _shares_change(failed, run):
+                if _shares_change(stored[failed_id], run):
                     return _failure_reason(failed_id, held[failed_id])
             if handling and _shares_change(holder, run):
                 return f"Run #{holder_id} is handling the failure in run #{max(other)}."
