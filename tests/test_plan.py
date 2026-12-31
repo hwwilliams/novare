@@ -770,9 +770,9 @@ def test_bad_old_version_file_asks(plan):
 
 
 ROLES = {
-    TASK: "- docker_container: {image: 'example.com/web:1.2'}",
-    "roles/db/tasks/main.yml": "- docker_container: {image: 'postgres:17.0'}",
-    "roles/extra/tasks/main.yml": "- docker_container: {image: 'example.com/extra:1.0'}",
+    TASK: container("example.com/web:1.2"),
+    "roles/db/tasks/main.yml": container("postgres:17.0"),
+    "roles/extra/tasks/main.yml": container("example.com/extra:1.0"),
 }
 GAINS_DB = VersionStep("postgres", "", "postgres:17.0", ("database",))
 LOSES_DB = VersionStep("postgres", "postgres:17.0", "", ("database", "container removed"))
@@ -783,31 +783,29 @@ def book(roles):
 
 
 @pytest.mark.parametrize(
-    ("old", "changes", "step", "policy"),
+    ("old", "changes", "step"),
     [
-        ("web", {BOOK: book("web, db")}, GAINS_DB, "ask"),
-        ("web, db", {BOOK: book("web")}, LOSES_DB, "ask"),
-        ("web, db", {BOOK: book("web"), "roles/db/tasks/main.yml": None}, LOSES_DB, "ask"),
+        ("web", {BOOK: book("web, db")}, GAINS_DB),
+        ("web, db", {BOOK: book("web")}, LOSES_DB),
+        ("web, db", {BOOK: book("web"), "roles/db/tasks/main.yml": None}, LOSES_DB),
         (
             "web",
             {BOOK: book("web, extra")},
             VersionStep("example.com/extra", "", "example.com/extra:1.0", ()),
-            "auto",
         ),
         # Its text is a variable, as when the container is added to a role the host has
         (
             "web",
             {BOOK: book("web, apps"), APPS: container("{{ apps_image }}")},
             VersionStep("{{ apps_image }}", "", "{{ apps_image }}", ("versions can't be compared",)),
-            "ask",
         ),
     ],
     ids=["gains", "loses", "deleted", "gains a container", "gains a variable"],
 )
-def test_the_images_of_a_role_the_host_gains_or_loses_are_compared(plan, old, changes, step, policy):
+def test_the_images_of_a_role_the_host_gains_or_loses_are_compared(plan, old, changes, step):
     [run] = plan(changes, {**ROLES, BOOK: book(old)})
     assert run.steps == (step,)
-    assert run.policy == policy
+    assert run.policy == ("ask" if step.reasons else "auto")
 
 
 def test_a_host_that_is_new_to_the_playbook_has_no_images_to_compare(plan):
