@@ -92,6 +92,31 @@ def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatc
     assert queue.snapshot().deployed == {HOST: second}
 
 
+def test_prints_each_version_change_once(commit, settings, queue, novare):
+    def files(database, web):
+        return {
+            "roles/app/tasks/main.yml": "- debug: {msg: '{{ postgres_version }} {{ web_version }}'}",
+            "inventory/group_vars/app.yml": (
+                "novare_policy: auto\n"
+                "novare_allow: {postgres_version: [database], web_version: [major version]}"
+                f"\npostgres_version: '{database}'\nweb_version: '{web}'"
+            ),
+        }
+
+    first = commit(files("16.2", "1.0"))
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        commit(files("17.0", "2.0"), first)
+        step(settings, queue, lock, str)
+    asked = "postgres_version: 16.2 -> 17.0 (database, major version)"
+    allowed = "web_version: 1.0 -> 2.0 (major version)"
+    _, out = novare("status")
+    assert f"\n  {asked}\n" in out and out.count("postgres_version") == 1 and "web_version" not in out
+    _, out = novare("show", 1)
+    assert f"Why:\n  {asked}\nVersions:\n  {allowed}\n" in out
+    assert out.count("postgres_version") == 1
+
+
 def test_retries_and_skips_a_failed_run(queue, plan_change, run_step, novare):
     plan_change()
     run_step(code=4)

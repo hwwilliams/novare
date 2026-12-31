@@ -41,7 +41,7 @@ def _show_open(item: OpenRun) -> None:
     if run.status == "failed":
         say(f"  {run.failure}")
     if run.status == "waiting":
-        for why in run.reasons:
+        for why in run.why:
             say(f"  {why}")
     if reason:
         say(f"  Held: {reason}")
@@ -55,8 +55,8 @@ def show(settings: Settings, queue: Queue, run_id: int) -> None:
     say(f"Commit: {run.commit}")
     say(f"Changes since: {run.base}")
     say(f"Policy: {run.policy}")
-    _show_list("Why", run.reasons)
-    _show_list("Versions", run.steps)
+    _show_list("Why", run.why)
+    _show_list("Versions", run.other_versions)
     _show_list("Changed files", run.paths)
     notes = [f"{note.path}: {note.reason}" for note in queue.merge_notes(run.merge_id)]
     _show_list("Also changed by this merge, and tied to no run", notes)

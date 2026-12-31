@@ -53,6 +53,38 @@ def test_a_run_that_waits_is_sent_once(queue, plan_change, telegram):
     assert queue.find_run(1).reasons[0] in telegram.sent[0]
 
 
+def test_the_approval_message_names_the_versions_and_hides_what_the_plan_hides(
+    queue, commit, settings, telegram
+):
+    def files(tag, password, login, source):
+        return {
+            "requirements.yml": (
+                f"roles: [{{name: web, src: 'git+https://{login}@{source}.example.com/web.git', "
+                "version: '1.0'}]"
+            ),
+            "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [app, web]\n",
+            "roles/app/tasks/main.yml": "- docker_container: {name: app, image: '{{ web.image }}'}",
+            "inventory/group_vars/app.yml": (
+                f"novare_policy: auto\ndb_password: {password}\napp_version: '{tag}'\n"
+                "web: {image: 'example.com/web:{{ app_version }}', env: '{{ db_password }}'}"
+            ),
+        }
+
+    first = commit(files("1.2", "made-up-old", "user:login-old", "git"))
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        commit(files("2.0", "made-up-new", "user:login-new", "other"), first)
+        step(settings, queue, lock, str)
+    telegram.messenger().send_runs(queue)
+    [message] = telegram.sent
+    assert message.split("\n")[2:] == [
+        "app_version: 1.2 -> 2.0 (major version)",
+        "db_password: <hidden> -> <hidden> (versions can't be compared)",
+        "web: https://git.example.com/web.git -> https://other.example.com/web.git (another source)",
+    ]
+    assert not re.search("made-up|login", message)
+
+
 def test_the_printed_commands_work_as_typed(
     settings_file, queue, plan_change, run_step, telegram, monkeypatch, capsys
 ):

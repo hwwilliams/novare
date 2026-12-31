@@ -144,10 +144,8 @@ def run_plan(options: argparse.Namespace) -> int:
         runs = make_plan(change.before, change.after, changes)
     for run in runs:
         print(plain(f"{run.policy} {run.playbook} on {', '.join(run.hosts)}"))
-        for reason in run.reasons:
-            print(f"  {plain(reason)}")
-        for step in run.steps:
-            print(f"  {plain(str(step))}")
+        for line in (*run.why, *run.other_versions):
+            print(f"  {plain(line)}")
     if changes.untied:
         print("Not part of any run:")
     for item in changes.untied:

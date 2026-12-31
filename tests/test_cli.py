@@ -51,7 +51,6 @@ def test_plan_reads_two_commits_and_escapes_repo_text(history, write_repo, capsy
     assert out.err == ""
     assert out.out.splitlines() == [
         "ask playbooks/wiki.yml on wiki-01.example.com",
-        "  wiki_version: major version",
         "  wiki_version: 1.2 -> 2.0 (major version)",
         "auto playbooks/wiki.yml on wiki-02.example.com",
         "  wiki_version: 1.2 -> 2.0 (major version)",

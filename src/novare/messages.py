@@ -81,7 +81,7 @@ class Messenger:
 
 def _about(kind: str, run: QueuedRun) -> str:
     if kind == "approval":
-        why = "\n".join(run.reasons)
+        why = "\n".join(run.why)
         how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
         return f"Run #{run.id} needs your approval: {run.target}\n{how}\n{why}"
     why = run.failure

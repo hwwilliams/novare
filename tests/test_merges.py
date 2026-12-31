@@ -223,6 +223,17 @@ def test_keeps_an_approval_until_its_hosts_policy_changes(queue, merge):
     assert (current.commit, current.policy, current.approved_by) == (newest, "auto", None)
 
 
+def test_a_queued_run_keeps_its_approval_and_the_saved_form_of_its_reasons(queue, merge):
+    merge({WIKI_VERSION: "wiki_version: '1.2'"})
+    merge({WIKI_VERSION: "wiki_version: '2.0'"})
+    [queued] = runs(queue)
+    # Runs queued before an upgrade hold this form, and a merge compares it to the new plan's.
+    assert queued.reasons == ("wiki_version: major version",)
+    approved = queue.approve(queued.id, "operator")
+    merge({DNS_VARS: "dns_value: new"})
+    assert queue.find_run(approved.id) == approved
+
+
 def test_failed_change_comes_back_and_a_reverted_failure_asks(queue, merge):
     first = merge({})
     merge({WIKI_TASKS: "- debug: {msg: change}", DNS_VARS: "dns_value: new"})
