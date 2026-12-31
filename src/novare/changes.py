@@ -26,7 +26,6 @@ NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
 CONNECTION = "An Ansible setting changed."
 FAR = "A connection setting may read the inventory or another host."
-NAME = re.compile(r"[^\W\d]\w*")
 OWN_READS = {"hostvars", "vars"}  # They can name the host's own value in quotes or after a dot
 # What can change a setting that's written the same: after a change elsewhere, or a move between groups
 GROUPS_LOOKUP = "inventory_hostnames()"  # Not a variable's name, so no variable counts as read
@@ -119,8 +118,11 @@ class _Changes:
             for name, book in self.books.items()
             for host in book.hosts
         }
+        self.connects = {
+            (name, host): self.run_connection_names(self.books[name], host) for name, host in self.reads
+        }
         self.far_connections = {
-            (name, host) for name, host in self.reads if self.reads_far_to_connect(self.books[name], host)
+            key for key, names in self.connects.items() if any(map(FAR_READS.fullmatch, names))
         }
         self.reconnects = set()  # (playbook, path, host, reason) where the path may change a connection
         self.reached = defaultdict(set)
@@ -160,12 +162,11 @@ class _Changes:
         for name, impacts in self.reached.items():
             for host, _, reason in impacts:
                 planned[name, host].add(reason)
-        for name, _, host, reason in self.reconnects:
-            if reason == CONNECTION and (name, host) in planned:
-                planned[name, host].add(reason)
+        sure = {(name, host) for name, _, host, reason in self.reconnects if reason == CONNECTION}
         for name, path, host, reason in self.reconnects:
             if asks := planned.get((name, host)):  # One line is enough
-                self.add(name, path, {host}, CONNECTION if CONNECTION in asks else reason)
+                line = CONNECTION if (name, host) in sure or CONNECTION in asks else reason
+                self.add(name, path, {host}, line)
         runs = tuple(
             PlaybookChange(
                 name,
@@ -289,24 +290,24 @@ class _Changes:
             return names
         roles = self.book_roles(book)
         files = [each for role in roles for section in role.variables.values() for each in section.values()]
-        aliases = [alias for each in (self.values.get(host, {}), *files) for alias in every_name(each)]
+        own = (self.values.get(host, {}), *files)
+        aliases = [alias for each in own for alias in read_aliases(each, read_words)]
         return names | connection_reads(aliases)
 
     def reconnect(self, name: str, path: str, hosts: set[str], changed: set[str]) -> None:
         """Marks the hosts whose connection may use a changed name, so that a planned run asks."""
-        book = self.books[name]
-        for host in book.hosts & hosts:
-            if connection_keys(changed, self.run_connection_names(book, host)):
+        for host in self.books[name].hosts & hosts:
+            if connection_keys(changed, self.connects[name, host]):
                 self.reconnects.add((name, path, host, CONNECTION))
 
-    def changed_connection(self, book: _Book, host: str) -> bool:
+    def changed_connection(self, name: str, host: str) -> bool:
         """Whether a merge can change how Ansible connects to a host, going by its inventory settings."""
         if host not in self.new_hosts:  # A play for localhost still runs on it, by Ansible's own settings
             return True
         old, old_locked = _host_settings(self.before, self.old_inventory.hosts.get(host))
         new, new_locked = _host_settings(self.after, self.inventory.hosts[host])
         changed = changed_keys(old, new)
-        names = self.run_connection_names(book, host)
+        names = self.connects[name, host]
         # What loads after a file that Novare can't read replaces what that file sets
         for path in old_locked.keys() & new_locked.keys():
             changed |= changed_keys(old_locked[path], new_locked[path])
@@ -353,9 +354,6 @@ class _Changes:
         reads = book.reads.union(*(role.reads for role in self.book_roles(book)))
         return follow_aliases(reads, self.book_aliases(book, host))
 
-    def reads_far_to_connect(self, book: _Book, host: str) -> bool:
-        return any(map(FAR_READS.fullmatch, connection_reads(self.book_aliases(book, host))))
-
     def source(self, path: str) -> None:
         if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
             self.note(path, "Novare can't tell what this inventory file affects.")
@@ -382,7 +380,7 @@ class _Changes:
         hosts = changed_hosts & changed_keys(self.old_hosts, self.new_hosts)
         for name, book in self.books.items():
             if affected := book.hosts & hosts:
-                asks = any(self.changed_connection(book, host) for host in affected)
+                asks = any(self.changed_connection(name, host) for host in affected)
                 reason = CONNECTION if asks else ""
                 self.add(name, path, affected, reason)
         self.without_run(path, hosts - self.targets)
@@ -536,17 +534,15 @@ def read_expressions(expressions: Iterable[str]) -> set[str]:
     return names
 
 
-def read_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
-    for key, value in values.items():
-        if isinstance(key, str):
-            yield key, read_expressions(find_expressions(value))
+def read_words(expressions: Iterable[str]) -> set[str]:
+    """Every word, with the ones in quotes or after a dot."""
+    return set(re.findall(r"[^\W\d]\w*", " ".join(expressions)))
 
 
-def every_name(values: dict) -> Iterator[tuple[str, set[str]]]:
-    """Each value's words, with the ones in quotes or after a dot."""
+def read_aliases(values: dict, read=read_expressions) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
         if isinstance(key, str):
-            yield key, set(NAME.findall(" ".join(find_expressions(value))))
+            yield key, read(find_expressions(value))
 
 
 def follow_aliases(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:

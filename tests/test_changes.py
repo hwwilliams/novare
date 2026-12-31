@@ -685,9 +685,6 @@ def test_a_change_to_a_roles_connection_setting_is_unsure(plan, role_file, old, 
     assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, ASKS)
 
 
-ONE_WEB = f"{INVENTORY}\nspecial: {{hosts: {{{WEB}: }}}}"
-
-
 @pytest.mark.parametrize("path", [HOST, SPECIAL], ids=["host variables", "group of one"])
 @pytest.mark.parametrize(
     "files",
@@ -702,7 +699,7 @@ ONE_WEB = f"{INVENTORY}\nspecial: {{hosts: {{{WEB}: }}}}"
     ids=["dotted", "quoted", "vars lookup", "vars", "through a variable", "role default"],
 )
 def test_a_connection_setting_that_reads_its_own_host_indirectly_is_unsure(plan, files, path):
-    baseline = {SOURCE: ONE_WEB, **files, path: "address: a"}
+    baseline = {SOURCE: JOINED, **files, path: "address: a"}
     [run] = plan({path: "address: b", TASKS: "[]"}, baseline).playbooks
     # The other web host already asks, so only the changed host's own reasons count
     assert {reason for host, _, reason in run.impacts if host == WEB and reason} == ASKS
@@ -717,6 +714,6 @@ def test_another_host_variable_does_not_ask_about_an_indirect_connection(plan):
 @pytest.mark.parametrize("joins", [True, False])
 def test_a_move_can_change_a_connection_that_a_role_sets(plan, joins):
     baseline = {DEFAULTS: """ansible_port: "{{ 2222 if 'special' in group_names else 22 }}\""""}
-    old, new = (INVENTORY, ONE_WEB) if joins else (ONE_WEB, INVENTORY)
+    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
     [run] = plan({SOURCE: new}, {**baseline, SOURCE: old}).playbooks
     assert (run.hosts, run.reasons) == ({WEB}, ASKS)
