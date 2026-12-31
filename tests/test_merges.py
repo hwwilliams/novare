@@ -33,7 +33,7 @@ POLICY = "inventory/group_vars/all.yml"
 NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
 NO_WIKI = {HOSTS: FILES[HOSTS].replace(f"{WIKI}: , {WIKI2}: ", "")}
-LEFT_WIKI = {"host": NO_WIKI, "playbook": {WIKI_BOOK: None}}
+NO_WIKI_BOOK = {WIKI_BOOK: None}
 
 
 @pytest.fixture
@@ -538,38 +538,54 @@ def test_a_queued_fix_for_a_removed_host_asks_again(repo, settings, queue, merge
     assert kept.id in started
 
 
-@pytest.mark.parametrize("removed", ["host", "playbook"])
-def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, merge, removed):
+@pytest.mark.parametrize(
+    ("left", "back"),
+    [
+        pytest.param(NO_WIKI_BOOK, [[WIKI_BOOK]], id="playbook"),
+        pytest.param(NO_WIKI, [[HOSTS]], id="host"),
+        pytest.param(NO_WIKI | NO_WIKI_BOOK, [[HOSTS], [WIKI_BOOK]], id="host, then playbook"),
+    ],
+)
+def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, merge, left, back):
     first = merge({WIKI_VERSION: "wiki_version: 1.0.0"})
     merge({WIKI_VERSION: "wiki_version: 2.0.0"})
     [waiting] = runs(queue)
     assert waiting.status == "waiting"
-    [why] = waiting.reasons
 
-    merge(LEFT_WIKI[removed])
+    merge(left)
     merge({"README.md": "An unrelated change"})
-    if removed == "playbook":  # The run stays, to approve or skip
-        [held] = runs(queue)
-        assert (held.status, held.commit, held.reasons) == ("waiting", waiting.commit, (why, LEFT))
-    else:
-        assert not runs(queue)
-    assert queue.start_next() is None
-    deployed = queue.snapshot().deployed
-    assert {deployed[WIKI], deployed[WIKI2]} == {first}
-
-    merge({path: FILES[path] for path in LEFT_WIKI[removed]})
+    assert not runs(queue)  # So nobody can approve a change that may be reverted meanwhile
+    for paths in back:
+        merge({path: FILES[path] for path in paths})
     [run] = runs(queue)
-    assert (run.hosts, run.base, run.status, run.reasons) == ((WIKI, WIKI2), first, "waiting", (why,))
+    assert (run.hosts, run.base) == ((WIKI, WIKI2), first)
+    assert (run.status, run.reasons) == ("waiting", waiting.reasons)
 
 
-def test_a_ready_run_asks_once_its_playbook_is_removed(queue, merge):
-    merge({WIKI_VERSION: "wiki_version: 1.0.0"})
-    merge({WIKI_VERSION: "wiki_version: 1.1.0"})
-    assert runs(queue)[0].status == "ready"
+def test_a_new_host_keeps_where_its_change_started_when_it_leaves_and_comes_back(queue, merge):
+    added = {HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , wiki-03.example.com: ")}
+    first = merge({})
+    merge({**added, "requirements.yml": FILES["requirements.yml"].replace("1.0.0", "2.0.0")})
+    merge({HOSTS: FILES[HOSTS]})
+    merge(added)
+    [run] = [run for run in runs(queue) if "wiki-03.example.com" in run.hosts]
+    assert (run.base, run.status) == (first, "waiting")
 
-    merge(LEFT_WIKI["playbook"])
-    [held] = runs(queue)
-    assert (held.status, held.reasons) == ("waiting", (LEFT,))
+
+@pytest.mark.parametrize("at_once", [False, True])
+def test_a_rewrite_still_asks_after_its_playbook_is_removed(repo, settings, queue, merge, at_once):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten", **(LEFT_REPO["playbook"] if at_once else {})})
+    save(first)
+    assert check_merges(settings, queue)
+    if not at_once:
+        merge(LEFT_REPO["playbook"])
+    merge({DNS_BOOK: FILES[DNS_BOOK]})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert run.status == "waiting"
+    assert REWRITTEN in run.reasons
 
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])

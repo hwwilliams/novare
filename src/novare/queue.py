@@ -272,12 +272,11 @@ def _save_plan(db: sqlite3.Connection, commit: str) -> None:
 
 
 def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
-    """Keep the starting commit of a new host's pending or skipped change."""
+    """Keep the starting commit of a change that a new host never got."""
     return dict(
         db.execute(
             """SELECT host.value, runs.base FROM runs, json_each(runs.hosts) AS host
-               WHERE runs.status IN ('waiting', 'ready', 'running', 'failed', 'skipped')
-               AND NOT EXISTS (SELECT 1 FROM deployed WHERE deployed.host = host.value)
+               WHERE NOT EXISTS (SELECT 1 FROM deployed WHERE deployed.host = host.value)
                ORDER BY runs.id"""
         )
     )
@@ -338,16 +337,15 @@ class Queue:
         critical_hosts: Collection[str] = (),
         unchanged_hosts: Iterable[str] = (),
         held_hosts: Collection[str] = (),
-        gone_hosts: Collection[str] = (),
+        behind_hosts: Collection[str] = (),
         revision: int | None = None,
         ask_kept: str | None = None,
         left_hosts: Collection[str] = (),
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
 
-        An unchanged host counts as deployed at the commit and leaves its queued run, with two
-        exceptions. One in held_hosts keeps both its run and its deployed commit. One in gone_hosts
-        leaves its run and keeps its deployed commit.
+        An unchanged host leaves its queued run and counts as deployed at the commit. One in
+        held_hosts does neither. One in behind_hosts leaves its run but keeps its deployed commit.
         With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
         A queued run for a host in left_hosts, which this merge takes from every playbook, asks too.
         """
@@ -420,7 +418,7 @@ class Queue:
                 )
                 _save(db, _follow(db, planned, links))
 
-            db.executemany(DEPLOYED, ((host, commit) for host in unchanged - set(gone_hosts)))
+            db.executemany(DEPLOYED, ((host, commit) for host in unchanged - set(behind_hosts)))
             _save_plan(db, commit)
             return True
 
