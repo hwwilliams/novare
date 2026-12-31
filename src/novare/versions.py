@@ -35,7 +35,8 @@ VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
 # Only a value that starts like an image or a template. Others can go on after this line.
 IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).*?)\1\s*(?:\s+#.*)?$""", re.M)
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
-YAML_ALIAS = re.compile(r"(?<![^\s\[{,])\*[^\s,\[\]{}]")
+# Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
+YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 UNREADABLE = "<unreadable>"
 SUFFIXES = ("_version", "_tag", "_image")

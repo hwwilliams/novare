@@ -138,9 +138,17 @@ def test_compose_fallback_asks_about_images_written_elsewhere(plan, template):
     assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
 
 
-def test_compose_fallback_asks_when_a_yaml_alias_may_pick_the_image(plan):
+@pytest.mark.parametrize(
+    "services",
+    [
+        "services:\n  db:\n    ports: !reset []\n    <<: *db16\n",
+        'services: {"db":*db16}\nnetworks: !reset []\n',
+        "services: {'db' :*db16}\nnetworks: !reset []\n",
+    ],
+)
+def test_compose_fallback_asks_when_a_yaml_alias_may_pick_the_image(plan, services):
     anchors = "x-16: &db16\n  image: postgres:16\nx-17: &db17\n  image: postgres:17\n"
-    template = anchors + "services:\n  db:\n    ports: !reset []\n    <<: *db16\n"
+    template = anchors + services
     [run] = plan({COMPOSE: template.replace("*db16", "*db17")}, {COMPOSE: template})
     assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
 
@@ -150,6 +158,7 @@ def test_compose_fallback_asks_when_a_yaml_alias_may_pick_the_image(plan):
     [
         "services:\n  web:\n    ports: !reset []\n    image: example.com/web:1.2\n",
         "services:\n  web:\n    image: example.com/web:1.2\n---\nservices: {}\n",
+        'services:\n  web:\n    ports: !reset []\n    image: example.com/web:1.2\n    command: "ls a:*b"\n',
     ],
 )
 def test_compose_files_ansible_cannot_parse_are_compared_line_by_line(plan, template):
