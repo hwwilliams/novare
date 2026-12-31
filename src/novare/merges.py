@@ -82,6 +82,11 @@ def _why(output: str, address: str) -> str:
     return re.sub(r" after \d+ (?:ms|milliseconds)", "", reason)
 
 
+def shown_address(address: str) -> str:
+    """The repo's address as a fetch error shows it, with no password or token."""
+    return _why(address, address)
+
+
 def _rewritten(root: Path, commit: str) -> bool:
     """Whether the fetched branch no longer holds this commit."""
     return not run_git(
