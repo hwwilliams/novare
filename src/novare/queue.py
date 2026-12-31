@@ -297,11 +297,10 @@ def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
 
 def _failed_paths(db: sqlite3.Connection) -> dict[str, set[str]]:
     paths = defaultdict(set)
-    for host, path in db.execute(
-        """SELECT host, value FROM failures, runs, json_each(runs.paths)
-           WHERE runs.id = failed_id"""
-    ):
-        paths[host].add(path)
+    # Python unpacks the list. SQLite can't give back a name from Git that isn't UTF-8.
+    for host, stored in db.execute("SELECT host, paths FROM failures, runs WHERE runs.id = failed_id"):
+        for path in json.loads(stored):
+            paths[host].add(path)
     return dict(paths)
 
 
