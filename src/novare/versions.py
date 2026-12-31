@@ -9,12 +9,14 @@ from pathlib import Path
 
 from ansible.errors import AnsibleError
 from ansible.parsing.splitter import parse_kv
+from jinja2 import Environment, TemplateSyntaxError, nodes
 
 from novare.changes import (
     TEMPLATE,
     changed_keys,
     find_expressions,
     follow_aliases,
+    host_settings,
     inventory_variables,
     read_aliases,
     read_expressions,
@@ -42,6 +44,9 @@ YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 UNREADABLE = "<unreadable>"
 SUFFIXES = ("_version", "_tag", "_image")
+# Files that only set variables, so a change to one shows in the values themselves
+VALUE_FILES = re.compile(r"inventory/(?:group|host)_vars/|roles/[^/]+/(?:defaults|vars)/")
+JINJA = Environment()
 
 
 @dataclass(frozen=True, order=True)
@@ -174,7 +179,32 @@ def _image_variables(values, images):
     return names, databases, whole_images
 
 
-def _image_steps(paths, old, new) -> Iterator[VersionStep]:
+def _unfollowed(image: str, values: dict) -> bool:
+    """Whether an image uses something Novare has no value for, so a change to it might not show."""
+    todo, seen = [image], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, dict):
+            todo += value.values()
+        elif isinstance(value, list):
+            todo += value
+        elif isinstance(value, str):
+            if "$" in value:  # Docker Compose or a shell fills it in
+                return True
+            try:
+                used = {node.name for node in JINJA.parse(value).find_all(nodes.Name)}
+            except TemplateSyntaxError:  # Such as a block that goes on below an `image:` line
+                return True
+            for name in used - seen:
+                if not name.startswith("ansible_"):  # A fact about the host
+                    if name not in values:
+                        return True
+                    seen.add(name)
+                    todo.append(values[name])
+    return False
+
+
+def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
     changed = {
         (old[key], new[key])
         for key in old.keys() & new.keys()
@@ -187,6 +217,8 @@ def _image_steps(paths, old, new) -> Iterator[VersionStep]:
     )
     changed.update((image, "") for _, image in gone - added)
     changed.update(("", image) for _, image in added - gone)
+    # Novare can't tell what these are now, though their text is the same
+    changed.update((image, UNREADABLE) for image in unfollowed)
     for first, last in changed - {("", "")}:
         yield _step(_image(first or last)[0], first, last, image=True, removed=not last)
 
@@ -245,7 +277,15 @@ class Versions:
         for name in names & role_conflicts:
             errors.add(f"{name} has different values in the playbook's roles.")
 
-        steps = set(_image_steps(paths, *images))
+        unfollowed = set()
+        changed = changed_keys(*map(host_settings, values))
+        # A change to anything else can't reach an image without showing in its text or in a version
+        if changed - names or not all(map(VALUE_FILES.match, paths)):
+            known = {name: values[1][name] for name in values[0].keys() & values[1].keys()}
+            old_images, new_images = (set(side.values()) for side in images)
+            unfollowed = {image for image in old_images & new_images if _unfollowed(image, known)}
+
+        steps = set(_image_steps(paths, *images, unfollowed))
         for name in (names & changed_keys(*values)) - default_conflicts - role_conflicts:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             # A boolean rewritten as text reads the same here, but a template can tell them apart.

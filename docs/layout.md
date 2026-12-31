@@ -115,6 +115,8 @@ An `auto` host still asks for a major update, including a change to the second n
 
 Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables an image refers to, even through other variables.
 
+Novare can't follow every image. Examples are a loop's `item`, a variable that `set_fact` or a task's `vars` sets, `${TAG}` in a compose file, and a Jinja block that goes on below its `image:` line. A host with such an image asks when a merge changes a variable that Novare doesn't compare as a version. It also asks when a merge changes a file that does more than set variables, such as a task or a template.
+
 Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. The plan names an image without its tag, such as `example.com/web`. Put quotes around a name that holds `{{ }}`. Use `all` to lift a reason for every step on that host.
 
 ```yaml

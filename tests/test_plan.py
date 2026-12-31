@@ -240,6 +240,94 @@ def test_free_form_docker_container_image(plan):
     assert run.policy == "ask"
 
 
+def container(image, more=""):
+    return f"- docker_container: {{image: '{image}'}}\n{more}"
+
+
+LOOP = container("{{ item.image }}", "  loop: '{{ apps }}'")
+SET_FACT = "- set_fact: {app_image: 'postgres:16.4'}\n" + container("{{ app_image }}")
+TASK_VARS = container("{{ app_image }}", "  vars: {app_image: 'postgres:16.4'}")
+ENV = "roles/web/templates/env.j2"
+BLOCK = "services:\n  web:\n    image: {% if true %}\n      postgres:16.4\n      {% endif %}\n"
+BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
+
+
+@pytest.mark.parametrize(
+    ("baseline", "changes"),
+    [
+        (
+            {TASK: LOOP, GROUP: "apps: [{image: 'postgres:16.4'}]"},
+            {GROUP: "apps: [{image: 'postgres:17.0'}]"},
+        ),
+        ({TASK: SET_FACT}, {TASK: SET_FACT.replace("16.4", "17.0")}),
+        ({TASK: TASK_VARS}, {TASK: TASK_VARS.replace("16.4", "17.0")}),
+        (
+            {
+                TASK: container("{{ app_image }}"),
+                DEFAULTS: "app_image: 'postgres:{{ release }}'",
+                "roles/web/tasks/facts.yml": "- set_fact: {release: '16.4'}",
+            },
+            {"roles/web/tasks/facts.yml": "- set_fact: {release: '17.0'}"},
+        ),
+        ({COMPOSE: "services: {web: {image: 'postgres:${TAG}'}}", ENV: "TAG=16.4"}, {ENV: "TAG=17.0"}),
+        ({COMPOSE: BLOCK}, {COMPOSE: BLOCK.replace("16.4", "17.0")}),
+        (
+            {
+                TASK: container("postgres:{{ item }}"),
+                BOOK: "- {hosts: web, pre_tasks: [{include_role: {name: web}, loop: ['16.4']}]}",
+            },
+            {BOOK: "- {hosts: web, pre_tasks: [{include_role: {name: web}, loop: ['17.0']}]}"},
+        ),
+        (
+            {
+                TASK: container("{{ engine_image }}"),
+                BOOK: "- {hosts: web, roles: [example.engine, web]}",
+                "requirements.yml": "roles: [{name: example.engine, version: 1.0.0}]",
+            },
+            {"requirements.yml": "roles: [{name: example.engine, version: 1.1.0}]"},
+        ),
+        (
+            {TASK: container('postgres:{{ 17 if "beta" in group_names else 16 }}'), SOURCE: BETA},
+            {SOURCE: BETA.replace(f"{{{PEER}: }}", f"{{{WEB}: , {PEER}: }}")},
+        ),
+    ],
+    ids=[
+        "loop",
+        "set_fact",
+        "task vars",
+        "through a default",
+        "env",
+        "block",
+        "playbook",
+        "installed",
+        "group",
+    ],
+)
+def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
+    [run] = plan(changes, baseline)
+    assert run.policy == "ask"
+    assert any("versions can't be compared" in step.reasons for step in run.steps)
+
+
+@pytest.mark.parametrize(
+    ("task", "changes"),
+    [
+        # Everything it uses is known, through one variable and another
+        (container("{{ app_image }}"), {TASK: container("{{ app_image }}", "- debug: {msg: new}")}),
+        # Only a version that Novare compares changes
+        (LOOP + "\n- debug: {msg: '{{ web_version }}'}", {GROUP: "web_version: '1.3'"}),
+    ],
+)
+def test_images_do_not_ask_when_nothing_could_have_changed_them_unseen(plan, task, changes):
+    baseline = {
+        TASK: task,
+        DEFAULTS: "app_image: 'example.com/web:{{ web_version }}'",
+        GROUP: "web_version: '1.2'",
+    }
+    [run] = plan(changes, baseline)
+    assert run.policy == "auto"
+
+
 @pytest.mark.parametrize(
     ("image", "allowed", "policy"),
     [
