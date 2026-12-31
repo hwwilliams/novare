@@ -6,11 +6,10 @@ from functools import cache
 
 from novare.changes import Changes, inventory_variables, read_role, switch_reasons, target_hosts, with_roles
 from novare.repo import Repo, is_list_of, mappings
-from novare.versions import VERSION_REASONS, Versions, VersionStep
 
 DELEGATED = "another host"
 SERIAL = "This playbook uses serial and one of its runs needs approval."
-ALLOW_REASONS = VERSION_REASONS | {DELEGATED}
+ALLOW_REASONS = {DELEGATED}
 
 
 @dataclass(frozen=True)
@@ -18,7 +17,6 @@ class Run:
     playbook: str
     hosts: tuple[str, ...]
     reasons: tuple[str, ...]
-    steps: tuple[VersionStep, ...]
 
     @property
     def plan_reasons(self) -> tuple[str, ...]:
@@ -85,41 +83,28 @@ def _delegates(host, targets, policy):
 def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
     if not changes.playbooks:
         return ()
-    old_roles, roles = _roles(before), _roles(after)
-    versions = Versions(before, after, old_roles, roles)
+    roles = _roles(after)
     policy = cache(lambda name: _policy(before, after, name))
     runs = []
     for change in changes.playbooks:
-        old = _play_details(before, old_roles, change.playbook)
         new = _play_details(after, roles, change.playbook)
         serial = any(serial for _, _, _, serial in new)
         groups = defaultdict(list)
         for host in sorted(change.hosts):
             plays = [(names, targets) for hosts, names, targets, _ in new if host in hosts]
             used = set().union(*(names for names, _ in plays))
-            old_plays = [names for hosts, names, _, _ in old if host in hosts]
-            old_used = set().union(*old_plays)
             errors, allow = policy(host)
-            paths = {path for member, path, _ in change.impacts if member == host}
             reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}
-            roles_used = (old_used, used)
-            steps = versions.steps(
-                paths, host, change.playbook, roles_used, reasons, had_play=bool(old_plays)
-            )
-            for step in steps:
-                lifted = set(allow.get("all", [])) | set(allow.get(step.name, []))
-                reasons.update(f"{step.name}: {reason}" for reason in step.reasons if reason not in lifted)
             if DELEGATED not in allow.get("all", []):
                 targets = [target for _, targets in plays for target in targets]
                 targets.extend(target for role in used & roles.keys() for target in roles[role].delegates)
                 reasons.update(_delegates(host, targets, policy))
-            groups[bool(reasons) and not serial].append((host, reasons, steps))
+            groups[bool(reasons) and not serial].append((host, reasons))
         for batch in groups.values():
-            hosts, reasons, steps = zip(*batch, strict=True)
+            hosts, reasons = zip(*batch, strict=True)
             # Only a serial run mixes hosts with and without a reason. The latter wait for the former.
             if any(reasons) and not all(reasons):
                 reasons += ({SERIAL},)
             reasons = tuple(sorted(set().union(*reasons)))
-            steps = tuple(sorted(set().union(*steps)))
-            runs.append(Run(change.playbook, hosts, reasons, steps))
+            runs.append(Run(change.playbook, hosts, reasons))
     return tuple(runs)

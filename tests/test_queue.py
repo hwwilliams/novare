@@ -11,15 +11,14 @@ import pytest
 from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.queue import CRITICAL, PlannedRun, Queue, QueueError
-from novare.versions import VersionStep
 
 APP, WEB, DNS, API = ("app.example.com", "web.example.com", "dns.example.com", "api.example.com")
 SHARED = "roles/base/tasks/main.yml"
 
 
-def plan(*hosts, policy="auto", playbook="playbooks/app.yml", paths=(SHARED,), steps=()):
+def plan(*hosts, policy="auto", playbook="playbooks/app.yml", paths=(SHARED,)):
     reasons = ("The host's policy is ask.",) if policy == "ask" else ()
-    return PlannedRun(Run(playbook, hosts, reasons, steps), "base", paths)
+    return PlannedRun(Run(playbook, hosts, reasons), "base", paths)
 
 
 @pytest.fixture
@@ -262,13 +261,11 @@ def test_retry_and_skip(queue):
 
 
 def test_finish_records_deployed_commit_and_run_details(queue):
-    step = VersionStep("app_version", "1.0", "2.0", ("major version",))
-    queue.add_merge("first", [plan(APP, WEB, steps=(step,))])
+    queue.add_merge("first", [plan(APP, WEB)])
     run = queue.start_next()
-    assert (run.base, run.paths, run.steps, run.started_at, run.log_file) == (
+    assert (run.base, run.paths, run.started_at, run.log_file) == (
         "base",
         (SHARED,),
-        (step,),
         101,
         f"{run.id}.log",
     )
@@ -364,7 +361,7 @@ def test_merge_rolls_back_if_it_stops_partway(queue):
 def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
     for name in ("queue.db", "queue.db.lock"):  # Another user who can open the lock could take it
         assert queue.path.with_name(name).stat().st_mode & 0o777 == 0o600
-    for version, message in ((7, "queue"), (999, "newer Novare")):  # Version 7 saved no commit or time
+    for version, message in ((8, "queue"), (999, "newer Novare")):  # Version 8 also saved version changes
         with closing(sqlite3.connect(queue.path)) as db:
             db.execute(f"PRAGMA user_version = {version}")
         with pytest.raises(QueueError, match=message):

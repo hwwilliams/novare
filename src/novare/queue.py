@@ -13,9 +13,8 @@ from pathlib import Path
 from novare import NovareError
 from novare.changes import UntiedChange
 from novare.plan import Run
-from novare.versions import VersionStep
 
-VERSION = 8
+VERSION = 9
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -32,7 +31,7 @@ CREATE TABLE runs (
     id INTEGER PRIMARY KEY, position INTEGER, merge_id INTEGER NOT NULL REFERENCES merges,
     commit_id TEXT NOT NULL,
     base TEXT NOT NULL, playbook TEXT NOT NULL, hosts TEXT NOT NULL, critical_hosts TEXT NOT NULL,
-    reasons TEXT NOT NULL, steps TEXT NOT NULL, paths TEXT NOT NULL,
+    reasons TEXT NOT NULL, paths TEXT NOT NULL,
     status TEXT NOT NULL
         CHECK (status IN ('waiting', 'ready', 'running', 'done', 'failed', 'skipped', 'replaced')),
     follows INTEGER REFERENCES runs,
@@ -171,10 +170,6 @@ def _run(row: sqlite3.Row) -> QueuedRun:
     fields["commit"] = fields.pop("commit_id")
     for name in ("hosts", "critical_hosts", "reasons", "paths"):
         fields[name] = tuple(json.loads(fields[name]))
-    fields["steps"] = tuple(
-        VersionStep(step["name"], step["old"], step["new"], tuple(step["reasons"]))
-        for step in json.loads(fields["steps"])
-    )
     return QueuedRun(**fields)
 
 
@@ -183,7 +178,7 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
     del fields["id"]
     fields["commit_id"] = fields.pop("commit")
     fields["position"] = position
-    for name in ("hosts", "critical_hosts", "reasons", "steps", "paths"):
+    for name in ("hosts", "critical_hosts", "reasons", "paths"):
         fields[name] = json.dumps(fields[name])
     columns = ", ".join(fields)
     placeholders = ", ".join("?" for _ in fields)

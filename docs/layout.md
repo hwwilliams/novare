@@ -128,20 +128,10 @@ This is Ansible's default order, and Novare always uses it. If your `ansible.cfg
 
 Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
 
-An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role or playbook loses an image, or the versions can't be compared. A host also asks when `requirements.yml` points an installed role at another address, even if the version stays the same.
-
-Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables that an image, or a `_version` or `_tag` variable, refers to, even through other variables. It can't follow a name that's only put together while Ansible runs, such as `vars['release_' ~ site]`. The plan prints a variable's value when its name ends in `_version`, `_tag` or `_image`, or an image names it. Such a value still shows as `<hidden>` if it's more than a version or part of an image, such as a list of settings written as text. For a variable that Novare reaches only through another one, the plan prints only a version with a dot, such as `1.4`. This keeps a password that sits beside an image out of the plan.
-
-Novare can't follow every image. Examples are a loop's `item`, a whole container passed as one variable, a variable that `set_fact`, `register` or a task's `vars` sets, `${TAG}` in a compose file, and a Jinja block that goes on below its `image:` line. A host with such an image asks when a merge changes a variable that Novare doesn't compare as a version, or one it compares only because a `_version` or `_tag` variable uses it. It also asks when a merge changes a file that does more than set variables, such as a task or a template, or when two of its roles disagree on a variable. Novare can't tell which database such an image holds, though. So a minor database update through a variable such as `pg_version` runs without approval when the image that uses it sits in a list or a container kept in a variable.
-
-Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. The plan names an image without its tag, such as `example.com/web`. Put quotes around a name that holds `{{ }}`. Use `all` to lift a reason for every step on that host.
-
-```yaml
-novare_allow: {all: [major version], app_version: [database]}
-```
+Novare doesn't read what a change does. On an `auto` host, a major update or a database upgrade deploys as soon as you merge it. Read a change before you merge it, or set the host to `ask`.
 
 Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 
-An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask. A host that waits for this reason keeps waiting until you approve or skip its run, even after the other host has deployed or no longer needs approval.
+An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy. With `serial`, one host that needs approval makes the whole run ask. A host that waits for this reason keeps waiting until you approve or skip its run, even after the other host has deployed or no longer needs approval.
 
 Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy`. An invalid value counts as critical.

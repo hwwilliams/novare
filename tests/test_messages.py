@@ -220,7 +220,7 @@ def test_a_result_that_cannot_be_saved_is_reported_and_run_again(
 ):
     second = plan_change()
     if unrecorded:  # A message that goes out, and that the queue then can't record
-        waiting = Run("playbooks/dns.yml", ("dns-01.example.com",), ("The host's policy is ask.",), ())
+        waiting = Run("playbooks/dns.yml", ("dns-01.example.com",), ("The host's policy is ask.",))
         queue.add_merge(second, [PlannedRun(waiting, second, ())])
     now, ran, full_until = [0], [], 1200
     connect, mark_sent = queue_module._connect, Queue.mark_sent

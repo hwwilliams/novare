@@ -164,7 +164,7 @@ def _plan(
     }
     candidates = _ask(candidates, reverted, REVERTED)
     for host in sorted((failed_paths.keys() & targets.keys()) - reached):
-        candidates.append((Run(targets[host], (host,), (REVERTED,), ()), bases.get(host, planned)))
+        candidates.append((Run(targets[host], (host,), (REVERTED,)), bases.get(host, planned)))
         paths[host].update(failed_paths[host])
 
     # Such a run may have deployed a newer commit than the one recorded, so any plan could be a downgrade.
@@ -210,7 +210,7 @@ def _plan(
                 # Not knowing how it ended is no reason to replace the repeat of an interrupted run.
                 # While the new plan asks anyway, nor is a SERIAL or LEFT that only the queued run has.
                 spare = {UNKNOWN_END, SERIAL, LEFT} if new else {UNKNOWN_END}
-                same = (run.playbook, run.steps) == (old.playbook, old.steps)
+                same = run.playbook == old.playbook
                 if same and new - queued <= {UNKNOWN_END} and queued - new <= spare:
                     keep.add(host)
 
