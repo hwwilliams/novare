@@ -984,6 +984,13 @@ def _include(extra="", task=""):
     return _tasks_of_web(f"{{include_role: {{name: web{extra}}}{task}}}")
 
 
+def _applied_calls(applied):
+    call = "{{include_role: {{name: web, tasks_from: {}{}}}}}"
+    given = ", apply: {remote_user: root}"
+    return _tasks_of_web(*(call.format(each, given if each == applied else "") for each in ("one", "two")))
+
+
+DEEP = "roles/login/meta/main.yml"
 FILLED = "dependencies: [{{role: login, remote_user: '{{{{ login_name }}}}', {}}}]"
 
 
@@ -1026,6 +1033,18 @@ def _calls(one, two):
             {META: FILLED.format("vars: {login_name: root}")},
             {META: FILLED.format("vars: {login_name: a}")},
         ),
+        ({BOOK: _applied_calls("two")}, {BOOK: _applied_calls("one")}),
+        (
+            {META: "dependencies: [{role: login, login_name: root}]"},
+            {
+                META: "dependencies: [{role: login, login_name: a}]",
+                DEEP: "dependencies: [{role: other, remote_user: '{{ login_name }}'}]",
+            },
+        ),
+        (
+            {BOOK: "- {hosts: web, roles: [web, {role: other, remote_user: root}]}"},
+            {BOOK: "- {hosts: web, roles: [web]}"},
+        ),
     ],
     ids=[
         "dependency moves to another parent",
@@ -1038,6 +1057,9 @@ def _calls(one, two):
         "two calls swap",
         "dependency parameter",
         "dependency vars",
+        "two applied calls swap",
+        "parameter from higher up",
+        "a new role with its own",
     ],
 )
 def test_a_role_that_runs_with_other_keywords_is_unsure(plan, changes, baseline):
