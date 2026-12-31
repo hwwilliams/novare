@@ -9,6 +9,7 @@ from novare.repo import Repo, is_list_of, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
 DELEGATED = "another host"
+SERIAL = "This playbook uses serial and one of its runs needs approval."
 ALLOW_REASONS = VERSION_REASONS | {DELEGATED}
 
 
@@ -115,6 +116,9 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             groups[bool(reasons) and not serial].append((host, reasons, steps))
         for batch in groups.values():
             hosts, reasons, steps = zip(*batch, strict=True)
+            # Only a serial run mixes hosts with and without a reason. The latter wait for the former.
+            if any(reasons) and not all(reasons):
+                reasons += ({SERIAL},)
             reasons = tuple(sorted(set().union(*reasons)))
             steps = tuple(sorted(set().union(*steps)))
             runs.append(Run(change.playbook, hosts, reasons, steps))
