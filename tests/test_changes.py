@@ -492,3 +492,94 @@ def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
 def test_openers_before_one_closer_are_not_copied_once_each():
     text = "{{ " * 1000 + "port }}"
     assert sum(map(len, find_expressions(text))) < 2 * len(text)
+
+
+SPECIAL = "inventory/group_vars/special.yml"
+ALL = "inventory/group_vars/all.yml"
+ASKS = {"An Ansible setting changed."}
+JOINED = f"{INVENTORY}\nspecial: {{hosts: {{{WEB}: }}}}"
+
+
+@pytest.mark.parametrize("joins", [True, False])
+@pytest.mark.parametrize(
+    "files",
+    [
+        {SPECIAL: "ansible_port: 2222"},
+        {SPECIAL: VAULT + "61"},
+        {ALL: "ansible_port: '{{ 2222 if \"special\" in group_names else 22 }}'"},
+        {ALL: "ansible_host: \"{{ groups['special'] | default(['a']) | first }}\""},
+        {ALL: "ansible_user: '{{ ansible_play_name }}'"},
+        {ALL: '''ansible_port: "{{ query('inventory_hostnames', 'special') | length }}"'''},
+        {ALL: "ansible_user: '{{ login_user }}'", "roles/web/defaults/main.yml": "login_user: example"},
+        {ALL: "ansible_user: '{{ ansible_login }}'", "roles/web/defaults/main.yml": "ansible_login: a"},
+        {ALL: "ansible_user: example", "roles/web/vars/main.yml": "ansible_user: other"},
+        {ALL: "ansible_user: '{{ external_login }}'", BOOK: "- {hosts: web, roles: [web, example.external]}"},
+        # `special` replaces what the encrypted file may set
+        {f"{ALL[:-4]}/vault.yml": VAULT + "61", SPECIAL: "ansible_user: example"},
+    ],
+    ids=[
+        "group file",
+        "encrypted group file",
+        "group_names",
+        "groups",
+        "play name",
+        "inventory lookup",
+        "role default",
+        "role default named ansible_",
+        "role vars",
+        "installed role",
+        "over an encrypted file",
+    ],
+)
+def test_joining_or_leaving_a_group_can_change_the_connection(plan, files, joins):
+    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
+    [run] = plan({SOURCE: new}, {**files, SOURCE: old}).playbooks
+    assert (run.hosts, run.reasons) == ({WEB}, ASKS)
+
+
+@pytest.mark.parametrize("joins", [True, False])
+@pytest.mark.parametrize(
+    "files",
+    [
+        {ALL: "ansible_user: '{{ login }}'\nlogin: example", SPECIAL: "ansible_user: '{{ login }}'"},
+        {f"{ALL[:-4]}/vault.yml": VAULT + "61", SPECIAL: "web_port: 81"},
+    ],
+    ids=["same value", "beside an encrypted file"],
+)
+def test_a_move_that_keeps_the_connection_settings_is_sure(plan, files, joins):
+    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
+    [run] = plan({SOURCE: new}, {**files, SOURCE: old}).playbooks
+    assert (run.hosts, run.reasons) == ({WEB}, set())
+
+
+@pytest.mark.parametrize(("port", "reasons"), [("ansible_port: 2222", ASKS), ("web_port: 81", set())])
+def test_a_group_priority_asks_when_it_changes_the_connection(plan, port, reasons):
+    extra = "inventory/extra.yml"
+    baseline = {
+        SOURCE: JOINED,
+        SPECIAL: port,
+        GROUP: port.replace("2222", "22").replace("81", "80"),
+        extra: "special: {vars: {ansible_group_priority: 1}}",
+    }
+    # `special` sorts before `web`, so it wins only with a higher priority
+    [run] = plan({extra: "special: {vars: {ansible_group_priority: 2}}"}, baseline).playbooks
+    assert run.reasons == reasons
+
+
+def test_a_priority_can_let_an_encrypted_file_win(plan):
+    extra = "inventory/extra.yml"
+    baseline = {
+        SOURCE: JOINED,
+        SPECIAL: VAULT + "61",
+        GROUP: "ansible_port: 22",
+        extra: "special: {vars: {ansible_group_priority: 1}}",
+    }
+    [run] = plan({extra: "special: {vars: {ansible_group_priority: 2}}"}, baseline).playbooks
+    assert run.reasons == ASKS
+
+
+def test_a_play_for_localhost_outlives_its_inventory_entry(plan):
+    # Ansible connects to a localhost that isn't listed in its own way
+    listed = f"{INVENTORY}\nlocal: {{hosts: {{localhost: }}}}"
+    [run] = plan({SOURCE: INVENTORY}, {SOURCE: listed, BOOK: "- {hosts: localhost, roles: [web]}"}).playbooks
+    assert (run.hosts, run.reasons) == ({"localhost"}, ASKS)
