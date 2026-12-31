@@ -21,6 +21,7 @@ from novare.changes import (
     inventory_variables,
     read_aliases,
     read_expressions,
+    word_aliases,
 )
 from novare.repo import CannotRead, Repo, mappings
 
@@ -230,9 +231,12 @@ def _image_variables(values, images):
         if (alias := IMAGE_ALIAS.fullmatch(_literal(value)))
     ]
     versions = {name for name in values if name.endswith(("_version", "_tag"))}
+    # A lookup through `vars` or `hostvars` has the name in quotes or after a dot
+    words = dict(word_aliases(values))
+    by_name = [(name, words[name] if reads & {"vars", "hostvars"} else reads) for name, reads in aliases]
     # Kept apart from `names`, so a host with an image Novare can't follow still asks when these change
-    behind = follow_aliases(versions, aliases) - names
-    databases.update(follow_aliases({name for name in versions if DATABASES.search(name)}, aliases))
+    behind = follow_aliases(versions, by_name) - names
+    databases.update(follow_aliases({name for name in versions if DATABASES.search(name)}, by_name))
     return names, behind, databases, whole_images, follow_aliases(printable, same)
 
 

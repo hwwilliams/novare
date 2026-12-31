@@ -672,6 +672,33 @@ def test_a_version_taken_from_another_variable_is_compared(plan, variables, old,
 
 
 @pytest.mark.parametrize(
+    ("name", "expression", "reasons"),
+    [
+        ("app_version", "vars['release']", ("major version",)),
+        ("app_version", "lookup('vars', 'release')", ("major version",)),
+        ("app_version", "vars.release", ("major version",)),
+        ("postgres_version", "hostvars[inventory_hostname].release", ("database", "major version")),
+    ],
+)
+def test_a_version_looked_up_by_name_is_compared(plan, name, expression, reasons):
+    defaults = f"{name}: \"{{{{ {expression} }}}}\"\nrelease: '1.0'"
+    [run] = plan(
+        {DEFAULTS: defaults.replace("1.0", "2.0")},
+        {TASK: f"- debug: {{msg: '{{{{ {name} }}}}'}}", DEFAULTS: defaults},
+    )
+    assert run.steps == (VersionStep("release", "1.0", "2.0", reasons),)
+
+
+def test_a_quoted_word_in_a_version_is_not_a_name_it_uses(plan):
+    group = "app_version: '{{ release | default(\"edge\") }}'\nrelease: '1.0'\nedge: one"
+    [run] = plan(
+        {GROUP: group.replace("one", "two")},
+        {TASK: "- debug: {msg: '{{ app_version }} {{ edge }}'}", GROUP: group},
+    )
+    assert run.steps == ()
+
+
+@pytest.mark.parametrize(
     "version",
     [
         "{{ release }}",
