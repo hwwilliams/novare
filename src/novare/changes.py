@@ -16,6 +16,10 @@ from novare.check import block_tasks, module_name, role_entries, role_name, task
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
+# A nested mapping can hold a `}}`, so this one ends at the last `}}` before the next template
+LONGEST = re.compile(r"{{(?:(?!{{|{%).)*}}", re.DOTALL)
+# A template that sets its own markers hides its expressions from the patterns above
+OWN_MARKERS = re.compile(r"(?:variable|block)_start_string|line_statement_prefix")
 VARS_LOOKUP = re.compile(
     r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)"""
 )
@@ -404,10 +408,13 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
     if isinstance(value, str):
         if bare:
             yield value
+        if OWN_MARKERS.search(value):
+            yield "vars, hostvars"  # So it may read anything
         # Also inside another one's quotes or a condition's, where Ansible still fills it in
         for template in TEMPLATE.findall(value):
             yield template
             yield from TEMPLATE.findall(template[2:])
+        yield from LONGEST.findall(value)
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from find_expressions(key)
@@ -423,7 +430,8 @@ def read_expressions(expressions: Iterable[str]) -> set[str]:
     for expression in expressions:
         if VARS_LOOKUP.search(expression):
             names.add("vars")
-        unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
+        # Stepping over an escaped quote outside quotes keeps a long run of them from being slow
+        unquoted = re.sub(r"""\\.|(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         found = re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted)
         if "hostvars" in found:  # A setting read through it is named after a dot or in quotes
             found = re.findall(r"[^\W\d]\w*", expression)

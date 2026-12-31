@@ -512,9 +512,14 @@ def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
     assert read_expressions(["'" + "\\" * 10_000 + " port"]) == {"port"}
 
 
+def test_many_escaped_quotes_without_a_closer_are_read_quickly():
+    # Each would otherwise start a search to the end of the text for its closer
+    assert read_expressions(['\\"' * 100_000 + " port"]) == {"port"}
+
+
 def test_openers_before_one_closer_are_not_copied_once_each():
     text = "{{ " * 1000 + "port }}"
-    assert sum(map(len, find_expressions(text))) < 2 * len(text)
+    assert sum(map(len, find_expressions(text))) < 3 * len(text)
 
 
 def test_a_value_that_a_roles_ansible_setting_uses_reaches_every_host_in_the_group(plan):
@@ -557,3 +562,20 @@ def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(pla
     result = plan({SOURCE: REORDERED})
     assert not result.playbooks
     assert [item.path for item in result.untied] == [SOURCE]
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        ("templates/a.j2", "{{ {'log': {'max': '10m'}} | combine(extra) }}"),
+        ("templates/a.j2", "{{ '}}' ~ extra }}"),
+        ("tasks/main.yml", "- {debug: , when: \"'{{ {'a': {'b': 1}} | combine(extra) }}' != ''\"}"),
+        ("templates/a.j2", "#jinja2: variable_start_string: '[[', variable_end_string: ']]'\n[[ extra ]]"),
+        ("templates/a.j2", "#jinja2: line_statement_prefix: '%%'\n%% for item in extra\n%% endfor"),
+        ("tasks/main.yml", "- template: {src: a, dest: b, variable_start_string: '[['}"),
+    ],
+    ids=["nested mapping", "quoted braces", "in a condition", "own markers", "line prefix", "task markers"],
+)
+def test_a_template_that_hides_a_variable_still_reads_it(plan, file, text):
+    result = plan({GROUP: "extra: 1"}, {f"roles/web/{file}": text})
+    assert [run.playbook for run in result.playbooks] == [BOOK]
