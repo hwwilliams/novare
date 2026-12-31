@@ -36,13 +36,13 @@ git grep -n novare_policy
 
 The search prints nothing when your repo never sets one.
 
-Then set your first host to `ask` in `inventory/host_vars/web-01.example.com/novare.yml`:
+Then set your first host to `ask` with this line:
 
 ```yaml
 novare_policy: ask
 ```
 
-If the host already has a file such as `inventory/host_vars/web-01.example.com.yml`, add the line to that file instead. Ansible stops reading it once a folder of the same name exists.
+If `inventory/host_vars/` already holds a file for the host, such as `web-01.example.com.yml`, add the line to that file. A folder of the same name would make Ansible stop reading it. Otherwise, save the line as `inventory/host_vars/web-01.example.com/novare.yml`.
 
 Commit this to `main` and push it:
 
@@ -68,7 +68,6 @@ check_every = 10
 ```
 
 - Use an SSH address or a local path for a private repo, because Novare doesn't use Git's credential helpers. With a local path such as `~/ansible`, a commit on `main` counts as a merge without a push.
-- Novare keeps everything it makes in the `data` folder.
 - `check_every = 10` looks for a new merge every 10 seconds instead of every 60.
 - If your repo has Ansible Vault values, add `vault_password_file` with the path to the password file, such as `"~/.vault-pass"`.
 
@@ -198,6 +197,8 @@ Read why with `novare log 1`. After you repair the host or your SSH setup, `nova
 
 ## Stop Novare
 
+**Stopping during a run can leave the host half deployed,** and the next start runs it once more without asking. Pause first:
+
 ```sh
 cd ~/novare-try
 novare pause
@@ -211,17 +212,17 @@ If it also says that a run is still running, wait until `novare status` no longe
 
 The queue stays paused until you run `novare resume`. Without the pause, the next start runs whatever is ready, including `auto` runs for merges made while Novare was stopped.
 
-**Stopping during a run can leave the host half deployed.** At the next start, Novare marks that run failed and runs it once more without asking. To prevent that, run `novare pause` before you start `novare serve` again. Then drop the repeated run with `novare skip` and its number from `novare status`.
+If you did stop during a run, Novare marks it failed at the next start and queues it again. Run `novare pause` before that start, then drop the run with `novare skip` and its number from `novare status`.
 
 ## Remove it
 
-Stop Novare first. Then delete the command, the copy of the source and the folder with your settings and data:
+Stop Novare first. The data folder holds a copy of your repo, the queue, the output of recent runs, and the roles and collections that Novare installed. A run's output can hold anything your playbooks print. Without the folder, a new start counts the newest commit as deployed again, so Novare forgets changes it never deployed.
+
+To delete the command, the copy of the source and the folder with your settings and data:
 
 ```sh
 uv tool uninstall novare
 rm -rf ~/novare ~/novare-try
 ```
-
-The data folder holds a copy of your repo, the queue, the output of recent runs, and the roles and collections that Novare installed. A run's output can hold anything your playbooks print. Without the folder, a new start counts the newest commit as deployed again, so Novare forgets changes it never deployed.
 
 Your hosts stay as the runs left them. `try_novare` and `novare_policy` stay in your repo until you remove them. The `try-novare` branch is already merged, so `git branch -d try-novare` in `~/ansible` deletes it.
