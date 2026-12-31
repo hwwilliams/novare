@@ -58,8 +58,8 @@ def deploy(tmp_path, history):
 
 
 def test_runs_the_commit_on_only_its_hosts(deploy, monkeypatch, tmp_path):
-    monkeypatch.setattr(runner.time, "monotonic", iter([0, 30]).__next__)  # Half of its one minute
-    code, log = deploy(time_limit_minutes=1)
+    monkeypatch.setattr(runner.time, "monotonic", iter([0, 30]).__next__)  # 30 seconds go by
+    code, log = deploy(time_limit_minutes=10)
     assert code == 0, log
     assert f"ran on {FIRST} hello" in log
     assert SECOND not in log

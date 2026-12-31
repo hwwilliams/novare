@@ -380,6 +380,19 @@ def test_a_critical_repair_can_pass_an_older_repair_of_the_same_change(queue):
     assert queue.start_next().hosts == (WEB,)
 
 
+def test_a_critical_repair_does_not_wait_for_a_repair_it_holds(queue):
+    queue.add_merge(
+        "first", [plan(APP, paths=("a.yml",)), plan(WEB, paths=("b.yml",))], critical_hosts=(WEB,)
+    )
+    queue.finish(queue.start_next().id, 1)
+    queue.finish(queue.start_next().id, 1)
+    # The repairs share a change, and only one of them is for the critical failure
+    queue.add_merge("fix", [plan(APP), plan(WEB)])
+    web = queue.snapshot().opened[1].run
+    queue.approve(web.id, "operator")
+    assert queue.start_next().id == web.id
+
+
 def test_split_repair_gets_only_its_own_failure_links_and_reasons(queue):
     queue.add_merge("first", [plan(APP)], critical_hosts=(APP,))
     queue.finish(queue.start_next().id, 1)
