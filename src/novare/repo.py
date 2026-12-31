@@ -167,18 +167,20 @@ class Repo:
         """The roles in requirements.yml by name, and its collections."""
         if not (self.root / "requirements.yml").is_file():
             return {}, []
-        content = self.load("requirements.yml") or {}
-        if not isinstance(content, dict):
-            content = {"roles": content}  # An older form of the file is a list of roles
-        listed = content.get("roles") or []
-        if not is_list_of((str, dict), listed):
-            raise CannotRead("requirements.yml", "doesn't hold a list of roles")
         try:
+            content = self.load("requirements.yml") or {}
+            if not isinstance(content, dict):
+                content = {"roles": content}  # An older form of the file is a list of roles
+            listed = content.get("roles") or []
+            if not is_list_of((str, dict), listed):
+                raise CannotRead("requirements.yml", "doesn't hold a list of roles")
             roles = [RoleRequirement.role_yaml_parse(e.copy() if isinstance(e, dict) else e) for e in listed]
             names = [role["name"] for role in roles]
             if len(set(names)) < len(names):
                 raise CannotRead("requirements.yml", "lists the same role twice")
             return {role["name"]: role for role in roles}, content.get("collections") or []
+        except ReferenceError as err:  # What looking at an encrypted value raises, as it tries to decrypt it
+            raise CannotRead("requirements.yml", "has an encrypted value that Novare has to read") from err
         except (AnsibleError, KeyError, TypeError, AttributeError) as err:
             raise CannotRead("requirements.yml", f"has a role that can't be read: {_reason(err)}") from err
 
