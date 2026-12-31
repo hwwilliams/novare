@@ -460,6 +460,44 @@ def test_a_skipped_change_waits_for_a_merge_that_reaches_its_host(remote):
         assert queue.snapshot().deployed[DNS] == queue.snapshot().planned
 
 
+@pytest.mark.parametrize("then", ["restore", "unrelated merge", "revert"])
+def test_a_skipped_change_is_remembered_while_no_playbook_reaches_its_host(remote, then):
+    root, save, settings, queue = remote
+    book = root / "playbooks/dns.yml"
+    present = book.read_text()
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "setting: skipped"})
+        tip = save(first)
+        check_merges(settings, queue)
+        [run] = runs(queue)
+        queue.skip(run.id)
+
+        book.unlink()
+        tip = save(tip)
+        check_merges(settings, queue)
+        if then == "unrelated merge":
+            put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
+            tip = save(tip)
+            check_merges(settings, queue)
+        elif then == "revert":
+            (root / DNS_VARS).unlink()
+            tip = save(tip)
+            check_merges(settings, queue)
+        book.write_text(present)
+        save(tip)
+        check_merges(settings, queue)
+    dns = [run for run in runs(queue) if DNS in run.hosts]
+    if then == "revert":
+        assert not dns
+        assert queue.snapshot().deployed[DNS] == queue.snapshot().planned
+    else:
+        [run] = dns
+        assert (run.base, run.status) == (first, "waiting")
+        assert SKIPPED in run.reasons
+
+
 def test_a_failed_host_that_was_removed_does_not_stop_other_merges(remote):
     root, save, settings, queue = remote
     first = save()
