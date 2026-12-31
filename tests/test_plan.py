@@ -256,6 +256,7 @@ def container(image, more=""):
 LOOP = container("{{ item.image }}", "  loop: '{{ apps }}'")
 SET_FACT = "- set_fact: {app_image: 'postgres:16.4'}\n" + container("{{ app_image }}")
 TASK_VARS = container("{{ app_image }}", "  vars: {app_image: 'postgres:16.4'}")
+SET_WORDS = SET_FACT.replace("{app_image: 'postgres:16.4'}", "app_image=postgres:16.4")
 ENV = "roles/web/templates/env.j2"
 BLOCK = "services:\n  web:\n    image: {% if true %}\n      postgres:16.4\n      {% endif %}\n"
 BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
@@ -263,6 +264,28 @@ APPS = "roles/apps/tasks/main.yml"
 BASE_DEFAULTS = "roles/base/defaults/main.yml"
 FACT = "roles/web/templates/web.fact.j2"
 REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
+APP_DEFAULT = "app_image: 'postgres:16.4'"
+# A whole container as one variable, from a loop and under `args:`
+CONTAINERS = "- docker_container: '{{ item }}'\n  loop: '{{ containers }}'"
+CONTAINER_ARGS = "- docker_container:\n  args: '{{ item }}'\n  loop: '{{ containers }}'"
+CONTAINER_LIST = "containers: [{name: db, image: 'postgres:16.4'}]"
+NEWER_LIST = CONTAINER_LIST.replace("16.4", "17.0")
+REGISTERED = "- command: cat /etc/tag\n  register: app_image\n" + container("{{ app_image.stdout }}")
+# Other ways to set a name over the role's default
+ACTION = "- action: set_fact app_image=postgres:16.4\n" + container("{{ app_image }}")
+LOCAL_ACTION = "- local_action: {module: set_fact, app_image: 'postgres:16.4'}\n" + container(
+    "{{ app_image }}"
+)
+ACTION_CONTAINER = (
+    "- action: community.docker.docker_container\n  args: '{{ item }}'\n  loop: '{{ containers }}'"
+)
+LOOP_VAR = container("{{ app_image }}", "  loop: ['postgres:16.4']\n  loop_control: {loop_var: app_image}")
+FACTS = "- set_fact: '{{ facts }}'\n" + container("{{ app_image }}")
+FACT_KEY = "- set_fact: {'{{ app }}_image': 'postgres:16.4'}\n" + container("{{ app_image }}")
+ANSIBLE_NAME = "- set_fact: {ansible_app_image: 'postgres:16.4'}\n" + container("{{ ansible_app_image }}")
+META = "roles/web/meta/main.yml"
+PARAMETER = "dependencies: [{role: base, app_image: 'postgres:16.4'}]"
+SHARED = "release: '16.4'\napps: [{image: 'postgres:{{ release }}'}]\nweb: {r: '{{ release }}'}"
 
 
 @pytest.mark.parametrize(
@@ -324,6 +347,47 @@ REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
             {TASK: container("example.com/web:{{ ansible_local.web.tag }}"), FACT: "tag=1.0"},
             {FACT: "tag=2.0"},
         ),
+        ({TASK: CONTAINERS, GROUP: CONTAINER_LIST}, {GROUP: NEWER_LIST}),
+        ({TASK: CONTAINER_ARGS, GROUP: CONTAINER_LIST}, {GROUP: NEWER_LIST}),
+        (
+            {TASK: "- docker_container: '{{ web }}'", DEFAULTS: "web: {image: 'postgres:16.4'}"},
+            {DEFAULTS: "web: {image: 'postgres:17.0'}"},
+        ),
+        # A name that a task sets hides the value the role's defaults give it
+        ({TASK: SET_FACT, DEFAULTS: APP_DEFAULT}, {TASK: SET_FACT.replace("16.4", "17.0")}),
+        ({TASK: SET_WORDS, DEFAULTS: APP_DEFAULT}, {TASK: SET_WORDS.replace("16.4", "17.0")}),
+        ({TASK: TASK_VARS, DEFAULTS: APP_DEFAULT}, {TASK: TASK_VARS.replace("16.4", "17.0")}),
+        (
+            {TASK: REGISTERED, DEFAULTS: APP_DEFAULT},
+            {TASK: REGISTERED.replace("/etc/tag", "/etc/next-tag")},
+        ),
+        # The merge takes the override away, so the default applies again
+        ({TASK: SET_FACT, DEFAULTS: APP_DEFAULT}, {TASK: container("{{ app_image }}")}),
+        ({TASK: ACTION, DEFAULTS: APP_DEFAULT}, {TASK: ACTION.replace("16.4", "17.0")}),
+        ({TASK: LOCAL_ACTION, DEFAULTS: APP_DEFAULT}, {TASK: LOCAL_ACTION.replace("16.4", "17.0")}),
+        ({TASK: ACTION_CONTAINER, GROUP: CONTAINER_LIST}, {GROUP: NEWER_LIST}),
+        ({TASK: LOOP_VAR, DEFAULTS: APP_DEFAULT}, {TASK: LOOP_VAR.replace("16.4", "17.0")}),
+        (
+            {TASK: FACTS, DEFAULTS: APP_DEFAULT, GROUP: "facts: {app_image: 'postgres:16.4'}"},
+            {GROUP: "facts: {app_image: 'postgres:17.0'}"},
+        ),
+        ({TASK: FACT_KEY, DEFAULTS: APP_DEFAULT}, {TASK: FACT_KEY.replace("16.4", "17.0")}),
+        (
+            {TASK: ANSIBLE_NAME, DEFAULTS: "ansible_app_image: 'postgres:16.4'"},
+            {TASK: ANSIBLE_NAME.replace("16.4", "17.0")},
+        ),
+        (
+            {TASK: container("{{ app_image }}"), DEFAULTS: APP_DEFAULT, META: PARAMETER},
+            {META: PARAMETER.replace("16.4", "17.0")},
+        ),
+        # A whole container shares a variable with an image that's followed less well
+        (
+            {
+                TASK: LOOP + "\n- docker_container: '{{ web }}'",
+                GROUP: SHARED,
+            },
+            {GROUP: SHARED.replace("16.4", "16.5")},
+        ),
     ],
     ids=[
         "loop",
@@ -339,6 +403,23 @@ REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
         "new role",
         "role clash",
         "local fact",
+        "whole container",
+        "container args",
+        "known container",
+        "set_fact over a default",
+        "set_fact words",
+        "task vars over a default",
+        "register",
+        "override removed",
+        "action",
+        "local_action",
+        "action container",
+        "loop_var",
+        "templated set_fact",
+        "templated name",
+        "ansible name",
+        "dependency parameter",
+        "shared with a container",
     ],
 )
 def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
@@ -354,6 +435,20 @@ def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
     assert run.steps == (VersionStep("postgres", image, image, ("database", "versions can't be compared")),)
 
 
+def test_a_whole_container_puts_none_of_its_values_in_the_plan(plan):
+    group = "db_password: one\nweb: {env: {PASSWORD: '{{ db_password }}'}}"
+    baseline = {TASK: "- docker_container: '{{ web }}'", GROUP: group}
+    [run] = plan({GROUP: group.replace("one", "two")}, baseline)
+    assert run.steps == (VersionStep("{{ web }}", "{{ web }}", "{{ web }}", ("versions can't be compared",)),)
+
+
+def test_args_beside_an_image_are_not_a_whole_container(plan):
+    task = "- docker_container: {image: 'example.com/web:1.2'}\n  args: '{{ options }}'"
+    baseline = {TASK: task, GROUP: "options: {memory: 1g}"}
+    [run] = plan({GROUP: "options: {memory: 2g}"}, baseline)
+    assert run.policy == "auto"
+
+
 @pytest.mark.parametrize(
     ("task", "changes"),
     [
@@ -361,6 +456,11 @@ def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
         (container("{{ app_image }}"), {TASK: container("{{ app_image }}", "- debug: {msg: new}")}),
         # Only a version that Novare compares changes
         (LOOP + "\n- debug: {msg: '{{ web_version }}'}", {GROUP: "web_version: '1.3'"}),
+        # A task sets another name
+        (
+            container("{{ app_image }}"),
+            {TASK: container("{{ app_image }}", "- set_fact: {other: 1}\n- debug: {}\n  register: found\n")},
+        ),
         # Names that Ansible and Jinja define
         (
             container("{{ app_image if range(1) else omit }}"),
