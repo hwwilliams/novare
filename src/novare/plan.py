@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 
-from novare.changes import Changes, inventory_variables, read_role, switched_files, target_hosts, with_roles
+from novare.changes import Changes, inventory_variables, read_role, switch_reasons, target_hosts, with_roles
 from novare.repo import Repo, is_list_of, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
@@ -41,7 +41,7 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
     # A host missing from the inventory asks anyway, because it has no policy.
     if host is not None:
         for kind, owner in [("host_vars", name), *(("group_vars", g.name) for g in host.get_groups())]:
-            errors.update(switched_files(before, repo, kind, owner))
+            errors.update(switch_reasons(before, repo, kind, owner))
     policy = values.get("novare_policy", "ask")
     if not isinstance(policy, str) or policy not in ("auto", "ask"):
         errors.add("novare_policy must be auto or ask, in plain text.")

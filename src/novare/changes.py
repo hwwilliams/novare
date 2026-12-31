@@ -193,7 +193,7 @@ class _Changes:
             self.note(path, f"The group {owner} has no hosts.")
             return
         # A skipped file can hold a policy, so a switch asks whatever the file says
-        for reason in switched_files(self.before, self.after, kind, owner):
+        for reason in switch_reasons(self.before, self.after, kind, owner):
             self.settings(path, hosts, reason)
         try:
             changed = changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
@@ -310,7 +310,7 @@ class _Changes:
             self.note(path, "The inventory changed without a change to a host's groups or settings.")
 
 
-def switched_files(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]:
+def switch_reasons(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]:
     """The files on both sides of a merge that Ansible reads on only one of them."""
     old, new = (set(repo.variable_files(kind, owner)) for repo in (before, after))
     for path in sorted(old ^ new):

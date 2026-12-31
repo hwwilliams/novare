@@ -771,9 +771,7 @@ def test_skipped_change_asks_when_an_identical_host_returns(queue, merge):
     assert SKIPPED in run.reasons
 
 
-def test_fetches_after_the_folder_it_started_in_is_deleted(
-    repo, settings, queue, merge, tmp_path, monkeypatch
-):
+def test_fetches_after_the_folder_it_started_in_is_deleted(settings, queue, merge, tmp_path, monkeypatch):
     gone = tmp_path / "gone"
     gone.mkdir()
     merge({})
