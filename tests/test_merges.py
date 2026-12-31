@@ -21,6 +21,7 @@ WIKI, WIKI2, DNS, DNS2 = (
 )
 HOSTS = "inventory/hosts.yml"
 WIKI_TASKS = "roles/wiki/tasks/main.yml"
+ODD_FILE = "roles/wiki/files/caf\udce9.txt"  # Its name isn't UTF-8
 WIKI_VARS = f"inventory/host_vars/{WIKI}.yml"
 WIKI2_VARS = f"inventory/host_vars/{WIKI2}.yml"
 DNS_VARS = f"inventory/host_vars/{DNS}.yml"
@@ -780,9 +781,14 @@ def test_removing_a_critical_failed_host_still_stops_every_run(queue, merge, ski
     assert queue.start_next() is not None
 
 
-def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(queue, merge):
+@pytest.mark.parametrize(
+    "shared",
+    [{"roles/base/tasks/main.yml": "- debug: {msg: shared}"}, {"roles/base/files/caf\udce9.txt": "shared"}],
+    ids=["tasks", "name that isn't UTF-8"],
+)
+def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(queue, merge, shared):
     merge({})
-    merge({"roles/base/tasks/main.yml": "- debug: {msg: shared}"})
+    merge(shared)
     failed = queue.finish(queue.start_next().id, 1)
     assert failed.hosts == (DNS,)
     third = merge({WIKI_VARS: "value: later"})
@@ -809,6 +815,27 @@ def test_partial_revert_of_a_failure_asks_alongside_other_changes(queue, merge):
     queue.approve(repair.id, "operator")
     queue.finish(queue.start_next().id, 0)
     assert queue.start_next().hosts == (WIKI, WIKI2)
+
+
+def test_a_failed_change_to_a_file_whose_name_isnt_utf8_keeps_the_queue_readable(queue, merge):
+    first = merge({})
+    merge({ODD_FILE: "one"})
+    failed = queue.finish(queue.start_next().id, 1)
+    assert queue.snapshot().failed_paths == {host: {ODD_FILE} for host in (WIKI, WIKI2)}
+    queue.retry(failed.id)
+    queue.finish(queue.start_next().id, 1)
+
+    # The name still matches Git's, so changing the file again isn't taken for a revert.
+    merge({ODD_FILE: "two"})
+    [fix] = runs(queue)
+    assert (fix.status, fix.reasons) == ("ready", ())
+    merge({ODD_FILE: None})
+    reverts = runs(queue)
+    assert [(run.base, run.status, run.reasons) for run in reverts] == [(first, "waiting", (REVERTED,))] * 2
+    assert queue.find_run(fix.id).status == "replaced"
+    for run in reverts:
+        queue.skip(run.id)
+    assert queue.snapshot().skipped.keys() == {WIKI, WIKI2}
 
 
 @pytest.mark.parametrize("between", [None, {WIKI_TASKS: "- debug: {msg: unrelated}"}])
