@@ -28,7 +28,7 @@ NO_ACCESS = "fatal: Could not read from remote repository."
 # The login in an address, even one with an unescaped slash. SSH names its own without the "//".
 LOGIN = re.compile(r"(?<=//)\S*@|(?<![^\s'])[^\s'/]*:(?!//)[^\s']*@")
 # The query of an address, which can hold a token
-QUERY = re.compile(r"(//[^\s'?#]*)[?#][^\s']*")
+QUERY = re.compile(r"(//[^\s'?]*)\?[^\s']*")
 
 
 def _fetch(settings: Settings) -> tuple[Path, str]:
@@ -68,7 +68,8 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
 
 def _why(output: str) -> str:
     """The line of a failed fetch's output that says why, without a login or a token."""
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    # A server can frame its message with rows such as "remote: ====".
+    lines = [line for line in output.splitlines() if re.search(r"\w", line.removeprefix("remote:"))]
     if NO_ACCESS in lines[1:]:
         reason = lines[lines.index(NO_ACCESS) - 1]  # Such as SSH's "Permission denied"
     else:  # Warnings can come before the error

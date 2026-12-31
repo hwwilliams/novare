@@ -90,8 +90,8 @@ def run_git(
         output = result.stderr.decode(errors="backslashreplace").strip()
         stopped = f"Git stopped with code {result.returncode}."
         if error is None:
-            error = f"{READ_ERROR} {output.partition(chr(10))[0] or stopped}"
-        elif explain is not None:
+            error, explain = READ_ERROR, lambda text: text.partition("\n")[0]
+        if explain is not None:
             error = f"{error} {explain(output) or stopped}"
         raise NovareError(error)
     return result.stdout

@@ -89,6 +89,7 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(repo, settings
         if "fetch" in command:
             assert {"--no-recurse-submodules", "--no-tags", "--no-auto-maintenance"} <= set(command)
             assert env["GIT_TERMINAL_PROMPT"] == "0"
+            assert env["LC_ALL"] == "C"
             assert env["GIT_ASKPASS"] == env["SSH_ASKPASS"] == "/bin/false"
             ssh = split(env["GIT_SSH_COMMAND"])
             assert {"IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"} <= set(ssh)
@@ -427,9 +428,8 @@ NO_ACCESS = b"fatal: Could not read from remote repository.\n\nPlease make sure 
             "Host key verification failed.",
         ),
         (
-            b"** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
-            b"fatal: couldn't find remote ref refs/heads/mian\n",
-            "fatal: couldn't find remote ref refs/heads/mian",
+            b"remote: \nremote: No such project.\nremote: \nremote: =====\n\n" + NO_ACCESS,
+            "remote: No such project.",
         ),
         (
             b"error: unable to read askpass response from '/bin/false'\n"
@@ -448,7 +448,8 @@ NO_ACCESS = b"fatal: Could not read from remote repository.\n\nPlease make sure 
             b"git:fake-pa/ss@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
             "example.com: Permission denied (publickey).",
         ),
-        (b"fatal: '/srv/caf\xe9' is not there\n", r"fatal: '/srv/caf\xe9' is not there"),
+        # Not an address, so it stays whole
+        (b"error: '/srv/a:b@caf\xe9' is not there\nhint: more\n", r"error: '/srv/a:b@caf\xe9' is not there"),
         (b"", "Git stopped with code 128."),
     ],
 )
