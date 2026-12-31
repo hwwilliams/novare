@@ -337,12 +337,17 @@ class Queue:
         notes: Iterable[UntiedChange] = (),
         critical_hosts: Collection[str] = (),
         unchanged_hosts: Iterable[str] = (),
+        held_hosts: Collection[str] = (),
+        gone_hosts: Collection[str] = (),
         revision: int | None = None,
         ask_kept: str | None = None,
         left_hosts: Collection[str] = (),
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
 
+        An unchanged host counts as deployed at the commit and leaves its queued run, with two
+        exceptions. One in held_hosts keeps both its run and its deployed commit. One in gone_hosts
+        leaves its run and keeps its deployed commit.
         With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
         A queued run for a host in left_hosts, which this merge takes from every playbook, asks too.
         """
@@ -363,7 +368,7 @@ class Queue:
                 failures[host].add(failed_id)
             unchanged = set(unchanged_hosts)
             missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
-            unchanged -= incoming | failures.keys()
+            unchanged -= incoming | failures.keys() | set(held_hosts)
             taken = incoming | unchanged  # open runs lose these hosts to this merge
             for row in _open(db):
                 old = _run(row)
@@ -415,7 +420,7 @@ class Queue:
                 )
                 _save(db, _follow(db, planned, links))
 
-            db.executemany(DEPLOYED, ((host, commit) for host in unchanged))
+            db.executemany(DEPLOYED, ((host, commit) for host in unchanged - set(gone_hosts)))
             _save_plan(db, commit)
             return True
 

@@ -34,7 +34,9 @@ data = "data"
 
 Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
 
-Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it can't record how a run ended, because it stopped or couldn't write to its queue, it marks the run failed and runs that playbook once more without asking, even if the run had succeeded, or had failed on a critical host. While that failure is open, a run from a later merge that changes something on one of its hosts waits for your approval. If a merge leaves a host with any open failure without a playbook, a run already queued for it waits for your approval too. A failed run on such a host still starts when you `retry` it.
+Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it can't record how a run ended, because it stopped or couldn't write to its queue, it marks the run failed and runs that playbook once more without asking, even if the run had succeeded, or had failed on a critical host. While that failure is open, a run from a later merge that changes something on one of its hosts waits for your approval.
+
+If a merge leaves a host without a playbook, a run already queued for it waits for your approval. You can approve it, which deploys that run's commit, or skip it. If the host left the inventory too, Novare drops the run instead, unless the host has an open failure or the run includes a change you skipped. Until that change deploys, Novare doesn't count the host as having it, so when the playbook comes back, it compares from the older commit and asks again if the change still needs it. A failed run on such a host still starts when you `retry` it.
 
 ## Messages
 

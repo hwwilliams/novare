@@ -216,10 +216,18 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         if hosts:
             tied = set().union(*(paths[host] for host in hosts))
             runs.append(PlannedRun(replace(run, hosts=hosts), base, tuple(sorted(tied))))
-    unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
-        planned_for.keys() | left | ((skipped | again) - targets.keys())  # No playbook can deploy these yet
-    )
-    return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged, "left_hosts": latest.left}
+    queued_hosts = {host for item in opened for host in item.run.hosts}
+    # A host that left the inventory loses its queued run, unless that run holds a skipped change.
+    gone = queued_hosts - repo.inventory.hosts.keys() - again
+    return {
+        "runs": runs,
+        "notes": latest.untied,
+        "unchanged_hosts": (repo.inventory.hosts.keys() | queued_hosts) - (planned_for.keys() | left),
+        # No playbook can deploy these yet, so a change they never got stays undeployed
+        "held_hosts": (skipped | queued_hosts) - targets.keys() - gone,
+        "gone_hosts": gone,
+        "left_hosts": latest.left,
+    }
 
 
 def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str) -> list[tuple[Run, str]]:
