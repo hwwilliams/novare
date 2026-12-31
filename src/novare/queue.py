@@ -15,7 +15,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 8
+VERSION = 9
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -42,6 +42,7 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX one_running ON runs (status) WHERE status = 'running';
 CREATE TABLE failures (
     failed_id INTEGER NOT NULL REFERENCES runs, host TEXT NOT NULL,
+    skipped INTEGER NOT NULL DEFAULT 0, -- Holds nothing back, but a later revert still has to ask
     PRIMARY KEY (failed_id, host)
 );
 CREATE TABLE sent (
@@ -131,6 +132,7 @@ class Snapshot:
     running: QueuedRun | None
     opened: tuple[OpenRun, ...]
     skipped: dict[str, QueuedRun]
+    failed_paths: dict[str, set[str]]  # By host, from skipped failures too
 
 
 @contextmanager
@@ -203,7 +205,7 @@ def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
     # A host is in at most one open or running run, and that run holds the host's failures.
     for failed_id, holder_id, host in db.execute(
         """SELECT failed_id, runs.id, host FROM failures, runs, json_each(runs.hosts)
-           WHERE status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
+           WHERE NOT skipped AND status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
     ):
         held[failed_id].add(holder_id)
         origins[holder_id].add(failed_id)
@@ -264,6 +266,16 @@ def _follow(db: sqlite3.Connection, run: QueuedRun, links: set[int]) -> QueuedRu
 
 def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
     db.executemany("DELETE FROM failures WHERE host = ?", ((host,) for host in run.hosts))
+
+
+def _failed_paths(db: sqlite3.Connection) -> dict[str, set[str]]:
+    paths = defaultdict(set)
+    for host, path in db.execute(
+        """SELECT host, value FROM failures, runs, json_each(runs.paths)
+           WHERE runs.id = failed_id"""
+    ):
+        paths[host].add(path)
+    return dict(paths)
 
 
 def _save_plan(db: sqlite3.Connection, commit: str) -> None:
@@ -361,7 +373,7 @@ class Queue:
                 (commit, now, packed_notes),
             ).lastrowid
             failures = defaultdict(set)
-            for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
+            for host, failed_id in db.execute("SELECT host, failed_id FROM failures WHERE NOT skipped"):
                 failures[host].add(failed_id)
             unchanged = set(unchanged_hosts)
             missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
@@ -512,7 +524,7 @@ class Queue:
                 "UPDATE runs SET status = 'skipped', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                 (self._clock(), run_id),
             )
-            _clear_failures(db, run)
+            db.executemany("UPDATE failures SET skipped = 1 WHERE host = ?", ((host,) for host in run.hosts))
             return _find(db, run_id)
 
     def set_paused(self, paused: bool) -> None:
@@ -549,6 +561,7 @@ class Queue:
                 running=_run(running) if running is not None else None,
                 opened=tuple(_open_runs(db)),
                 skipped=_skipped_runs(db),
+                failed_paths=_failed_paths(db),
             )
 
     def unsent(self) -> tuple[QueuedRun, ...]:

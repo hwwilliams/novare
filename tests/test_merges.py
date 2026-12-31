@@ -716,6 +716,49 @@ def test_partial_revert_of_a_failure_asks_alongside_other_changes(queue, merge):
     assert queue.start_next().hosts == (WIKI, WIKI2)
 
 
+@pytest.mark.parametrize("between", [None, {WIKI_TASKS: "- debug: {msg: unrelated}"}])
+def test_a_revert_asks_after_its_failed_run_was_skipped(queue, merge, between):
+    first = merge({})
+    merge({DNS_VARS: "value: second"})
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    if between:
+        merge(between)
+
+    newest = merge({DNS_VARS: None})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.hosts, run.commit, run.base, run.status) == ((DNS,), newest, first, "waiting")
+    assert REVERTED in run.reasons
+
+
+@pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_a_revert_after_a_skip_still_asks_once_its_host_comes_back(queue, merge, removed):
+    first = merge({})
+    merge({DNS_VARS: "value: second"})
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+
+    merge({**LEFT_REPO[removed], DNS_VARS: None})
+    merge({path: FILES[path] for path in (HOSTS, DNS_BOOK)})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.base, run.status) == (first, "waiting")
+    assert REVERTED in run.reasons
+
+
+def test_a_skipped_revert_stays_skipped_until_a_merge_reaches_its_host(queue, merge):
+    first = merge({})
+    merge({DNS_VARS: "value: second"})
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    merge({DNS_VARS: None})
+    queue.skip(next(run for run in runs(queue) if DNS in run.hosts).id)
+
+    merge({WIKI_TASKS: "- debug: {msg: unrelated}"})
+    assert DNS not in {host for run in runs(queue) for host in run.hosts}
+    assert queue.snapshot().deployed[DNS] == first
+
+    merge({DNS_VARS: "value: third"})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.status, run.reasons) == ("waiting", (SKIPPED,))
+
+
 def test_kept_approval_gets_the_latest_critical_hosts(queue, merge):
     merge({WIKI_VARS: "novare_policy: ask"})
     merge({WIKI_TASKS: "- debug: {msg: change}"})

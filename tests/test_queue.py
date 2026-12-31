@@ -206,6 +206,14 @@ def test_a_failure_ends_when_a_run_succeeds_or_is_skipped(queue):
     assert [item.run.follows for item in queue.snapshot().opened] == [None, None]
 
 
+def test_a_skipped_failure_holds_nothing_back(queue):
+    queue.add_merge("first", [plan(APP)], critical_hosts=(APP,))
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    queue.add_merge("next", [plan(APP), plan(WEB)])
+    app, web = queue.snapshot().opened
+    assert (app.run.follows, app.blocking_reason, web.blocking_reason) == (None, None, None)
+
+
 def test_retry_and_skip(queue):
     queue.add_merge("first", [plan(APP, policy="ask"), plan(DNS), plan(WEB, policy="ask")])
     waiting, ready, other = (item.run for item in queue.snapshot().opened)
