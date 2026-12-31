@@ -115,8 +115,10 @@ def test_fix_for_one_host_of_a_failed_run_starts_while_the_other_stays_failed(qu
 def test_a_repaired_host_takes_new_changes_while_the_other_stays_failed(queue, path, critical, held):
     queue.add_merge("first", [plan(APP, WEB)], critical_hosts=critical)
     failed = queue.finish(queue.start_next().id, 1)
-    queue.add_merge("fix", [plan(APP, policy="ask")])
-    queue.approve(queue.snapshot().opened[1].run.id, "operator")
+    queue.add_merge("fix", [plan(APP)])
+    _, fix = queue.snapshot().opened
+    if critical:
+        queue.approve(fix.run.id, "operator")
     queue.finish(queue.start_next().id, 0)
     queue.add_merge("later", [plan(APP, paths=(path,))])
     rest, later = queue.snapshot().opened
