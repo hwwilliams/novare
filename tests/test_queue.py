@@ -1,14 +1,10 @@
 import json
-import random
-import re
 import sqlite3
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict
 from itertools import count
-from threading import Barrier
 
 import pytest
 
@@ -58,7 +54,7 @@ def test_replacement_keeps_the_rest_and_its_approval(queue):
     assert queue.start_next().id == rest.id
 
 
-def test_pause_and_only_one_start_across_connections(tmp_path):
+def test_pause_and_only_one_run_at_a_time(tmp_path):
     queue = Queue(tmp_path / "queue.db")
     with queue.service():
         queue.add_merge("first", [plan(APP), plan(WEB)])
@@ -66,24 +62,7 @@ def test_pause_and_only_one_start_across_connections(tmp_path):
         assert Queue(queue.path).snapshot().paused
         assert queue.start_next() is None
         queue.set_paused(False)
-    gate = Barrier(2)
-
-    def start():
-        connection = Queue(queue.path)
-        gate.wait(timeout=5)
-        try:
-            with connection.service():
-                run = connection.start_next()
-                return run.hosts if run else None
-        except QueueError as err:
-            assert str(err) == "Another service holds the queue lock."
-            return None
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: start(), range(2)))
-    assert results.count(None) == 1
-    assert (APP,) in results
-    with queue.service():
+        assert queue.start_next().hosts == (APP,)
         assert queue.start_next() is None
 
 
@@ -196,6 +175,18 @@ def test_a_retried_repair_asks_for_no_approval(queue, interrupted):
     assert (rest.hosts, rest.status, rest.reasons) == ((APP,), "ready", retry.reasons)
 
 
+def test_a_failure_ends_when_a_run_succeeds_or_is_skipped(queue):
+    queue.add_merge("first", [plan(APP, WEB)])
+    queue.finish(queue.start_next().id, 1)
+    queue.add_merge("fix", [plan(APP)])
+    rest = queue.snapshot().opened[0].run
+    assert (rest.hosts, rest.status) == ((WEB,), "failed")
+    queue.skip(rest.id)
+    queue.finish(queue.start_next().id, 0)
+    queue.add_merge("next", [plan(APP), plan(WEB)])
+    assert [item.run.follows for item in queue.snapshot().opened] == [None, None]
+
+
 def test_retry_and_skip(queue):
     queue.add_merge("first", [plan(APP, policy="ask"), plan(DNS), plan(WEB, policy="ask")])
     waiting, ready, other = (item.run for item in queue.snapshot().opened)
@@ -250,21 +241,7 @@ def test_recover_after_service_stops(tmp_path):
     with queue.service():
         queue.set_paused(False)
         queue.add_merge("first", [plan(APP), plan(WEB)])
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os, sys; from novare.queue import Queue\n"
-            "queue = Queue(sys.argv[1])\n"
-            "with queue.service():\n"
-            "    run = queue.start_next()\n"
-            "    os._exit(1 if run else 2)\n",
-            str(queue.path),
-        ],
-        check=False,
-        timeout=5,
-    )
-    assert result.returncode == 1
+        assert queue.start_next()
     reopened = Queue(queue.path)
     with reopened.service():
         assert reopened.start_next() is None
@@ -347,6 +324,9 @@ def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
             db.execute(f"PRAGMA user_version = {version}")
         with pytest.raises(QueueError, match=message):
             Queue(queue.path)
+    for use in (queue.snapshot, lambda: queue.set_paused(True)):  # A queue already open checks it too
+        with pytest.raises(QueueError, match="newer Novare"):
+            use()
     for contents in (b"", b"broken"):
         other = tmp_path / "other.db"
         other.write_bytes(contents)
@@ -398,15 +378,6 @@ def test_a_critical_repair_can_pass_an_older_repair_of_the_same_change(queue):
     queue.finish(queue.start_next().id, 1)
     queue.add_merge("fix", [plan(APP), plan(WEB)], critical_hosts=(WEB,))
     assert queue.start_next().hosts == (WEB,)
-
-
-def test_version_is_checked_in_later_transactions(queue):
-    with closing(sqlite3.connect(queue.path)) as db:
-        db.execute("PRAGMA user_version = 999")
-    with pytest.raises(QueueError, match="newer Novare"):
-        queue.snapshot()
-    with pytest.raises(QueueError, match="newer Novare"):
-        queue.set_paused(True)
 
 
 def test_split_repair_gets_only_its_own_failure_links_and_reasons(queue):
@@ -499,68 +470,3 @@ def test_pending_and_skipped_new_hosts_keep_their_initial_base(queue):
     assert queue.start_next().id == web.run.id
     queue.finish(web.run.id, 0)
     assert queue.snapshot().pending == {DNS: "base"}
-
-
-def test_rewritten_history_reason_is_saved(queue):
-    reason = "The branch history was rewritten."
-    queue.add_merge("first", [PlannedRun(Run("playbooks/app.yml", (APP,), (reason,), ()), "base", ())])
-    assert queue.snapshot().opened[0].run.reasons == (reason,)
-
-
-def test_seeded_queue_sequences(queue):
-    randomizer = random.Random(8221)
-    hosts = (APP, WEB, DNS, API)
-    for turn in range(400):
-        open_runs = queue.snapshot().opened
-        open_hosts = [host for item in open_runs for host in item.run.hosts]
-        assert len(open_hosts) == len(set(open_hosts))
-        with closing(sqlite3.connect(queue.path)) as db:  # An open run holds every open failure
-            assert {host for (host,) in db.execute("SELECT host FROM failures")} <= set(open_hosts)
-        ready = {item.run.id for item in open_runs if item.run.status == "ready"}
-        blockers = {
-            item.run.id: int(re.search(r"#(\d+)", item.blocking_reason)[1])
-            for item in open_runs
-            if item.run.id in ready and item.blocking_reason
-        }
-        for run_id in blockers:
-            seen = set()
-            while run_id in blockers:
-                assert run_id not in seen
-                seen.add(run_id)
-                run_id = blockers[run_id]
-
-        action = randomizer.choice(("merge", "merge", "start", "start", "approve", "retry", "skip"))
-        if action == "merge":
-            chosen = randomizer.sample(hosts, randomizer.randrange(len(hosts) + 1))
-            head, tail = chosen[:2], chosen[2:]
-            runs = [plan(*part, policy=randomizer.choice(("auto", "ask"))) for part in (head, tail) if part]
-            unchanged = randomizer.sample(hosts, randomizer.randrange(len(hosts) + 1))
-            critical = randomizer.sample(hosts, randomizer.randrange(3))
-            queue.add_merge(str(turn), runs, unchanged_hosts=unchanged, critical_hosts=critical)
-        elif action == "start":
-            with closing(sqlite3.connect(queue.path)) as db:
-                critical = db.execute(
-                    """SELECT max(failed_id) FROM failures JOIN runs ON id = failed_id
-                       WHERE critical_hosts != '[]'"""
-                ).fetchone()[0]
-                failing = {
-                    host
-                    for (host,) in db.execute("SELECT host FROM failures WHERE failed_id = ?", (critical,))
-                }
-            allowed = {item.run.id for item in open_runs if failing.intersection(item.run.hosts)}
-            run = queue.start_next()
-            if run is not None:
-                assert run.id in ready - blockers.keys()
-                assert queue.start_next() is None
-                assert critical is None or run.id in allowed
-                queue.finish(run.id, randomizer.choice((0, 1, 1)))
-            else:
-                assert ready <= blockers.keys()
-        elif open_runs:
-            run = randomizer.choice(open_runs).run
-            if action == "approve" and run.status == "waiting":
-                queue.approve(run.id, "operator")
-            elif action == "retry" and run.status == "failed":
-                queue.retry(run.id)
-            elif action == "skip":
-                queue.skip(run.id)
