@@ -78,8 +78,10 @@ class _Changes:
         self.before, self.after = before, after
         self.roles = {name: read_role(after, name) for name in sorted(after.own_roles)}
         self.old_inventory, self.inventory = before.inventory, after.inventory
-        self.old_hosts, _ = _inventory_state(self.old_inventory)
-        self.new_hosts, _ = _inventory_state(self.inventory)
+        # The hosts whose groups or settings changed
+        self.moved = changed_keys(
+            _inventory_state(self.old_inventory)[0], _inventory_state(self.inventory)[0]
+        )
         self.old_targets = {
             path: target_hosts(self.old_inventory, before.plays(path)) for path in before.playbook_paths()
         }
@@ -264,7 +266,7 @@ class _Changes:
                 changed_hosts |= _group_hosts(self.old_inventory, member) | _group_hosts(
                     self.inventory, member
                 )
-        hosts = changed_hosts & changed_keys(self.old_hosts, self.new_hosts)
+        hosts = changed_hosts & self.moved
         for name, book in self.books.items():
             if affected := book.hosts & hosts:
                 self.add(name, path, affected)
