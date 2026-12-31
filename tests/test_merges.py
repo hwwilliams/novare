@@ -245,6 +245,41 @@ def test_serial_propagates_approval_across_bases(queue, merge):
     assert (other.base, other.status, other.reasons) == (second, "waiting", (SERIAL,))
 
 
+@pytest.mark.parametrize("other", ["done", "skipped"])
+def test_a_host_waiting_for_serial_still_waits_once_the_other_run_is_over(queue, merge, other):
+    merge({WIKI_BOOK: SERIAL_WIKI})
+    merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
+    [first] = runs(queue)
+    merge({WIKI2_VARS: "value: second"})
+    if other == "done":
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    else:
+        queue.skip(first.id)
+
+    for files in ({"README.md": "An unrelated change"}, {WIKI2_VARS: "value: third"}):
+        merge(files)
+        [run] = runs(queue)
+        assert (run.hosts, run.status, run.reasons) == ((WIKI2,), "waiting", (SERIAL,))
+    queue.approve(run.id, "me")
+    merge({WIKI2_VARS: "value: fourth"})
+    assert [(run.hosts, run.status) for run in runs(queue)] == [((WIKI2,), "ready")]
+
+
+def test_a_host_waiting_for_serial_still_waits_after_leaving_its_playbook(queue, merge):
+    merge({WIKI_BOOK: SERIAL_WIKI})
+    merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
+    [first] = runs(queue)
+    merge({WIKI2_VARS: "value: second"})
+    queue.skip(first.id)
+    spare = FILES[HOSTS].replace(f", {WIKI2}: ", "") + f"spare: {{hosts: {{{WIKI2}: }}}}\n"
+    merge({HOSTS: spare})
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    assert run.status == "waiting"
+    assert SERIAL in run.reasons
+
+
 def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(queue, merge):
     merge({"playbooks/wiki.yml": SERIAL_WIKI})
     merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
@@ -273,7 +308,7 @@ def test_an_unrelated_merge_keeps_an_approved_run_that_holds_a_removed_host(queu
     assert queue.find_run(run.id).status == "ready"
 
 
-def test_serial_starts_and_stops_applying_to_a_queued_run(queue, merge):
+def test_serial_starts_applying_to_a_queued_run_and_stays(queue, merge):
     merge({"playbooks/wiki.yml": SERIAL_WIKI})
     merge({WIKI_VARS: "value: second"})
 
@@ -284,7 +319,7 @@ def test_serial_starts_and_stops_applying_to_a_queued_run(queue, merge):
 
     assert second_wiki({WIKI2_VARS: "value: third"}) == ("ready", ())
     assert second_wiki({WIKI_VARS: "novare_policy: ask\nvalue: fourth"}) == ("waiting", (SERIAL,))
-    assert second_wiki({WIKI_VARS: "value: auto again"}) == ("ready", ())
+    assert second_wiki({WIKI_VARS: "value: auto again"}) == ("waiting", (SERIAL,))
 
 
 def test_rewritten_history_asks(repo, settings, queue, merge):

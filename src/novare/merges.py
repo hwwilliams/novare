@@ -188,6 +188,15 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     }
     candidates = _ask(candidates, repo.inventory.hosts if rewritten else rewritten_hosts, REWRITTEN)
 
+    # Once the run that needed approval is over, comparing again finds no reason for the ones it held.
+    serial_hosts = {
+        host
+        for item in opened
+        if item.run.status == "waiting" and SERIAL in item.run.plan_reasons
+        for host in item.run.hosts
+    }
+    candidates = _ask(candidates, serial_hosts, SERIAL)
+
     asking = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
     candidates = [
         (replace(run, reasons=(SERIAL,)) if run.policy == "auto" and run.playbook in asking else run, base)
@@ -217,8 +226,8 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             tied = set().union(*(paths[host] for host in hosts))
             runs.append(PlannedRun(replace(run, hosts=hosts), base, tuple(sorted(tied))))
     queued = {host for item in opened for host in item.run.hosts}
-    # Comparing again can't bring back a skipped change or a rewrite, so their runs stay.
-    held = again | ((queued if rewritten else rewritten_hosts) & repo.inventory.hosts.keys())
+    # Comparing again can't bring back a skipped change, a rewrite or a SERIAL wait, so their runs stay.
+    held = again | ((queued if rewritten else rewritten_hosts | serial_hosts) & repo.inventory.hosts.keys())
     return {
         "runs": runs,
         "notes": latest.untied,
