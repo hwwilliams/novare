@@ -442,6 +442,57 @@ def test_a_whole_container_puts_none_of_its_values_in_the_plan(plan):
     assert run.steps == (VersionStep("{{ web }}", "{{ web }}", "{{ web }}", ("versions can't be compared",)),)
 
 
+PASSWORD_ENV = "env: {PASSWORD: '{{ db_password }}'}"
+UNCOMPARED = "versions can't be compared"
+
+
+@pytest.mark.parametrize(
+    ("image", "variables", "password", "reason"),
+    [
+        ("{{ web.image }}", "web: {image: 'x:1', " + PASSWORD_ENV + "}", "made-up", UNCOMPARED),
+        ("{{ apps[0].image }}", "apps: [{image: 'x:1', " + PASSWORD_ENV + "}]", "made-up", UNCOMPARED),
+        (
+            "{{ app_image }}",
+            "app_image: '{{ web.i }}'\nweb: {i: 'x:1', " + PASSWORD_ENV + "}",
+            "made-up",
+            UNCOMPARED,
+        ),
+        # One template that builds the whole mapping
+        ("{{ web.image }}", "web: \"{{ {'image': 'x:1', 'pw': db_password} }}\"", "made-up", UNCOMPARED),
+        # Digits alone can be a password as well as a version. The reason still comes from the value.
+        ("{{ web.image }}", "web: {image: 'x:1', " + PASSWORD_ENV + "}", "1234", "major version"),
+    ],
+)
+def test_a_password_beside_an_image_stays_out_of_the_plan(plan, image, variables, password, reason):
+    group = f"db_password: '{password}'\n{variables}"
+    changed = group.replace(f"'{password}'", f"'{password}5'")
+    [run] = plan({GROUP: changed}, {TASK: container(image), GROUP: group})
+    assert run.steps == (VersionStep("db_password", "<hidden>", "<hidden>", (reason,)),)
+
+
+@pytest.mark.parametrize(
+    ("image", "variables", "step"),
+    [
+        # A version reads as one, however Novare reaches it
+        (
+            "{{ web.image }}",
+            "web: {image: 'example.com/web:{{ release }}'}\nrelease: '1.4'",
+            VersionStep("release", "1.4", "1.5", ()),
+        ),
+        # A name that's only another name for what the image names
+        (
+            "example.com/web:{{ release }}",
+            "release: '{{ channel }}'\nchannel: latest",
+            VersionStep("channel", "latest", "stable", ("versions can't be compared",)),
+        ),
+    ],
+)
+def test_the_plan_prints_the_values_of_an_image(plan, image, variables, step):
+    changed = variables.replace(step.old, step.new)
+    [run] = plan({GROUP: changed}, {TASK: container(image), GROUP: variables})
+    assert run.steps == (step,)
+
+
 def test_args_beside_an_image_are_not_a_whole_container(plan):
     task = "- docker_container: {image: 'example.com/web:1.2'}\n  args: '{{ options }}'"
     baseline = {TASK: task, GROUP: "options: {memory: 1g}"}

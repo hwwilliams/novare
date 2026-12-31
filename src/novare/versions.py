@@ -46,6 +46,7 @@ IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 # What Docker Compose fills in, such as ${TAG:-release}. It can hold another one, so this finds the innermost.
 FILLED_IN = re.compile(r"\$\{[^{}]*\}")
 UNREADABLE = "<unreadable>"
+HIDDEN = "<hidden>"
 WHOLE = "<whole>"  # Ends the place of a container that's one variable, whose image isn't written there
 SUFFIXES = ("_version", "_tag", "_image")
 # Files that only set variables, so a change to one shows in the values themselves
@@ -185,12 +186,24 @@ def _role_variables(roles, section):
     return values, conflicts
 
 
+def _hide(value: str) -> str:
+    """A value of a name that isn't printable, as the plan shows it. One that reads as a version stays."""
+    version = "." in value and VERSION.fullmatch(value)
+    return value if version or value in ("", UNREADABLE) else HIDDEN
+
+
 def _image_variables(values, images):
+    """The names that are versions, the database ones, the ones that hold a whole image, and the ones whose
+    values a plan can print. One that's only reached through another variable can be a password that sits
+    beside an image."""
     aliases = list(read_aliases(values))
     names = {name for name in values if name.endswith(SUFFIXES)}
     databases, whole_images = set(), {name for name in names if name.endswith("_image")}
+    printable = set(names)
     for value in [*images.values(), *(_literal(values[name]) for name in whole_images)]:
-        refs = follow_aliases(read_expressions(find_expressions(value)), aliases)
+        read = read_expressions(find_expressions(value))
+        printable.update(read)
+        refs = follow_aliases(read, aliases)
         names.update(refs)
         repository = _image(value)[0]
         repo_refs = follow_aliases(read_expressions(find_expressions(repository)), aliases)
@@ -201,7 +214,13 @@ def _image_variables(values, images):
         while (alias := IMAGE_ALIAS.fullmatch(value)) and alias[1] not in whole_images:
             whole_images.add(alias[1])
             value = _literal(values.get(alias[1]))
-    return names, databases, whole_images
+    # `{{ other }}` alone is the same value under another name
+    same = [
+        (name, {alias[1]})
+        for name, value in values.items()
+        if (alias := IMAGE_ALIAS.fullmatch(_literal(value)))
+    ]
+    return names, databases, whole_images, follow_aliases(printable, same)
 
 
 def _unfollowed(image: str, values: dict, overridden: set) -> bool:
@@ -286,7 +305,7 @@ class Versions:
     def steps(self, paths, host, book, used, errors, *, had_play) -> set[VersionStep]:
         values, images, unreadable = [], [], []
         default_conflicts, role_conflicts = set(), set()
-        names, databases, whole_images = set(), set(), set()
+        names, databases, whole_images, printable = set(), set(), set(), set()
         overridden = set()  # What either side sets as it runs, so the values here may not be the real ones
         for repo, roles, role_names in zip(self.repos, self.roles, used, strict=True):
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
@@ -298,10 +317,11 @@ class Versions:
             image_values = self._read_images(repo, book, own, errors)
             # A whole container's variables aren't versions, and can hold passwords
             written = {key: value for key, value in image_values.items() if key[-1] != WHOLE}
-            tracked, database, whole = _image_variables(effective, written)
+            tracked, database, whole, shown = _image_variables(effective, written)
             names.update(tracked)
             databases.update(database)
             whole_images.update(whole)
+            printable.update(shown)
             values.append(effective)
             images.append(image_values)
             default_conflicts.update(ambiguous_defaults - inventory.keys() - overrides.keys())
@@ -347,7 +367,10 @@ class Versions:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             # A boolean rewritten as text reads the same here, but a template can tell them apart.
             if first != last or first in (UNREADABLE, "True", "False"):
-                steps.add(_step(name, first, last, image=name in whole_images, database=name in databases))
+                step = _step(name, first, last, image=name in whole_images, database=name in databases)
+                if name not in printable:  # Its reasons still come from the real values
+                    step = replace(step, old=_hide(first), new=_hide(last))
+                steps.add(step)
         if "requirements.yml" in paths:
             before, after = self.repos
             steps.update(_requirement_steps(before.requirements[0], after.requirements[0], used[0] | used[1]))
