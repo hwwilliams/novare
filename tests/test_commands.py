@@ -36,6 +36,17 @@ def test_the_settings_file_can_come_from_the_environment(queue, settings_file, m
     assert queue.snapshot().paused
 
 
+def test_a_settings_error_names_the_file_and_the_cause(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVARE_SETTINGS", "")  # An empty value counts as unset
+    assert cli.main(["status"]) == 2
+    path = tmp_path / "novare.toml"
+    assert f"Can't read the settings file {path}: No such file" in capsys.readouterr().err
+    path.write_text("repo =")
+    assert cli.main(["status"]) == 2
+    assert f"Can't read the settings file {path}: Invalid value (at " in capsys.readouterr().err
+
+
 def test_a_missing_queue_is_not_created(tmp_path, capsys):
     path = tmp_path / "novare.toml"
     path.write_text("repo = 'repo'\ndata = 'data'\n")
