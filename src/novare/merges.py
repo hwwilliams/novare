@@ -52,7 +52,7 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
         settings.repo,
         f"refs/heads/{settings.branch}:{BRANCH_REF}",
         error="Can't fetch the branch.",
-        explain=_why,
+        explain=lambda output: _why(output, settings.repo),
         env={
             "LC_ALL": "C",  # So Git's messages are the ones _why knows
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
@@ -66,15 +66,19 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
     return root, tip.decode().strip()
 
 
-def _why(output: str) -> str:
-    """The line of a failed fetch's output that says why, without a login or a token."""
+def _why(output: str, address: str) -> str:
+    """What Git and SSH said about a failed fetch, without a login or a token."""
     # A server can frame its message with rows such as "remote: ====".
     lines = [line for line in output.splitlines() if re.search(r"\w", line.removeprefix("remote:"))]
-    if NO_ACCESS in lines[1:]:
-        reason = lines[lines.index(NO_ACCESS) - 1]  # Such as SSH's "Permission denied"
-    else:  # Warnings can come before the error
-        reason = next((line for line in lines if line.startswith("fatal:")), "".join(lines[:1]))
-    return QUERY.sub(r"\1", LOGIN.sub("", reason))
+    if NO_ACCESS in lines[1:]:  # What's before it says why, and what follows is general advice
+        del lines[lines.index(NO_ACCESS) :]
+    reason = "\n".join(lines)
+    # A space or a query can split a secret where the patterns don't look, so leave the address out.
+    if "://" in address and re.search(r"[?\s]", address):
+        reason = reason.replace(address, "<repo>")
+    reason = QUERY.sub(r"\1", LOGIN.sub("", reason))
+    # curl's timing changes at every try, and the service repeats a problem whose text changes.
+    return re.sub(r" after \d+ (?:ms|milliseconds)", "", reason)
 
 
 def _rewritten(root: Path, commit: str) -> bool:
