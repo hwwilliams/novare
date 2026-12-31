@@ -201,9 +201,9 @@ def _shown(value: str, named: bool) -> str:
 
 
 def _image_variables(values, images):
-    """The names that are versions, the database ones, the ones that hold a whole image, and the ones whose
-    values a plan can print. One that's only reached through another variable can be a password that sits
-    beside an image."""
+    """The names that are versions, the others that a `_version` or `_tag` variable takes its value from, the
+    database ones, the ones that hold a whole image, and the ones whose values a plan can print. One that's
+    only reached through another variable can be a password that sits beside an image."""
     aliases = list(read_aliases(values))
     names = {name for name in values if name.endswith(SUFFIXES)}
     databases, whole_images = set(), {name for name in names if name.endswith("_image")}
@@ -229,7 +229,11 @@ def _image_variables(values, images):
         for name, value in values.items()
         if (alias := IMAGE_ALIAS.fullmatch(_literal(value)))
     ]
-    return names, databases, whole_images, follow_aliases(printable, same)
+    versions = {name for name in values if name.endswith(("_version", "_tag"))}
+    # Kept apart from `names`, so a host with an image Novare can't follow still asks when these change
+    behind = follow_aliases(versions, aliases) - names
+    databases.update(follow_aliases({name for name in versions if DATABASES.search(name)}, aliases))
+    return names, behind, databases, whole_images, follow_aliases(printable, same)
 
 
 def _unfollowed(image: str, values: dict, overridden: set) -> bool:
@@ -326,7 +330,7 @@ class Versions:
     def steps(self, paths, host, book, used, errors, *, had_play) -> set[VersionStep]:
         values, images, unreadable = [], [], []
         default_conflicts, role_conflicts = set(), set()
-        names, databases, whole_images = set(), set(), set()
+        names, behind, databases, whole_images = set(), set(), set(), set()
         indirect = set()  # On either side, a version that's only reached through another variable
         overridden = set()  # What either side sets as it runs, so the values here may not be the real ones
         for repo, roles, role_names in zip(self.repos, self.roles, used, strict=True):
@@ -339,11 +343,12 @@ class Versions:
             image_values = self._read_images(repo, book, own, errors)
             # A whole container's variables aren't versions, and can hold passwords
             written = {key: value for key, value in image_values.items() if key[-1] != WHOLE}
-            tracked, database, whole, shown = _image_variables(effective, written)
+            tracked, sources, database, whole, shown = _image_variables(effective, written)
             names.update(tracked)
+            behind.update(sources)
             databases.update(database)
             whole_images.update(whole)
-            indirect.update(tracked - shown)
+            indirect.update(tracked - shown | sources)
             values.append(effective)
             images.append(image_values)
             default_conflicts.update(ambiguous_defaults - inventory.keys() - overrides.keys())
@@ -354,9 +359,10 @@ class Versions:
         # An unreadable variables file counts if it changed, or if only one commit uses it for this host.
         for path in (old_bad ^ new_bad) | (paths & old_bad):
             errors.add(f"{path} can't be read for version changes.")
-        for name in names & default_conflicts:
+        compared = names | behind
+        for name in compared & default_conflicts:
             errors.add(f"{name} has different defaults in the playbook's roles.")
-        for name in names & role_conflicts:
+        for name in compared & role_conflicts:
             errors.add(f"{name} has different values in the playbook's roles.")
 
         unfollowed = set()
@@ -385,7 +391,7 @@ class Versions:
         if had_play:
             paths = paths | {path for path, *_ in images[0].keys() ^ images[1].keys()}
         steps = set(_image_steps(paths, *images, unfollowed))
-        for name in (names & changed_keys(*values)) - default_conflicts - role_conflicts:
+        for name in (compared & changed_keys(*values)) - default_conflicts - role_conflicts:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             # A boolean rewritten as text reads the same here, but a template can tell them apart.
             if first != last or first in (UNREADABLE, "True", "False"):

@@ -286,6 +286,7 @@ ANSIBLE_NAME = "- set_fact: {ansible_app_image: 'postgres:16.4'}\n" + container(
 META = "roles/web/meta/main.yml"
 PARAMETER = "dependencies: [{role: base, app_image: 'postgres:16.4'}]"
 SHARED = "release: '16.4'\napps: [{image: 'postgres:{{ release }}'}]\nweb: {r: '{{ release }}'}"
+SHARED_VERSION = SHARED.replace("web: {r: '{{ release }}'}", "web_version: '{{ release }}'")
 
 
 @pytest.mark.parametrize(
@@ -388,6 +389,11 @@ SHARED = "release: '16.4'\napps: [{image: 'postgres:{{ release }}'}]\nweb: {r: '
             },
             {GROUP: SHARED.replace("16.4", "16.5")},
         ),
+        # A version variable takes its value from the same variable
+        (
+            {TASK: LOOP + "\n- debug: {msg: '{{ web_version }}'}", GROUP: SHARED_VERSION},
+            {GROUP: SHARED_VERSION.replace("16.4", "16.5")},
+        ),
     ],
     ids=[
         "loop",
@@ -420,6 +426,7 @@ SHARED = "release: '16.4'\napps: [{image: 'postgres:{{ release }}'}]\nweb: {r: '
         "ansible name",
         "dependency parameter",
         "shared with a container",
+        "shared with a version",
     ],
 )
 def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
@@ -641,6 +648,55 @@ def test_database_version_in_an_image_variable(plan):
         },
     )
     assert run.steps == (VersionStep("app_version", "16.2", "16.3", ("database",)),)
+
+
+@pytest.mark.parametrize(
+    ("variables", "old", "new", "reasons"),
+    [
+        ("app_version: '{{ release }}'", "1.0", "1.1", ()),
+        ("app_version: '{{ release }}'", "1.0", "2.0", ("major version",)),
+        ("postgres_version: '{{ release }}'", "16.1", "16.2", ("database",)),
+        # Through a name that isn't a version's, so only a version with a dot prints
+        ("app_tag: 'v{{ build }}'\nbuild: '{{ release }}'", "1.0", "2.0", ("major version",)),
+        ("postgres_tag: '{{ build }}'\nbuild: '{{ release }}-alpine'", "16.1", "16.2", ("database",)),
+    ],
+)
+def test_a_version_taken_from_another_variable_is_compared(plan, variables, old, new, reasons):
+    name = variables.split(":")[0]
+    group = f"{variables}\nrelease: '{old}'"
+    [run] = plan(
+        {GROUP: group.replace(old, new)}, {TASK: f"- debug: {{msg: '{{{{ {name} }}}}'}}", GROUP: group}
+    )
+    assert run.steps == (VersionStep("release", old, new, reasons),)
+    assert run.policy == ("ask" if reasons else "auto")
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "{{ release }}",
+        "{{ lookup('url', 'https://example.com/latest', password=release) }}",
+    ],
+)
+def test_a_password_that_a_version_variable_uses_stays_out_of_the_plan(plan, version):
+    group = f'app_version: "{version}"\nrelease: made-up'
+    [run] = plan(
+        {GROUP: group.replace("made-up", "made-up-too")},
+        {TASK: "- debug: {msg: '{{ app_version }}'}", GROUP: group},
+    )
+    assert run.steps == (VersionStep("release", "<hidden>", "<hidden>", (UNCOMPARED,)),)
+
+
+def test_roles_that_disagree_on_what_a_version_uses_ask(plan):
+    [run] = plan(
+        {DEFAULTS: "app_version: '{{ release }}'\nrelease: '1.1'"},
+        {
+            DEFAULTS: "app_version: '{{ release }}'\nrelease: '1.0'",
+            BOOK: "- {hosts: web, roles: [web, helper]}",
+            "roles/helper/defaults/main.yml": "release: '2.0'",
+        },
+    )
+    assert "release has different defaults in the playbook's roles." in run.reasons
 
 
 @pytest.mark.parametrize("group_membership", [False, True])
