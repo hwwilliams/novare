@@ -536,7 +536,7 @@ def test_a_group_priority_asks_when_it_changes_the_connection(plan, port, reason
     baseline = {
         SOURCE: JOINED,
         SPECIAL: port,
-        "inventory/group_vars/web.yml": port.replace("2222", "22").replace("81", "80"),
+        GROUP: port.replace("2222", "22").replace("81", "80"),
         extra: "special: {vars: {ansible_group_priority: 1}}",
     }
     # `special` sorts before `web`, so it wins only with a higher priority
