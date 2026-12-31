@@ -7,11 +7,13 @@ In the steps below, `web-01.example.com` stands for the host you try first and `
 ## What you need
 
 - A Linux machine with [uv](https://docs.astral.sh/uv/) and Git.
-- SSH access from that machine to your hosts. `ssh web-01.example.com` has to work without asking you anything, so accept each host's key once and load a key that has a passphrase into `ssh-agent`.
+- SSH access from that machine to your hosts and your Git server, without any question. Try `ssh web-01.example.com` in the terminal that will run `novare serve`. Accept each server's key once, and load a key that has a passphrase into `ssh-agent`.
 - No password to type for `become`. Use `sudo` that asks for none, or set `ansible_become_password` in an Ansible Vault file.
 - Your Ansible repo in [the layout Novare requires](layout.md), pushed to its `main` branch.
 
 ## 1. Get Novare
+
+The steps make two folders, `~/novare` and `~/novare-try`, and you delete both at the end. If either exists already, use another name for it.
 
 ```sh
 git clone https://github.com/hwwilliams/novare.git ~/novare
@@ -27,24 +29,27 @@ Novare runs your playbooks with its own copy of `ansible-core` 2.22, so the Ansi
 
 > **A host with `novare_policy: auto` deploys by itself.** Novare runs its whole playbook as soon as you merge a change that reaches it. While you try Novare, keep every host on `ask`.
 
-A host with no `novare_policy` asks. Find the places where your repo sets one, and change each `auto` to `ask`:
+A host with no `novare_policy` asks. Start on an up-to-date `main`, and find the places where your repo sets one:
 
 ```sh
 cd ~/ansible
+git switch main
+git pull
+git status
 git grep -n novare_policy
 ```
 
-The search prints nothing when your repo never sets one.
+`git status` has to show nothing to commit, so commit or move other work first. The search prints nothing when your repo never sets a policy. Change each `auto` it finds to `ask`.
 
-Then set your first host to `ask` with this line:
+For your first try, pick a host whose files in `inventory/host_vars/` aren't encrypted as a whole, because Novare can't read a setting in such a file. That host also needs this line:
 
 ```yaml
 novare_policy: ask
 ```
 
-If `inventory/host_vars/` already holds a file for the host, such as `web-01.example.com.yml`, add the line to that file. A folder of the same name would make Ansible stop reading it. Otherwise, save the line as `inventory/host_vars/web-01.example.com/novare.yml`.
+Skip this if one of its files already has it. Otherwise, add the line to the host's file, such as `inventory/host_vars/web-01.example.com.yml`. If the host has no file there, create `inventory/host_vars/web-01.example.com/novare.yml`. Don't create that folder next to an existing file, because Ansible would stop reading the file.
 
-Commit this to `main` and push it:
+Commit what you changed and push it:
 
 ```sh
 git add inventory
@@ -73,7 +78,7 @@ check_every = 10
 
 The [settings table](../README.md#run-the-service) lists the other settings.
 
-Run `novare serve` and every command that controls it from `~/novare-try`. They read `novare.toml` in the current folder, unless the `NOVARE_SETTINGS` variable or `--settings` names another file. In the wrong folder, they can use a settings file you didn't mean.
+Run `novare serve` and every command that controls it from `~/novare-try`, because they read the `novare.toml` in the current folder. In the wrong folder, they can use a settings file you didn't mean. A `NOVARE_SETTINGS` variable in your shell wins over the folder's file, so unset it first.
 
 ## 4. Check your repo
 
@@ -96,7 +101,7 @@ Make a small change on a branch, so that nothing can deploy it yet:
 git switch -c try-novare
 ```
 
-Add this line to the same file as `novare_policy: ask`:
+Add this line to the host's file in `inventory/host_vars/`:
 
 ```yaml
 try_novare: 1
@@ -115,7 +120,7 @@ ask playbooks/web.yml on web-01.example.com
   The host's policy is ask.
 ```
 
-Your playbook's name takes the place of `web.yml`. Run `novare plan` like this before any merge. Each run it marks `auto` would start by itself. A change to a role or a group's settings can reach [many more hosts](layout.md#what-a-merge-deploys) than you expect.
+Your playbook's name takes the place of `web.yml`. Read every line of the plan. A role that reads other hosts' settings can bring more hosts into it, in the same run or in another one. If any run says `auto`, set its hosts to `ask` before you go on. Run `novare plan` like this before any later merge too, because a change to a role or a group's settings can reach [many more hosts](layout.md#what-a-merge-deploys) than you expect.
 
 Nothing reads `try_novare`, but the run still applies the whole playbook to the host. It changes whatever on the host already differs from your repo. To see most of those changes first, run the playbook the way you usually do, with `--limit web-01.example.com --check --diff`.
 
@@ -174,9 +179,15 @@ Not paused: `novare serve` starts what's ready.
   The host's policy is ask.
 ```
 
-If no `Planned` line appears, check that the push reached `main`. If it did, you merged before the first check had finished. Change the line to `try_novare: 2`, then commit and push.
+If no `Planned` line appears, look for an error in the `novare serve` terminal and fix that first. With no error, check that the push reached `main`. If it did, you merged before the first check had finished. Change the line to `try_novare: 2`, then commit and push.
 
-`novare show 1` lists the hosts and the changed files. Approve the run to start it:
+Approving a run starts every host in it, and run #1 may belong to another host. Find the run that names `web-01.example.com` and check its hosts with `novare show`:
+
+```sh
+novare show 1
+```
+
+If it lists only hosts you want to deploy now, approve it:
 
 ```sh
 novare approve 1
@@ -193,7 +204,7 @@ Run #1 done.
 
 ### If the run fails
 
-Read why with `novare log 1`. After you repair the host or your SSH setup, `novare retry 1` queues it again at the same commit, without asking. Restart `novare serve` first if you changed `ssh-agent` or an environment variable. A fix in your repo is a new merge instead. Its run takes the failed one's place and waits for you.
+Read why with `novare log 1`. After you repair the host or your SSH setup, `novare retry 1` queues it again at the same commit, without asking. Restart `novare serve` first if you changed `ssh-agent` or an environment variable. A fix in your repo is a new merge instead. When that merge changes something the host uses, a new run takes the failed one's place and waits for you. Some changes reach no host, such as one to `ansible.cfg`, and the failed run then stays. In that case, also change `try_novare` and merge that.
 
 ## Stop Novare
 
@@ -212,7 +223,7 @@ If it also says that a run is still running, wait until `novare status` no longe
 
 The queue stays paused until you run `novare resume`. Without the pause, the next start runs whatever is ready, including `auto` runs for merges made while Novare was stopped.
 
-If you did stop during a run, Novare marks it failed at the next start and queues it again. Run `novare pause` before that start, then drop the run with `novare skip` and its number from `novare status`.
+If you did stop during a run, run `novare pause` and then start `novare serve` again. It marks the run failed and queues it under a new number. Find that number with `novare status`, and drop the run with `novare skip`.
 
 ## Remove it
 
