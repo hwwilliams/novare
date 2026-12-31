@@ -207,8 +207,8 @@ class _Changes:
             if host not in hosts:
                 continue
             book = self.books[name]
-            # An installed role, or a lookup of a name built at run time, may use any of them
-            unsure = book.unsure or "vars" in reads or book.roles - self.roles.keys()
+            # An installed role, or a read through `vars` or `hostvars`, may use any of them
+            unsure = book.unsure or reads & {"vars", "hostvars"} or book.roles - self.roles.keys()
             used = keys if unsure else keys & reads
             if used:
                 self.add(name, path, {host})

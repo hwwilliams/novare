@@ -313,9 +313,24 @@ def test_a_role_novare_cannot_follow_may_read_any_hosts_settings(plan):
 
 
 def test_a_group_of_one_host_is_not_another_host_to_itself(plan):
-    reads = '- debug: {msg: "{{ hostvars[inventory_hostname] }}"}'
+    reads = "- debug: {msg: \"{{ groups['worker'] }}\"}"
     result = plan({"inventory/group_vars/worker.yml": "unused: 1"}, {"roles/worker/tasks/main.yml": reads})
     assert not result.playbooks
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "hostvars[inventory_hostname].setting",
+        "hostvars[inventory_hostname]['setting']",
+        "hostvars[inventory_hostname] | dict2items",
+    ],
+)
+def test_a_group_of_one_host_can_read_its_own_setting_through_hostvars(plan, expression):
+    path = "inventory/group_vars/worker.yml"
+    task = '- debug: {msg: "{{ ' + expression + ' }}"}'
+    result = plan({path: "setting: 1"}, {"roles/worker/tasks/main.yml": task})
+    assert result == Changes((PlaybookChange(OTHER, frozenset({WORKER}), frozenset({path})),), ())
 
 
 def test_a_task_file_can_have_any_name(plan):
