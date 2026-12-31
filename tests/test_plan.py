@@ -271,6 +271,21 @@ CONTAINER_ARGS = "- docker_container:\n  args: '{{ item }}'\n  loop: '{{ contain
 CONTAINER_LIST = "containers: [{name: db, image: 'postgres:16.4'}]"
 NEWER_LIST = CONTAINER_LIST.replace("16.4", "17.0")
 REGISTERED = "- command: cat /etc/tag\n  register: app_image\n" + container("{{ app_image.stdout }}")
+# Other ways to set a name over the role's default
+ACTION = "- action: set_fact app_image=postgres:16.4\n" + container("{{ app_image }}")
+LOCAL_ACTION = "- local_action: {module: set_fact, app_image: 'postgres:16.4'}\n" + container(
+    "{{ app_image }}"
+)
+ACTION_CONTAINER = (
+    "- action: community.docker.docker_container\n  args: '{{ item }}'\n  loop: '{{ containers }}'"
+)
+LOOP_VAR = container("{{ app_image }}", "  loop: ['postgres:16.4']\n  loop_control: {loop_var: app_image}")
+FACTS = "- set_fact: '{{ facts }}'\n" + container("{{ app_image }}")
+FACT_KEY = "- set_fact: {'{{ app }}_image': 'postgres:16.4'}\n" + container("{{ app_image }}")
+ANSIBLE_NAME = "- set_fact: {ansible_app_image: 'postgres:16.4'}\n" + container("{{ ansible_app_image }}")
+META = "roles/web/meta/main.yml"
+PARAMETER = "dependencies: [{role: base, app_image: 'postgres:16.4'}]"
+SHARED = "release: '16.4'\napps: [{image: 'postgres:{{ release }}'}]\nweb: {r: '{{ release }}'}"
 
 
 @pytest.mark.parametrize(
@@ -348,6 +363,31 @@ REGISTERED = "- command: cat /etc/tag\n  register: app_image\n" + container("{{ 
         ),
         # The merge takes the override away, so the default applies again
         ({TASK: SET_FACT, DEFAULTS: APP_DEFAULT}, {TASK: container("{{ app_image }}")}),
+        ({TASK: ACTION, DEFAULTS: APP_DEFAULT}, {TASK: ACTION.replace("16.4", "17.0")}),
+        ({TASK: LOCAL_ACTION, DEFAULTS: APP_DEFAULT}, {TASK: LOCAL_ACTION.replace("16.4", "17.0")}),
+        ({TASK: ACTION_CONTAINER, GROUP: CONTAINER_LIST}, {GROUP: NEWER_LIST}),
+        ({TASK: LOOP_VAR, DEFAULTS: APP_DEFAULT}, {TASK: LOOP_VAR.replace("16.4", "17.0")}),
+        (
+            {TASK: FACTS, DEFAULTS: APP_DEFAULT, GROUP: "facts: {app_image: 'postgres:16.4'}"},
+            {GROUP: "facts: {app_image: 'postgres:17.0'}"},
+        ),
+        ({TASK: FACT_KEY, DEFAULTS: APP_DEFAULT}, {TASK: FACT_KEY.replace("16.4", "17.0")}),
+        (
+            {TASK: ANSIBLE_NAME, DEFAULTS: "ansible_app_image: 'postgres:16.4'"},
+            {TASK: ANSIBLE_NAME.replace("16.4", "17.0")},
+        ),
+        (
+            {TASK: container("{{ app_image }}"), DEFAULTS: APP_DEFAULT, META: PARAMETER},
+            {META: PARAMETER.replace("16.4", "17.0")},
+        ),
+        # A whole container shares a variable with an image that's followed less well
+        (
+            {
+                TASK: LOOP + "\n- docker_container: '{{ web }}'",
+                GROUP: SHARED,
+            },
+            {GROUP: SHARED.replace("16.4", "16.5")},
+        ),
     ],
     ids=[
         "loop",
@@ -371,6 +411,15 @@ REGISTERED = "- command: cat /etc/tag\n  register: app_image\n" + container("{{ 
         "task vars over a default",
         "register",
         "override removed",
+        "action",
+        "local_action",
+        "action container",
+        "loop_var",
+        "templated set_fact",
+        "templated name",
+        "ansible name",
+        "dependency parameter",
+        "shared with a container",
     ],
 )
 def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
@@ -384,6 +433,20 @@ def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
     [run] = plan({TASK: task + "- debug: {msg: new}"}, {TASK: task})
     image = "postgres:{{ item }}"
     assert run.steps == (VersionStep("postgres", image, image, ("database", "versions can't be compared")),)
+
+
+def test_a_whole_container_puts_none_of_its_values_in_the_plan(plan):
+    group = "db_password: one\nweb: {env: {PASSWORD: '{{ db_password }}'}}"
+    baseline = {TASK: "- docker_container: '{{ web }}'", GROUP: group}
+    [run] = plan({GROUP: group.replace("one", "two")}, baseline)
+    assert run.steps == (VersionStep("{{ web }}", "{{ web }}", "{{ web }}", ("versions can't be compared",)),)
+
+
+def test_args_beside_an_image_are_not_a_whole_container(plan):
+    task = "- docker_container: {image: 'example.com/web:1.2'}\n  args: '{{ options }}'"
+    baseline = {TASK: task, GROUP: "options: {memory: 1g}"}
+    [run] = plan({GROUP: "options: {memory: 2g}"}, baseline)
+    assert run.policy == "auto"
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ from jinja2 import Environment, TemplateSyntaxError, nodes
 
 from novare.changes import (
     TEMPLATE,
+    calls,
     changed_keys,
     comparable_variables,
     find_expressions,
@@ -45,6 +46,7 @@ IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 # What Docker Compose fills in, such as ${TAG:-release}. It can hold another one, so this finds the innermost.
 FILLED_IN = re.compile(r"\$\{[^{}]*\}")
 UNREADABLE = "<unreadable>"
+WHOLE = "<whole>"  # Ends the place of a container that's one variable, whose image isn't written there
 SUFFIXES = ("_version", "_tag", "_image")
 # Files that only set variables, so a change to one shows in the values themselves
 VALUE_FILES = re.compile(r"inventory/(?:group|host)_vars/|roles/[^/]+/(?:defaults|vars)/")
@@ -156,16 +158,21 @@ def _images(repo: Repo, path: str) -> dict[tuple, str]:
     for place, item in mappings(value):
         if "image" in item:
             images[place] = _literal(item["image"])
-        for key in ("docker_container", "community.docker.docker_container"):
-            if key not in item:
+        for module, settings in calls(item):
+            if module not in ("docker_container", "community.docker.docker_container"):
                 continue
-            args = item[key]
-            if isinstance(args, str) and "image" in (options := parse_kv(args)):
-                images[(*place, key)] = _literal(options["image"])
-            # A whole container given as one variable holds an image that isn't written here
-            for source, value in ((key, args), ("args", item.get("args"))):
-                if isinstance(value, str) and value.lstrip().startswith("{{"):
-                    images[(*place, source, "whole")] = value
+            written = False
+            for number, given in enumerate(settings):
+                options = parse_kv(given) if isinstance(given, str) else given
+                if isinstance(options, dict) and "image" in options:
+                    written = True
+                    if isinstance(given, str):  # The walk over every mapping finds the others
+                        images[(*place, module, number)] = _literal(options["image"])
+            # A whole container given as one variable holds an image that isn't written here.
+            # Beside one that is, the variable can't replace it.
+            for number, given in enumerate(settings):
+                if not written and isinstance(given, str) and given.lstrip().startswith("{{"):
+                    images[(*place, module, number, WHOLE)] = given
     return images
 
 
@@ -197,7 +204,7 @@ def _image_variables(values, images):
     return names, databases, whole_images
 
 
-def _unfollowed(image: str, values: dict) -> bool:
+def _unfollowed(image: str, values: dict, overridden: set) -> bool:
     """Whether an image uses something Novare has no value for, so a change to it might not show."""
     todo, seen = [image], set()
     while todo:
@@ -216,8 +223,8 @@ def _unfollowed(image: str, values: dict) -> bool:
             used = {
                 name
                 for name in used - seen - BUILT_IN
-                # A merge can't change a fact, except the ones the repo writes to ansible_local
-                if name == "ansible_local" or not name.startswith("ansible_")
+                # A merge can't change a fact, except the ones the repo writes to ansible_local or sets
+                if name == "ansible_local" or name in overridden or not name.startswith("ansible_")
             }
             if used - values.keys():
                 return True
@@ -289,7 +296,9 @@ class Versions:
             effective = defaults | inventory | overrides
             overridden.update(*(role.sets for role in own))
             image_values = self._read_images(repo, book, own, errors)
-            tracked, database, whole = _image_variables(effective, image_values)
+            # A whole container's variables aren't versions, and can hold passwords
+            written = {key: value for key, value in image_values.items() if key[-1] != WHOLE}
+            tracked, database, whole = _image_variables(effective, written)
             names.update(tracked)
             databases.update(database)
             whole_images.update(whole)
@@ -314,14 +323,19 @@ class Versions:
         hidden = (changed | default_conflicts | role_conflicts) - names
         # A change to anything else can't reach an image without showing in its text or in a version
         if hidden or not all(map(VALUE_FILES.match, paths)):
-            current = {name: value for name, value in values[1].items() if name not in overridden}
+            # A name that's filled in as the task runs can hide any value
+            hides_any = any(name == "_raw_params" or TEMPLATE.search(str(name)) for name in overridden)
+            current = {
+                name: value for name, value in values[1].items() if not (hides_any or name in overridden)
+            }
             known = {name: value for name, value in current.items() if name in values[0]}
             old_images = set(images[0].values())
             unfollowed = {
                 image
-                for image in images[1].values()
+                for key, image in images[1].items()
                 # An image that's new to the host had no earlier value to lose
-                if _unfollowed(image, known if image in old_images else current)
+                if key[-1] == WHOLE
+                or _unfollowed(image, known if image in old_images else current, overridden)
             }
 
         # A role the host gains or loses brings or takes its images, though its own files didn't change.

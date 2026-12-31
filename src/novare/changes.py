@@ -15,7 +15,7 @@ from ansible.parsing.splitter import parse_kv
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.check import block_tasks, module_name, role_entries, role_name, task_role
+from novare.check import ROLE_KEYS, block_tasks, module_name, role_entries, role_name, task_role
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
@@ -414,7 +414,9 @@ def read_role(repo: Repo, role: str) -> _Role:
                     place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
                 )
                 if isinstance(value, dict):  # meta/main.yml
-                    includes.update(map(role_name, role_entries({"roles": value.get("dependencies")})))
+                    needed = role_entries({"roles": value.get("dependencies")})
+                    includes.update(map(role_name, needed))
+                    sets.update(*(entry.keys() - ROLE_KEYS for entry in needed))  # its parameters
                 expressions.extend(find_expressions(value))
             else:
                 expressions.extend(find_expressions(file.read_text(errors="replace")))
@@ -436,21 +438,39 @@ def read_role(repo: Repo, role: str) -> _Role:
     )
 
 
+def calls(task: dict) -> Iterator[tuple[str, list]]:
+    """Each key of a task as a module it may call, with the places its settings can be, `args:` last."""
+    for key, setting in task.items():
+        settings = [setting]  # for a key that's the module
+        if key in ("action", "local_action"):
+            settings = []
+            if isinstance(setting, dict):  # action: {module: include_role, name: web}
+                settings = [setting, setting.get("args")]
+                setting = setting.get("module")
+            if isinstance(setting, str):  # include_role name=web
+                key, *inline = setting.split(maxsplit=1) or [""]
+                settings += inline
+        if isinstance(key, str):
+            yield module_name(key), [*settings, task.get("args")]
+
+
 def _sets(tasks: Any) -> Iterator[str]:
     """The names that a role sets as it runs, which win over what the inventory or its defaults hold."""
     for _, item in mappings(tasks):
         if isinstance(item.get("vars"), dict):
             yield from item["vars"]
-        if isinstance(item.get("register"), str):
-            yield item["register"]
-        for key, setting in item.items():
-            if isinstance(key, str) and module_name(key) == "set_fact":
-                for given in (setting, item.get("args")):
-                    if isinstance(given, str):
-                        with suppress(AnsibleError):  # Ansible would stop at this task
-                            yield from parse_kv(given)
-                    elif isinstance(given, dict):
-                        yield from given
+        control = item.get("loop_control")
+        looped = [control.get("loop_var"), control.get("index_var")] if isinstance(control, dict) else []
+        yield from (name for name in (item.get("register"), *looped) if isinstance(name, str))
+        for module, settings in calls(item):
+            if module != "set_fact":
+                continue
+            for given in settings:
+                if isinstance(given, str):
+                    with suppress(AnsibleError):  # Ansible would stop at this task
+                        yield from parse_kv(given)
+                elif isinstance(given, dict):
+                    yield from given
 
 
 def _includes(tasks: Any) -> Iterator[str | None]:
@@ -460,19 +480,10 @@ def _includes(tasks: Any) -> Iterator[str | None]:
             continue
         for inner in (block_tasks(task), *map(task.get, ("pre_tasks", "tasks", "post_tasks", "handlers"))):
             yield from _includes(inner)
-        for key, setting in task.items():
-            settings = [setting]  # where the role's name can be, for a key that's the module
-            if key in ("action", "local_action"):
-                settings = []
-                if isinstance(setting, dict):  # action: {module: include_role, name: web}
-                    settings = [setting, setting.get("args")]
-                    setting = setting.get("module")
-                if isinstance(setting, str):  # include_role name=web
-                    key, *inline = setting.split(maxsplit=1) or [""]
-                    settings += inline
-            if isinstance(key, str) and module_name(key) in ("include_role", "import_role"):
+        for module, settings in calls(task):
+            if module in ("include_role", "import_role"):
                 # It can be named inline and under `args:`. Two different names ask.
-                named = {task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
+                named = {task_role({module: each}) for each in settings} - {None}
                 yield named.pop() if len(named) == 1 else None
 
 
