@@ -872,6 +872,12 @@ def test_a_play_keyword_that_reads_a_changed_variable_is_unsure(plan, book, path
             "- {hosts: web, roles: [web]}\n- {hosts: web, remote_user: root, roles: [login]}",
             "- {hosts: web, roles: [login]}\n- {hosts: web, remote_user: root, roles: [web]}",
         ),
+        (
+            "- {hosts: web, pre_tasks: [{block: [{import_role: {name: web}}]},"
+            " {remote_user: root, block: [{import_role: {name: login}}]}]}",
+            "- {hosts: web, pre_tasks: [{block: [{import_role: {name: login}}]},"
+            " {remote_user: root, block: [{import_role: {name: web}}]}]}",
+        ),
     ],
     ids=[
         "added",
@@ -885,6 +891,7 @@ def test_a_play_keyword_that_reads_a_changed_variable_is_unsure(plan, book, path
         "block",
         "another play",
         "roles swap plays",
+        "roles swap blocks",
     ],
 )
 def test_a_playbook_change_to_a_connection_keyword_is_unsure(plan, old, new):
@@ -904,13 +911,20 @@ def test_a_dependency_entry_can_set_a_connection_keyword(plan):
     [
         _book("remote_user: root, serial: 1, "),
         f"{_book('remote_user: root, ')}\n- {{hosts: web, remote_user: root, roles: [login]}}",
+        _book("user: root, "),
     ],
-    ids=["other keyword", "another play with the same"],
+    ids=["other keyword", "another play with the same", "old name"],
 )
 def test_a_playbook_change_that_keeps_the_connection_keywords_is_sure(plan, new):
     baseline = {BOOK: _book("remote_user: root, "), "roles/login/tasks/main.yml": "[]"}
     [run] = plan({BOOK: new}, baseline).playbooks
     assert run.reasons == set()
+
+
+def test_a_host_that_had_no_playbook_has_no_connection_keyword_to_change(plan):
+    new = INVENTORY.replace(f"{PEER}: ", f"{PEER}: , web-03.example.com: ")
+    [run] = plan({SOURCE: new}, {BOOK: _book("remote_user: root, ")}).playbooks
+    assert (run.hosts, run.reasons) == ({"web-03.example.com"}, set())
 
 
 def test_a_connection_keyword_plans_no_run_by_itself(plan):

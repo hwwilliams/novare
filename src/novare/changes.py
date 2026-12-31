@@ -638,8 +638,9 @@ def _task_keywords(tasks: Any, inherited: dict) -> Iterator[tuple[str | None, di
 
 
 def _keywords(place: dict) -> dict:
+    # Plain keys: one read from a file carries a mark that would make `user` and `remote_user` differ
     return {
-        "remote_user" if key == "user" else key: value
+        "remote_user" if key == "user" else str(key): value
         for key, value in place.items()
         if key in CONNECTION_KEYWORDS
     }
