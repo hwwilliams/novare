@@ -1042,6 +1042,13 @@ def _calls(one, two):
             },
         ),
         (
+            {META: "dependencies: [{role: login, vars: {login_name: root}}]"},
+            {
+                META: "dependencies: [{role: login, vars: {login_name: a}}]",
+                DEEP: "dependencies: [{role: other, remote_user: '{{ login_name }}', vars: {unused: 1}}]",
+            },
+        ),
+        (
             {BOOK: "- {hosts: web, roles: [web, {role: other, remote_user: root}]}"},
             {BOOK: "- {hosts: web, roles: [web]}"},
         ),
@@ -1059,6 +1066,7 @@ def _calls(one, two):
         "dependency vars",
         "two applied calls swap",
         "parameter from higher up",
+        "vars at both levels",
         "a new role with its own",
     ],
 )

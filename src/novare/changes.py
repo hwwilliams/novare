@@ -646,7 +646,11 @@ def _keyword_uses(roles: dict[str, _Role], play: dict) -> Iterator[tuple[Any, di
     while todo:
         name, call, keywords, inherited = todo.pop()
         name = name if isinstance(name, str) else None  # An older commit's playbooks aren't checked
-        parameters = inherited | {key: value for key, value in call.items() if key not in ROLE_KEYS}
+        given = call.get("vars")
+        parameters = inherited | {
+            key: value for key, value in call.items() if key not in (*ROLE_KEYS, "vars")
+        }
+        parameters |= given if isinstance(given, dict) else {}
         settings = dict(keywords)
         if any(find_expressions(list(keywords.values()))):  # A parameter can fill a template in
             settings["parameters"] = parameters
