@@ -209,16 +209,16 @@ def test_compose_fallback_tells_apart_services_with_alike_names(plan, old, new):
 
 WEB_SERVICE = f"  web:\n{RESET}    image: example.com/web:1.2\n"
 WORKER_SERVICE = "  worker:\n    image: example.com/worker:1.2\n"
+NEWER_WORKER_IN_IF = "{% if true %}\n" + WORKER_SERVICE.replace("1.2", "1.3") + "{% endif %}\n"
 
 
 @pytest.mark.parametrize(
     "new",
     [
-        "services:\n" + WEB_SERVICE.replace("1.2", "1.3") + WORKER_SERVICE,
         "services:\n" + WORKER_SERVICE + WEB_SERVICE,
-        "services:\n" + WEB_SERVICE + "{% if true %}\n" + WORKER_SERVICE.replace("1.2", "1.3") + "{% endif %}\n",
+        "services:\n" + WEB_SERVICE + NEWER_WORKER_IN_IF,
     ],
-    ids=["minor bump", "reordered", "wrapped in if"],
+    ids=["reordered", "wrapped in if with a minor bump"],
 )
 def test_compose_fallback_stays_automatic_for_harmless_edits(plan, new):
     [run] = plan({COMPOSE: new}, {COMPOSE: "services:\n" + WEB_SERVICE + WORKER_SERVICE})

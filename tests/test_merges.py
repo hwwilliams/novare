@@ -592,7 +592,7 @@ def test_a_skipped_change_is_remembered_when_its_playbook_is_removed_again(remot
         [run] = runs(queue)
         queue.skip(run.id)
         if first_came == "a restore":
-            book.unlink()
+            remove_dns(root, "playbook")
             merge()
             book.write_text(present)
             merge()
@@ -602,7 +602,7 @@ def test_a_skipped_change_is_remembered_when_its_playbook_is_removed_again(remot
 
     queue = Queue(queue.path)  # Novare restarts
     with queue.service():
-        book.unlink()
+        remove_dns(root, "playbook")
         merge()
         [held] = runs(queue)
         assert held.status == "waiting"
