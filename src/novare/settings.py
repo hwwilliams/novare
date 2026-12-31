@@ -34,8 +34,9 @@ def load_settings(path: Path) -> Settings:
     try:
         with path.open("rb") as file:
             values = tomllib.load(file)
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-        raise NovareError("Can't read the settings as TOML.") from None
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as err:
+        why = getattr(err, "strerror", None) or err  # `strerror` leaves out the path, already named
+        raise NovareError(f"Can't read the settings file {path.absolute()}: {why}") from None
 
     for key in values.keys() - {each.name for each in fields(Settings)}:
         raise NovareError(f"Unknown setting {key!r}.")

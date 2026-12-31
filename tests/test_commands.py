@@ -22,18 +22,28 @@ def novare(settings, capsys):
 
     def run(command, *args):
         capsys.readouterr()
-        code = cli.main([command, str(path), *map(str, args)])
+        code = cli.main([command, "--settings", str(path), *map(str, args)])
         out = capsys.readouterr()
         return code, out.out + out.err
 
     return run
 
 
+def test_the_settings_file_can_come_from_the_environment(queue, plan_change, novare, monkeypatch, capsys):
+    path = queue.path.parent.parent / "novare.toml"
+    monkeypatch.setenv("NOVARE_SETTINGS", str(path))
+    assert cli.main(["pause"]) == 0 and queue.snapshot().paused
+    assert cli.main(["resume", "--settings", str(path.with_name("other.toml"))]) == 2
+    out = capsys.readouterr()
+    assert f"Can't read the settings file {path.with_name('other.toml')}: No such file" in out.err
+    assert queue.snapshot().paused
+
+
 def test_a_missing_queue_is_not_created(tmp_path, capsys):
     path = tmp_path / "novare.toml"
     path.write_text("repo = 'repo'\ndata = 'data'\n")
     for command in ("status", "resume"):
-        assert cli.main([command, str(path)]) == 2
+        assert cli.main([command, "--settings", str(path)]) == 2
         assert "There's no queue" in capsys.readouterr().err
     assert not (tmp_path / "data").exists()
 
@@ -132,13 +142,15 @@ def test_status_shows_what_else_holds_a_failed_run(queue, plan_change, run_step,
     assert "Held: Run #9 has an open failure." in novare("status")[1]
 
 
-def test_output_to_a_reader_that_has_left(settings, plan_change, run_step, novare):
+def test_output_to_a_reader_that_has_left(settings, plan_change, run_step, novare, monkeypatch):
+    monkeypatch.delenv("NOVARE_SETTINGS", raising=False)
     plan_change()
     run_step()
     reader, writer = os.pipe()
     os.close(reader)
     done = subprocess.run(
-        [Path(sys.executable).with_name("novare"), "log", str(settings.data.parent / "novare.toml"), "1"],
+        [Path(sys.executable).with_name("novare"), "log", "1"],
+        cwd=settings.data.parent,  # Where `novare.toml` is found without `--settings`
         stdout=writer,
         stderr=subprocess.PIPE,
         timeout=60,

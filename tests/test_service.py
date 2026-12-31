@@ -97,14 +97,14 @@ def test_serve_stops_cleanly_on_sigterm(tmp_path, monkeypatch, capsys):
     # Only the service's own clock: subprocess sleeps with the real module while it waits for Git.
     clock = SimpleNamespace(time=time.time, sleep=lambda seconds: signal.raise_signal(signal.SIGTERM))
     monkeypatch.setattr(service, "time", clock)
-    assert cli.main(["serve", str(config)]) == 0
+    assert cli.main(["serve", "--settings", str(config)]) == 0
     out = capsys.readouterr().out
     assert "paused" in out and "Can't fetch the branch." in out and out.endswith("Stopped.\n")
     assert signal.getsignal(signal.SIGTERM) == previous
 
 
 def test_serve_reports_bad_settings(tmp_path, capsys):
-    assert cli.main(["serve", str(tmp_path / "missing.toml")]) == 2
+    assert cli.main(["serve", "--settings", str(tmp_path / "missing.toml")]) == 2
     assert "Can't read the settings" in capsys.readouterr().err
 
 
@@ -131,6 +131,6 @@ def test_a_second_signal_cannot_cut_the_cleanup_short(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "serve", serve)
     previous = [signal.getsignal(each) for each in cli.STOP_SIGNALS]
-    assert cli.main(["serve", str(config)]) == 0
+    assert cli.main(["serve", "--settings", str(config)]) == 0
     assert cleaned == [True]
     assert [signal.getsignal(each) for each in cli.STOP_SIGNALS] == previous

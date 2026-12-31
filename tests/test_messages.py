@@ -1,3 +1,4 @@
+import re
 import time
 import urllib.error
 from contextlib import nullcontext
@@ -8,7 +9,7 @@ from urllib.parse import parse_qs
 import pytest
 from conftest import ASK
 
-from novare import NovareError, messages, service
+from novare import NovareError, cli, messages, service
 from novare import queue as queue_module
 from novare.messages import Messenger
 from novare.plan import Run
@@ -45,8 +46,39 @@ def test_a_run_that_waits_is_sent_once(queue, plan_change, telegram):
     telegram.messenger().send_runs(queue)  # after a restart
     assert len(telegram.sent) == 1
     assert telegram.sent[0].startswith("Run #1 needs your approval: playbooks/app.yml")
-    assert telegram.sent[0].split("\n")[1] == "See it with `novare show`."
+    assert (
+        telegram.sent[0].split("\n")[1]
+        == "See it with `novare show 1`, and approve it with `novare approve 1`."
+    )
     assert queue.find_run(1).reasons[0] in telegram.sent[0]
+
+
+def test_the_printed_commands_work_as_typed(
+    settings, queue, plan_change, run_step, telegram, monkeypatch, capsys
+):
+    folder = settings.data.parent
+    (folder / "novare.toml").write_text(f"repo = '{settings.repo}'\ndata = '{settings.data}'\n")
+    monkeypatch.chdir(folder)
+    monkeypatch.delenv("NOVARE_SETTINGS", raising=False)
+
+    def type_the_commands_in(text):
+        typed = re.findall(r"`novare ([^`]*)`", text)
+        capsys.readouterr()
+        for command in typed:
+            assert cli.main(command.split()) == 0
+        return typed, capsys.readouterr().out
+
+    messenger = telegram.messenger()
+    plan_change(ASK)
+    messenger.send_runs(queue)
+    assert type_the_commands_in(telegram.sent[-1])[0] == ["show 1", "approve 1"]
+    run_step(code=4)
+    messenger.send_runs(queue)
+    assert type_the_commands_in(telegram.sent[-1])[0] == ["log 1"]
+    typed, out = type_the_commands_in(type_the_commands_in("`novare show 1`")[1])
+    assert typed == ["log 1"] and "one\ttab" in out
+    typed, out = type_the_commands_in(type_the_commands_in("`novare pause`")[1])
+    assert typed == ["resume"] and not queue.snapshot().paused
 
 
 def test_a_failure_is_tried_until_it_is_sent(queue, plan_change, run_step, telegram):

@@ -69,7 +69,7 @@ def show(settings: Settings, queue: Queue, run_id: int) -> None:
     if run.failure:
         say(f"Failure: {run.failure}")
     if run.log_file and (settings.logs / run.log_file).is_file():
-        say(f"Output: `novare log` with run {run.id}")
+        say(f"Output: `novare log {run.id}`")
 
 
 def _show_list(title: str, items) -> None:
