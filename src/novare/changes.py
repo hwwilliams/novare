@@ -606,8 +606,7 @@ def read_expressions(expressions: Iterable[str]) -> set[str]:
 
 def read_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
-        if isinstance(key, str):
-            yield key, read_expressions(find_expressions(value))
+        yield key, read_expressions(find_expressions(value))
 
 
 def word_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:

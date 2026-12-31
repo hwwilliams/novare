@@ -49,6 +49,8 @@ class Repo:
         self.root = root.resolve()
         self._loader = _Loader()
         self._loaded: dict[str, Any] = {}
+        # Inventory settings that were left out because their names aren't text: kind, owner and name
+        self.unnamed: dict[tuple[str, str, Any], None] = {}
 
     def load(self, path: str) -> Any:
         """A YAML file's content, which callers share and must not change. Encrypted values stay encrypted."""
@@ -147,11 +149,22 @@ class Repo:
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:
             raise CannotRead(where, f"has a part that Ansible leaves out: {skipped[0]}")
+        self._drop_unnamed(inventory)
         # Ansible fills a set variable in when it looks for a name's variables
         for name in [*inventory.groups, *inventory.hosts]:
             if os.path.expandvars(name) != name:
                 raise CannotRead(where, f"has the name `{name}`, which holds an environment variable")
         return inventory
+
+    def _drop_unnamed(self, inventory: InventoryManager) -> None:
+        """Ansible lets YAML read a setting's name as a number, true, false or null, which nothing after this
+        can use. It's left out rather than refused, so that a plan can still start from an older commit that
+        has one. `check` refuses it."""
+        for kind, owners in (("host", inventory.hosts), ("group", inventory.groups)):
+            for owner, entry in owners.items():
+                for name in [name for name in entry.vars if not isinstance(name, str)]:
+                    del entry.vars[name]
+                    self.unnamed[kind, owner, name] = None
 
     @cached_property
     def roles(self) -> set[str]:
