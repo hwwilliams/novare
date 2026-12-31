@@ -97,11 +97,11 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             plays = [(names, targets) for hosts, names, targets, _ in details if host in hosts]
             used = set().union(*(names for names, _ in plays))
             errors, allow = policy(host)
-            reasons = errors
+            reasons = set(errors)  # A copy, because the policy is cached
             if DELEGATED not in allow.get("all", []):
                 targets = [target for _, targets in plays for target in targets]
                 targets.extend(target for role in used & roles.keys() for target in roles[role].delegates)
-                reasons = errors | set(_delegates(host, targets, policy))  # The policy is cached
+                reasons.update(_delegates(host, targets, policy))
             groups[bool(reasons) and not serial].append((host, reasons))
         for batch in groups.values():
             hosts, reasons = zip(*batch, strict=True)

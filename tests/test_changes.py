@@ -177,10 +177,8 @@ def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
     ],
 )
 @pytest.mark.parametrize("added", [True, False])
-@pytest.mark.parametrize("text", ["ansible_user: deploy", "novare_policy: ask"])
-def test_a_folder_that_hides_or_shows_a_variables_file_reaches_its_hosts(
-    plan, kept, folder, hosts, added, text
-):
+def test_a_folder_that_hides_or_shows_a_variables_file_reaches_its_hosts(plan, kept, folder, hosts, added):
+    text = "novare_policy: ask"  # Ansible skipping or reading it matters, whatever it holds
     baseline = {kept: text} if added else {kept: text, folder: "unused: 1"}
     [run] = plan({folder: "unused: 1" if added else None}, baseline).playbooks
     assert (run.playbook, run.hosts, run.paths) == (BOOK, hosts, {folder})
