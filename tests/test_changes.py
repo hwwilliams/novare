@@ -3,7 +3,7 @@ from textwrap import dedent
 
 import pytest
 
-from novare.changes import Changes, PlaybookChange, _expressions, _read_expressions, find_changes
+from novare.changes import Changes, PlaybookChange, find_changes, find_expressions, read_expressions
 from novare.repo import Repo
 
 WEB = "web-01.example.com"
@@ -515,9 +515,9 @@ def test_example_loads_for_change_analysis():
 
 def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
     # A backslash that the pattern can read two ways doubles the time for each one, so this would never end.
-    assert _read_expressions(["'" + "\\" * 10_000 + " port"]) == {"port"}
+    assert read_expressions(["'" + "\\" * 10_000 + " port"]) == {"port"}
 
 
 def test_openers_before_one_closer_are_not_copied_once_each():
     text = "{{ " * 1000 + "port }}"
-    assert sum(map(len, _expressions(text))) < 2 * len(text)
+    assert sum(map(len, find_expressions(text))) < 2 * len(text)

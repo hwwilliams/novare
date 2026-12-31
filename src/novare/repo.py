@@ -88,18 +88,18 @@ class Repo:
 
     def plays(self, path: str) -> list[dict[str, Any]]:
         plays = self.load(path)
-        if _has_encrypted(plays):
+        if has_encrypted(plays):
             raise CannotRead(path, "holds an encrypted value, which belongs in the inventory")
-        if not _is_list_of(dict, plays):
+        if not is_list_of(dict, plays):
             raise CannotRead(path, "isn't a list of plays")
         if not plays:
             raise CannotRead(path, "has no plays")
         for play in plays:
             for key, kinds in PLAY_LISTS.items():
-                if not _is_list_of(kinds, play.get(key) or []):
+                if not is_list_of(kinds, play.get(key) or []):
                     raise CannotRead(path, f"has a play whose `{key}` isn't a list Ansible can use")
             hosts = play.get("hosts") or []
-            if not _is_list_of(str, hosts if isinstance(hosts, list) else [hosts]):
+            if not is_list_of(str, hosts if isinstance(hosts, list) else [hosts]):
                 raise CannotRead(path, "has a play whose `hosts` isn't a name or a list of names")
         return plays
 
@@ -119,7 +119,7 @@ class Repo:
 
     @cached_property
     def inventory_sources(self) -> list[str]:
-        files = sorted(p.relative_to(self.root) for p in _paths(self.root / "inventory") if p.is_file())
+        files = sorted(p.relative_to(self.root) for p in paths_below(self.root / "inventory") if p.is_file())
         return [str(f) for f in files if not any(IGNORED.search(os.fsencode(part)) for part in f.parts)]
 
     def read_inventory(self, path: str | None = None) -> InventoryManager:
@@ -170,7 +170,7 @@ class Repo:
         if not isinstance(content, dict):
             content = {"roles": content}  # An older form of the file is a list of roles
         listed = content.get("roles") or []
-        if not _is_list_of((str, dict), listed):
+        if not is_list_of((str, dict), listed):
             raise CannotRead("requirements.yml", "doesn't hold a list of roles")
         try:
             roles = [RoleRequirement.role_yaml_parse(e.copy() if isinstance(e, dict) else e) for e in listed]
@@ -186,7 +186,7 @@ class Repo:
         folder = self.root / "inventory"
         if not folder.exists():
             return
-        for path in [folder, *_paths(folder)]:
+        for path in [folder, *paths_below(folder)]:
             name = str(path.relative_to(self.root))
             if os.path.expandvars(name) != name:  # Ansible would fill it in and look for another name
                 raise CannotRead(name, "has a name that holds an environment variable")
@@ -226,7 +226,7 @@ def mappings(value: Any, path: tuple = ()) -> Iterator[tuple[tuple, dict]]:
                 yield from mappings(item, (*path, index))
 
 
-def _is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:
+def is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:
     """Whether it's a list of these. A mapping in it has to have text for its keys, as Ansible's own do."""
     return isinstance(value, list) and all(
         isinstance(item, kind) and (not isinstance(item, dict) or all(isinstance(key, str) for key in item))
@@ -234,13 +234,13 @@ def _is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:
     )
 
 
-def _has_encrypted(value: Any) -> bool:
+def has_encrypted(value: Any) -> bool:
     if isinstance(value, dict):
         value = list(value.values())
-    return any(map(_has_encrypted, value)) if isinstance(value, list) else isinstance(value, EncryptedString)
+    return any(map(has_encrypted, value)) if isinstance(value, list) else isinstance(value, EncryptedString)
 
 
-def _paths(folder: Path) -> Iterator[Path]:
+def paths_below(folder: Path) -> Iterator[Path]:
     def unreadable(error: OSError) -> None:
         raise error
 

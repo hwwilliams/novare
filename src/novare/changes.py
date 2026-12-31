@@ -12,8 +12,8 @@ from ansible.inventory.manager import InventoryManager
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.check import _inside, _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo, _has_encrypted, _paths, mappings
+from novare.check import block_tasks, module_name, role_entries, role_name, task_role
+from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
 VARS_LOOKUP = re.compile(
@@ -81,26 +81,29 @@ def find_changes(before: Repo, after: Repo, paths: Iterable[str]) -> Changes:
 class _Changes:
     def __init__(self, before: Repo, after: Repo):
         self.before, self.after = before, after
-        self.roles = {name: _read_role(after, name) for name in sorted(after.own_roles)}
+        self.roles = {name: read_role(after, name) for name in sorted(after.own_roles)}
         self.old_inventory, self.inventory = before.inventory, after.inventory
         self.old_hosts, _ = _inventory_state(self.old_inventory)
         self.new_hosts, _ = _inventory_state(self.inventory)
         self.old_targets = {
-            path: _hosts(self.old_inventory, before.plays(path)) for path in before.playbook_paths()
+            path: target_hosts(self.old_inventory, before.plays(path)) for path in before.playbook_paths()
         }
         self.books = {}
         for path in after.playbook_paths():
             plays = after.plays(path)
-            roles, dynamic = _with_roles(after, self.roles, plays)
+            roles, dynamic = with_roles(after, self.roles, plays)
             doubts = ["A role name can't be followed."] if dynamic else []
             if any(self.roles[role].unreadable for role in roles & self.roles.keys()):
                 doubts.append("A role can't be read.")
             self.books[path] = _Book(
-                _hosts(self.inventory, plays), roles, _read_expressions(_expressions(plays)), tuple(doubts)
+                target_hosts(self.inventory, plays),
+                roles,
+                read_expressions(find_expressions(plays)),
+                tuple(doubts),
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
         self.aliases = {
-            name: list(_aliases(_inventory_variables(after, host)[0]))
+            name: list(read_aliases(inventory_variables(after, host)[0]))
             for name, host in self.inventory.hosts.items()
         }
         self.reads = {
@@ -175,7 +178,7 @@ class _Changes:
     def requirements(self, path: str) -> None:
         old_roles, old_collections = self.before.requirements
         new_roles, new_collections = self.after.requirements
-        for role in _changed_keys(old_roles, new_roles):
+        for role in changed_keys(old_roles, new_roles):
             self.role(path, role)
         if _value(old_collections) != _value(new_collections):
             for name, book in self.books.items():
@@ -190,10 +193,10 @@ class _Changes:
             self.note(path, f"The group {owner} has no hosts.")
             return
         # A skipped file can hold a policy, so a switch asks whatever the file says
-        for reason in _switched(self.before, self.after, kind, owner):
+        for reason in switch_reasons(self.before, self.after, kind, owner):
             self.settings(path, hosts, reason)
         try:
-            changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
+            changed = changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
             reason = (
                 ("" if host_file else "The group's variables file is encrypted.")
@@ -239,7 +242,7 @@ class _Changes:
         used = set()
         for host in hosts:
             aliases = self.aliases.get(host, [])
-            used |= _through({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
+            used |= follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
     def moved_connection(self, host: str) -> bool:
@@ -266,7 +269,7 @@ class _Changes:
     def book_reads(self, book: _Book, host: str) -> set[str]:
         roles = [self.roles[role] for role in book.roles & self.roles.keys()]
         aliases = [*self.aliases.get(host, []), *(item for role in roles for item in role.defaults)]
-        return _through(book.reads.union(*(role.reads for role in roles)), aliases)
+        return follow_aliases(book.reads.union(*(role.reads for role in roles)), aliases)
 
     def source(self, path: str) -> None:
         if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
@@ -274,21 +277,21 @@ class _Changes:
             return
         old_hosts, old_groups = _source(self.before, path)
         new_hosts, new_groups = _source(self.after, path)
-        changed_hosts = _changed_keys(old_hosts, new_hosts)
-        changed_groups = _changed_keys(old_groups, new_groups)
+        changed_hosts = changed_keys(old_hosts, new_hosts)
+        changed_groups = changed_keys(old_groups, new_groups)
         if not changed_hosts and not changed_groups:
             return
         for group in changed_groups:
             old_vars, old_children = old_groups.get(group, ({}, []))
             new_vars, new_children = new_groups.get(group, ({}, []))
             scope = set(old_children) ^ set(new_children)
-            if _changed_keys(old_vars, new_vars):
+            if changed_keys(old_vars, new_vars):
                 scope.add(group)
             for member in scope:
                 changed_hosts |= _group_hosts(self.old_inventory, member) | _group_hosts(
                     self.inventory, member
                 )
-        hosts = changed_hosts & _changed_keys(self.old_hosts, self.new_hosts)
+        hosts = changed_hosts & changed_keys(self.old_hosts, self.new_hosts)
         for name, book in self.books.items():
             if affected := book.hosts & hosts:
                 reason = (
@@ -307,7 +310,7 @@ class _Changes:
             self.note(path, "The inventory changed without a change to a host's groups or settings.")
 
 
-def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]:
+def switch_reasons(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]:
     """The files on both sides of a merge that Ansible reads on only one of them."""
     old, new = (set(repo.variable_files(kind, owner)) for repo in (before, after))
     for path in sorted(old ^ new):
@@ -320,7 +323,7 @@ def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]
             )
 
 
-def _hosts(inventory: InventoryManager, plays: list[dict]) -> set[str]:
+def target_hosts(inventory: InventoryManager, plays: list[dict]) -> set[str]:
     if not inventory.hosts:
         return set()
     return {host.name for play in plays if play.get("hosts") for host in inventory.get_hosts(play["hosts"])}
@@ -333,12 +336,12 @@ def _role_extra(parts: list[str]) -> bool:
     )
 
 
-def _read_role(repo: Repo, role: str) -> _Role:
+def read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
     includes, defaults, expressions, delegates = set(), [], [], []
     unreadable = False
     variables, unreadable_variables, files = {"defaults": {}, "vars": {}}, set(), []
-    for file in sorted(_paths(folder)):
+    for file in sorted(paths_below(folder)):
         parts = list(file.relative_to(folder).parts)
         if not file.is_file() or _role_extra(parts):
             continue
@@ -350,10 +353,10 @@ def _read_role(repo: Repo, role: str) -> _Role:
                 values = _vars(repo, path)
                 # A folder such as defaults/main/ counts as one file
                 variables[section].setdefault(tuple(parts[1:2]), {}).update(values)
-                defaults.extend(_aliases(values))
+                defaults.extend(read_aliases(values))
             elif section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
-                if _has_encrypted(value):
+                if has_encrypted(value):
                     unreadable = True
                     continue
                 includes.update(_includes(value))
@@ -361,10 +364,10 @@ def _read_role(repo: Repo, role: str) -> _Role:
                     place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
                 )
                 if isinstance(value, dict):  # meta/main.yml
-                    includes.update(map(_role, _role_entries({"roles": value.get("dependencies")})))
-                expressions.extend(_expressions(value))
+                    includes.update(map(role_name, role_entries({"roles": value.get("dependencies")})))
+                expressions.extend(find_expressions(value))
             else:
-                expressions.extend(_expressions(file.read_text(errors="replace")))
+                expressions.extend(find_expressions(file.read_text(errors="replace")))
         except CannotRead as err:
             unreadable_variables.add(path)
             unreadable |= not err.encrypted or section not in variables
@@ -372,7 +375,7 @@ def _read_role(repo: Repo, role: str) -> _Role:
             unreadable = True
     return _Role(
         includes,
-        _read_expressions(expressions),
+        read_expressions(expressions),
         defaults,
         unreadable,
         tuple(delegates),
@@ -387,7 +390,7 @@ def _includes(tasks: Any) -> Iterator[str | None]:
     for task in tasks if isinstance(tasks, list) else []:
         if not isinstance(task, dict):
             continue
-        for inner in (_inside(task), *map(task.get, ("pre_tasks", "tasks", "post_tasks", "handlers"))):
+        for inner in (block_tasks(task), *map(task.get, ("pre_tasks", "tasks", "post_tasks", "handlers"))):
             yield from _includes(inner)
         for key, setting in task.items():
             settings = [setting]  # where the role's name can be, for a key that's the module
@@ -399,15 +402,15 @@ def _includes(tasks: Any) -> Iterator[str | None]:
                 if isinstance(setting, str):  # include_role name=web
                     key, *inline = setting.split(maxsplit=1) or [""]
                     settings += inline
-            if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
+            if isinstance(key, str) and module_name(key) in ("include_role", "import_role"):
                 # It can be named inline and under `args:`. Two different names ask.
-                named = {_task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
+                named = {task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
                 yield named.pop() if len(named) == 1 else None
 
 
-def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
+def with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
     """The roles these plays bring in, and whether there may be more that Novare can't name."""
-    names = [*(_role(entry) for play in plays for entry in _role_entries(play)), *_includes(plays)]
+    names = [*(role_name(entry) for play in plays for entry in role_entries(play)), *_includes(plays)]
     found = set()
     dynamic = False
     while names:
@@ -422,7 +425,7 @@ def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple
     return found, dynamic
 
 
-def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
+def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
     if isinstance(value, str):
         if bare:
             yield value
@@ -432,14 +435,14 @@ def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
             yield from TEMPLATE.findall(template[2:])
     elif isinstance(value, dict):
         for key, item in value.items():
-            yield from _expressions(key)
-            yield from _expressions(item, key in CONDITIONS)
+            yield from find_expressions(key)
+            yield from find_expressions(item, key in CONDITIONS)
     elif isinstance(value, list):
         for item in value:
-            yield from _expressions(item, bare)
+            yield from find_expressions(item, bare)
 
 
-def _read_expressions(expressions: Iterable[str]) -> set[str]:
+def read_expressions(expressions: Iterable[str]) -> set[str]:
     """The names they use. A lookup that finds a variable by its name counts as `vars`."""
     names = set()
     for expression in expressions:
@@ -450,13 +453,13 @@ def _read_expressions(expressions: Iterable[str]) -> set[str]:
     return names
 
 
-def _aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
+def read_aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
         if isinstance(key, str):
-            yield key, _read_expressions(_expressions(value))
+            yield key, read_expressions(find_expressions(value))
 
 
-def _through(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:
+def follow_aliases(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:
     """These names, and the ones their own values use."""
     while True:
         found = names.union(*(reads for key, reads in aliases if key in names))
@@ -474,7 +477,7 @@ def _vars(repo: Repo, path: str) -> dict:
     return value
 
 
-def _inventory_variables(repo: Repo, host: Host | None) -> tuple[dict, dict[str, CannotRead]]:
+def inventory_variables(repo: Repo, host: Host | None) -> tuple[dict, dict[str, CannotRead]]:
     if host is None:
         return {}, {}
     # Ansible loads every group's inline values before any of the groups' files.
@@ -503,7 +506,7 @@ def _value(value: Any) -> tuple:
     return "scalar", repr(value), is_trusted_as_template(value)
 
 
-def _changed_keys(old: dict, new: dict) -> set[str]:
+def changed_keys(old: dict, new: dict) -> set[str]:
     return {
         key
         for key in old.keys() | new.keys()
@@ -542,9 +545,9 @@ def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
 def _changed_settings(old: dict, new: dict, host: str) -> set[str]:
     old_vars, old_groups, _ = old.get(host, ({}, {}, []))
     new_vars, new_groups, _ = new.get(host, ({}, {}, []))
-    return _changed_keys(old_vars, new_vars) | set().union(
+    return changed_keys(old_vars, new_vars) | set().union(
         *(
-            _changed_keys(old_groups.get(group, {}), new_groups.get(group, {}))
+            changed_keys(old_groups.get(group, {}), new_groups.get(group, {}))
             for group in old_groups.keys() | new_groups.keys()
         )
     )

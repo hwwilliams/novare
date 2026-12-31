@@ -12,12 +12,12 @@ from ansible.parsing.splitter import parse_kv
 
 from novare.changes import (
     TEMPLATE,
-    _aliases,
-    _changed_keys,
-    _expressions,
-    _inventory_variables,
-    _read_expressions,
-    _through,
+    changed_keys,
+    find_expressions,
+    follow_aliases,
+    inventory_variables,
+    read_aliases,
+    read_expressions,
 )
 from novare.repo import CannotRead, Repo, mappings
 
@@ -150,20 +150,20 @@ def _role_variables(roles, section):
     values, conflicts = {}, set()
     for role in roles:
         for settings in role.variables[section].values():
-            conflicts.update(_changed_keys(values, settings) & values.keys() & settings.keys())
+            conflicts.update(changed_keys(values, settings) & values.keys() & settings.keys())
             values.update(settings)
     return values, conflicts
 
 
 def _image_variables(values, images):
-    aliases = list(_aliases(values))
+    aliases = list(read_aliases(values))
     names = {name for name in values if name.endswith(SUFFIXES)}
     databases, whole_images = set(), {name for name in names if name.endswith("_image")}
     for value in [*images.values(), *(_literal(values[name]) for name in whole_images)]:
-        refs = _through(_read_expressions(_expressions(value)), aliases)
+        refs = follow_aliases(read_expressions(find_expressions(value)), aliases)
         names.update(refs)
         repository = _image(value)[0]
-        repo_refs = _through(_read_expressions(_expressions(repository)), aliases)
+        repo_refs = follow_aliases(read_expressions(find_expressions(repository)), aliases)
         if DATABASES.search(repository) or any(
             DATABASES.search(_image(_literal(values.get(name)))[0]) for name in repo_refs
         ):
@@ -192,7 +192,7 @@ def _image_steps(paths, old, new) -> Iterator[VersionStep]:
 
 
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
-    for role in roles & _changed_keys(old, new):
+    for role in roles & changed_keys(old, new):
         first, last = (
             (_literal(side[role].get("version")) or UNREADABLE) if role in side else "" for side in (old, new)
         )
@@ -223,7 +223,7 @@ class Versions:
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
             defaults, ambiguous_defaults = _role_variables(own, "defaults")
             overrides, ambiguous_overrides = _role_variables(own, "vars")
-            inventory, bad = _inventory_variables(repo, repo.inventory.hosts.get(host))
+            inventory, bad = inventory_variables(repo, repo.inventory.hosts.get(host))
             effective = defaults | inventory | overrides
             image_values = self._read_images(repo, book, own, errors)
             tracked, database, whole = _image_variables(effective, image_values)
@@ -246,7 +246,7 @@ class Versions:
             errors.add(f"{name} has different values in the playbook's roles.")
 
         steps = set(_image_steps(paths, *images))
-        for name in (names & _changed_keys(*values)) - default_conflicts - role_conflicts:
+        for name in (names & changed_keys(*values)) - default_conflicts - role_conflicts:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             # A boolean rewritten as text reads the same here, but a template can tell them apart.
             if first != last or first in (UNREADABLE, "True", "False"):

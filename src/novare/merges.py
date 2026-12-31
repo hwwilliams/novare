@@ -9,9 +9,9 @@ from functools import cache
 from pathlib import Path
 from shlex import quote
 
-from novare.changes import Changes, _hosts, _inventory_variables, find_changes
+from novare.changes import Changes, find_changes, inventory_variables, target_hosts
 from novare.check import check
-from novare.commits import _changed_paths, read_commit, run_git
+from novare.commits import changed_paths, read_commit, run_git
 from novare.plan import Run, make_plan
 from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
@@ -68,7 +68,7 @@ def _rewritten(root: Path, commit: str) -> bool:
 def _critical(repo: Repo) -> set[str]:
     critical = set()
     for host in repo.inventory.hosts.values():
-        values, unreadable = _inventory_variables(repo, host)
+        values, unreadable = inventory_variables(repo, host)
         if values.get("novare_critical", False) is not False or any(
             not err.encrypted for err in unreadable.values()
         ):
@@ -127,7 +127,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
 
     @cache
     def changed(base):
-        return set(_changed_paths(root, base, tip))
+        return set(changed_paths(root, base, tip))
 
     paths = defaultdict(set)
     candidates = []
@@ -151,7 +151,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     targets, serial = {}, set()
     for book in repo.playbook_paths():
         plays = repo.plays(book)
-        targets.update(dict.fromkeys(_hosts(repo.inventory, plays), book))
+        targets.update(dict.fromkeys(target_hosts(repo.inventory, plays), book))
         if any("serial" in play for play in plays):
             serial.add(book)
     failed_paths = defaultdict(set)
