@@ -52,10 +52,12 @@ def plan(tmp_path):
         # Docker Compose's default, which has a colon of its own
         ("example.com/web:${TAG:-release}", "example.com/web:${TAG:-next}", ("versions can't be compared",)),
         (
-            "example.com/web:${TAG:-${RELEASE}}",
-            "example.com/web:${TAG:-${NEXT}}",
+            "example.com/web:${TAG:-${RELEASE:-${FALLBACK}}}",
+            "example.com/web:${TAG:-${RELEASE:-${NEXT}}}",
             ("versions can't be compared",),
         ),
+        # A new tag says nothing about a digest that's filled in elsewhere
+        ("example.com/web:1.2@${DIGEST}", "example.com/web:1.3@${DIGEST}", ("versions can't be compared",)),
     ],
 )
 def test_image_steps(plan, old, new, reasons):
@@ -364,8 +366,6 @@ def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
             container("{{ app_image if range(1) else omit }}"),
             {TASK: container("{{ app_image if range(1) else omit }}", "- debug: {msg: new}")},
         ),
-        # The host gains a role whose image is known
-        ("[]", {BOOK: "- {hosts: web, roles: [web, apps]}"}),
     ],
 )
 def test_images_do_not_ask_when_nothing_could_have_changed_them_unseen(plan, task, changes):
@@ -373,8 +373,6 @@ def test_images_do_not_ask_when_nothing_could_have_changed_them_unseen(plan, tas
         TASK: task,
         DEFAULTS: "app_image: 'example.com/web:{{ web_version }}'",
         GROUP: "web_version: '1.2'",
-        APPS: container("{{ apps_image }}"),
-        "roles/apps/defaults/main.yml": "apps_image: 'example.com/apps:1.2'",
     }
     [run] = plan(changes, baseline)
     assert run.policy == "auto"
@@ -771,3 +769,73 @@ def test_bad_old_version_file_asks(plan):
     [run] = plan({DEFAULTS: "app_version: '1.1'"}, {DEFAULTS: "["})
     assert run.policy == "ask"
     assert run.reasons == (f"{DEFAULTS} can't be read for version changes.",)
+
+
+ROLES = {
+    TASK: container("example.com/web:1.2"),
+    "roles/db/tasks/main.yml": container("postgres:17.0"),
+    "roles/extra/tasks/main.yml": container("example.com/extra:1.0"),
+    APPS: container("{{ apps_image }}"),
+    "roles/pinned/tasks/main.yml": container("example.com/pinned:1.0@${DIGEST}"),
+}
+GAINS_DB = VersionStep("postgres", "", "postgres:17.0", ("database",))
+LOSES_DB = VersionStep("postgres", "postgres:17.0", "", ("database", "container removed"))
+
+
+def book(roles):
+    return f"- {{hosts: web, roles: [{roles}]}}"
+
+
+@pytest.mark.parametrize(
+    ("old", "changes", "step"),
+    [
+        ("web", {BOOK: book("web, db")}, GAINS_DB),
+        ("", {BOOK: book("db")}, GAINS_DB),
+        ("web, db", {BOOK: book("web")}, LOSES_DB),
+        ("web, db", {BOOK: book("web"), "roles/db/tasks/main.yml": None}, LOSES_DB),
+        (
+            "web",
+            {BOOK: book("web, extra")},
+            VersionStep("example.com/extra", "", "example.com/extra:1.0", ()),
+        ),
+        # Its text is a variable, as when the container is added to a role the host has
+        (
+            "web",
+            {BOOK: book("web, apps")},
+            VersionStep("{{ apps_image }}", "", "{{ apps_image }}", ("versions can't be compared",)),
+        ),
+        (
+            "web",
+            {BOOK: book("web, pinned")},
+            VersionStep(
+                "example.com/pinned",
+                "",
+                "example.com/pinned:1.0@${DIGEST}",
+                ("versions can't be compared",),
+            ),
+        ),
+    ],
+    ids=[
+        "gains",
+        "gains its first",
+        "loses",
+        "deleted",
+        "gains a container",
+        "gains a variable",
+        "gains a digest",
+    ],
+)
+def test_the_images_of_a_role_the_host_gains_or_loses_are_compared(plan, old, changes, step):
+    [run] = plan(changes, {**ROLES, BOOK: book(old)})
+    assert run.steps == (step,)
+    assert run.policy == ("ask" if step.reasons else "auto")
+
+
+def test_a_host_that_is_new_to_the_playbook_has_no_images_to_compare(plan):
+    new = INVENTORY.replace(f"{PEER}: ", f"{PEER}: , web-03.example.com: ")
+    baseline = {**ROLES, TASK: container("{{ web_image }}"), DEFAULTS: "web_image: 'example.com/web:1.2'"}
+    [run] = plan({SOURCE: new}, {**baseline, BOOK: book("web, db")})
+    # Only the variable is listed, as before, and no image
+    assert run.hosts == ("web-03.example.com",)
+    assert run.steps == (VersionStep("web_image", "", "example.com/web:1.2", ()),)
+    assert run.policy == "auto"
