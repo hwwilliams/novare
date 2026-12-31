@@ -624,3 +624,21 @@ def test_a_run_that_asks_about_its_connection_keeps_each_cause(plan):
         {SOURCE: JUMP.replace("jump-02", "jump-03"), HOST: "ansible_user: deploy"}, baseline
     ).playbooks
     assert {path for host, path, _ in run.impacts if host == WEB} == {SOURCE, HOST}
+
+
+def test_a_new_order_of_hosts_can_change_a_connection(plan):
+    first, second = "jump-01.example.com: ", "jump-02.example.com: "
+    old, new = (f"{INVENTORY}\njump: {{hosts: {{{a}, {b}}}}}" for a, b in ((first, second), (second, first)))
+    baseline = {SOURCE: old, GROUP: "ansible_host: \"{{ groups['jump'] | first }}\""}
+    [run] = plan({SOURCE: new, TASKS: "[]"}, baseline).playbooks
+    assert (run.reasons, run.paths) == ({FAR}, {SOURCE, TASKS})
+    assert not plan({SOURCE: new}, baseline).playbooks
+
+
+def test_a_variable_named_like_a_lookup_is_not_read_by_it(plan):
+    baseline = {
+        BOOK: "- {hosts: web, roles: [web, example.external]}",
+        TASKS: """- debug: {msg: "{{ query('inventory_hostnames', 'web') }}"}""",
+    }
+    [run] = plan({GROUP: "inventory_hostnames: 1"}, baseline).playbooks
+    assert run.reasons == {"An installed role might use inventory_hostnames."}

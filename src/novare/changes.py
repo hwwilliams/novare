@@ -26,7 +26,8 @@ NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
 CONNECTION = "An Ansible setting changed."
 # What can change a setting that's written the same: after a change elsewhere, or a move between groups
-FAR_READS = re.compile(rf"vars|inventory_hostnames|{OTHER_HOSTS.pattern}")
+GROUPS_LOOKUP = "inventory_hostnames()"  # Not a variable's name, so no variable counts as read
+FAR_READS = re.compile(rf"vars|{re.escape(GROUPS_LOOKUP)}|{OTHER_HOSTS.pattern}")
 MOVE_READS = re.compile(rf"group_names|{FAR_READS.pattern}")
 
 
@@ -150,9 +151,12 @@ class _Changes:
             else:
                 self.note(path, "Novare can't tell what reads this file.")
         # Only a run that's planned anyway asks: a connection by itself calls for no run
+        planned = defaultdict(set)
+        for name, impacts in self.reached.items():
+            for host, _, reason in impacts:
+                planned[name, host].add(reason)
         for name, path, host in self.reconnects:
-            asks = {reason for member, _, reason in self.reached.get(name, ()) if member == host}
-            if asks:
+            if asks := planned.get((name, host)):
                 far = "A connection setting may read the inventory or another host."
                 self.add(name, path, {host}, CONNECTION if CONNECTION in asks else far)  # One line is enough
         runs = tuple(
@@ -325,6 +329,9 @@ class _Changes:
         changed_hosts = changed_keys(old_hosts, new_hosts)
         changed_groups = changed_keys(old_groups, new_groups)
         if not changed_hosts and not changed_groups:
+            # A new order of a group's hosts changes what `groups['web'] | first` finds
+            if self.old_inventory.get_groups_dict() != self.inventory.get_groups_dict():
+                self.reconnects.update((name, path, host) for name, host in self.far_connections)
             return
         for group in changed_groups:
             old_vars, old_children = old_groups.get(group, ({}, []))
@@ -480,13 +487,13 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
 
 
 def read_expressions(expressions: Iterable[str]) -> set[str]:
-    """The names they use, and `vars` or `inventory_hostnames` for those lookups."""
+    """The names they use, `vars` for a lookup by name, and a marker for the lookup that reads the groups."""
     names = set()
     for expression in expressions:
         if VARS_LOOKUP.search(expression):
             names.add("vars")
         if "inventory_hostnames" in expression:  # A lookup that reads the groups, named in quotes
-            names.add("inventory_hostnames")
+            names.add(GROUPS_LOOKUP)
         unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
     return names
