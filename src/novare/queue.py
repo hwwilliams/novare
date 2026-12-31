@@ -324,7 +324,7 @@ def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
 
 
 def _newest_runs(db: sqlite3.Connection, status: str, *, ignore: str = "") -> dict[str, QueuedRun]:
-    """The newest run of each host that has one with this status, not counting the ignored status."""
+    """By host, its newest run where that run has this status. Runs with the ignored one don't count."""
     rows = db.execute(
         """SELECT host.value AS host, max(runs.id) AS id, runs.status
            FROM runs, json_each(runs.hosts) AS host
