@@ -15,27 +15,24 @@ HOST = "app-01.example.com"
 
 
 @pytest.fixture
-def novare(settings, capsys):
+def novare(settings_file, capsys):
     """Run a queue command as the shell would, and return its exit code and output."""
-    path = settings.data.parent / "novare.toml"
-    path.write_text(f"repo = '{settings.repo}'\ndata = '{settings.data}'\n")
 
     def run(command, *args):
         capsys.readouterr()
-        code = cli.main([command, "--settings", str(path), *map(str, args)])
+        code = cli.main([command, "--settings", str(settings_file), *map(str, args)])
         out = capsys.readouterr()
         return code, out.out + out.err
 
     return run
 
 
-def test_the_settings_file_can_come_from_the_environment(queue, plan_change, novare, monkeypatch, capsys):
-    path = queue.path.parent.parent / "novare.toml"
-    monkeypatch.setenv("NOVARE_SETTINGS", str(path))
+def test_the_settings_file_can_come_from_the_environment(queue, settings_file, monkeypatch, capsys):
+    monkeypatch.setenv("NOVARE_SETTINGS", str(settings_file))
     assert cli.main(["pause"]) == 0 and queue.snapshot().paused
-    assert cli.main(["resume", "--settings", str(path.with_name("other.toml"))]) == 2
-    out = capsys.readouterr()
-    assert f"Can't read the settings file {path.with_name('other.toml')}: No such file" in out.err
+    other = settings_file.with_name("other.toml")
+    assert cli.main(["resume", "--settings", str(other)]) == 2
+    assert f"Can't read the settings file {other}: No such file" in capsys.readouterr().err
     assert queue.snapshot().paused
 
 
@@ -142,15 +139,14 @@ def test_status_shows_what_else_holds_a_failed_run(queue, plan_change, run_step,
     assert "Held: Run #9 has an open failure." in novare("status")[1]
 
 
-def test_output_to_a_reader_that_has_left(settings, plan_change, run_step, novare, monkeypatch):
-    monkeypatch.delenv("NOVARE_SETTINGS", raising=False)
+def test_output_to_a_reader_that_has_left(settings_file, plan_change, run_step):
     plan_change()
     run_step()
     reader, writer = os.pipe()
     os.close(reader)
     done = subprocess.run(
         [Path(sys.executable).with_name("novare"), "log", "1"],
-        cwd=settings.data.parent,  # Where `novare.toml` is found without `--settings`
+        cwd=settings_file.parent,  # Where `novare.toml` is found without `--settings`
         stdout=writer,
         stderr=subprocess.PIPE,
         timeout=60,

@@ -93,6 +93,20 @@ def settings(history):
     return Settings(str(root), data)
 
 
+@pytest.fixture(autouse=True)
+def no_settings_variable(monkeypatch):
+    """The developer's own NOVARE_SETTINGS mustn't point a test at their queue."""
+    monkeypatch.delenv("NOVARE_SETTINGS", raising=False)
+
+
+@pytest.fixture
+def settings_file(settings):
+    """A `novare.toml` for `settings`."""
+    path = settings.data.parent / "novare.toml"
+    path.write_text(f"repo = '{settings.repo}'\ndata = '{settings.data}'\n")
+    return path
+
+
 @pytest.fixture
 def queue(settings):
     """A queue that isn't paused."""

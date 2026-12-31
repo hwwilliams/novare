@@ -54,19 +54,18 @@ def test_a_run_that_waits_is_sent_once(queue, plan_change, telegram):
 
 
 def test_the_printed_commands_work_as_typed(
-    settings, queue, plan_change, run_step, telegram, monkeypatch, capsys
+    settings_file, queue, plan_change, run_step, telegram, monkeypatch, capsys
 ):
-    folder = settings.data.parent
-    (folder / "novare.toml").write_text(f"repo = '{settings.repo}'\ndata = '{settings.data}'\n")
-    monkeypatch.chdir(folder)
-    monkeypatch.delenv("NOVARE_SETTINGS", raising=False)
+    monkeypatch.chdir(settings_file.parent)
+
+    def output_of(command):
+        capsys.readouterr()
+        assert cli.main(command.split()) == 0
+        return capsys.readouterr().out
 
     def type_the_commands_in(text):
         typed = re.findall(r"`novare ([^`]*)`", text)
-        capsys.readouterr()
-        for command in typed:
-            assert cli.main(command.split()) == 0
-        return typed, capsys.readouterr().out
+        return typed, "".join(map(output_of, typed))
 
     messenger = telegram.messenger()
     plan_change(ASK)
@@ -75,10 +74,10 @@ def test_the_printed_commands_work_as_typed(
     run_step(code=4)
     messenger.send_runs(queue)
     assert type_the_commands_in(telegram.sent[-1])[0] == ["log 1"]
-    typed, out = type_the_commands_in(type_the_commands_in("`novare show 1`")[1])
+    typed, out = type_the_commands_in(output_of("show 1"))
     assert typed == ["log 1"] and "one\ttab" in out
-    typed, out = type_the_commands_in(type_the_commands_in("`novare pause`")[1])
-    assert typed == ["resume"] and not queue.snapshot().paused
+    assert type_the_commands_in(output_of("pause"))[0] == ["resume"]
+    assert not queue.snapshot().paused
 
 
 def test_a_failure_is_tried_until_it_is_sent(queue, plan_change, run_step, telegram):
