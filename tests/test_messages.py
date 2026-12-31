@@ -85,6 +85,23 @@ def test_the_approval_message_names_the_versions_and_hides_what_the_plan_hides(
     assert not re.search("made-up|login", message)
 
 
+def test_a_value_from_the_repo_stays_on_its_line_in_a_message(queue, commit, settings, telegram):
+    def task(tag):
+        image = f"    image: |\n      example.com/web:{tag}\n"
+        return {"roles/app/tasks/main.yml": f"- docker_container:\n    name: app\n{image}"}
+
+    first = commit(task("1.2"))
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        commit(task("2.0"), first)
+        step(settings, queue, lock, str)
+    telegram.messenger().send_runs(queue)
+    [message] = telegram.sent
+    assert message.split("\n")[2:] == [
+        r"example.com/web: example.com/web:1.2\n -> example.com/web:2.0\n (versions can't be compared)"
+    ]
+
+
 def test_the_printed_commands_work_as_typed(
     settings_file, queue, plan_change, run_step, telegram, monkeypatch, capsys
 ):

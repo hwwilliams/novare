@@ -9,6 +9,7 @@ import urllib.request
 from collections.abc import Callable
 
 from novare import NovareError
+from novare.commands import plain
 from novare.queue import INTERRUPTED, Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
@@ -81,7 +82,7 @@ class Messenger:
 
 def _about(kind: str, run: QueuedRun) -> str:
     if kind == "approval":
-        why = "\n".join(run.why)
+        why = "\n".join(map(plain, run.why))
         how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
         return f"Run #{run.id} needs your approval: {run.target}\n{how}\n{why}"
     why = run.failure

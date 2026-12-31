@@ -93,27 +93,34 @@ def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatc
 
 
 def test_prints_each_version_change_once(commit, settings, queue, novare):
-    def files(database, web):
+    def files(postgres, redis, web):
         return {
-            "roles/app/tasks/main.yml": "- debug: {msg: '{{ postgres_version }} {{ web_version }}'}",
+            "roles/app/tasks/main.yml": (
+                "- debug: {msg: '{{ postgres_version }} {{ redis_version }} {{ web_version }}'}"
+            ),
             "inventory/group_vars/app.yml": (
                 "novare_policy: auto\n"
                 "novare_allow: {postgres_version: [database], web_version: [major version]}"
-                f"\npostgres_version: '{database}'\nweb_version: '{web}'"
+                f"\npostgres_version: '{postgres}'\nredis_version: '{redis}'\nweb_version: '{web}'"
             ),
         }
 
-    first = commit(files("16.2", "1.0"))
+    first = commit(files("16.2", "6.2", "1.0"))
     with queue.service() as lock:
         step(settings, queue, lock, str)
-        commit(files("17.0", "2.0"), first)
+        commit(files("17.0", "7.0", "2.0"), first)
         step(settings, queue, lock, str)
-    asked = "postgres_version: 16.2 -> 17.0 (database, major version)"
+    # A reason that `novare_allow` lifts isn't why the run asks
+    asked = (
+        "postgres_version: 16.2 -> 17.0 (major version)",
+        "redis_version: 6.2 -> 7.0 (database, major version)",
+    )
     allowed = "web_version: 1.0 -> 2.0 (major version)"
     _, out = novare("status")
-    assert f"\n  {asked}\n" in out and out.count("postgres_version") == 1 and "web_version" not in out
+    assert f"\n  {asked[0]}\n  {asked[1]}\n" in out and "web_version" not in out
+    assert out.count("postgres_version") == 1
     _, out = novare("show", 1)
-    assert f"Why:\n  {asked}\nVersions:\n  {allowed}\n" in out
+    assert f"Why:\n  {asked[0]}\n  {asked[1]}\nVersions:\n  {allowed}\n" in out
     assert out.count("postgres_version") == 1
 
 

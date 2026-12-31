@@ -1,7 +1,7 @@
 """Decides which runs can start without approval."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 from novare.changes import Changes, inventory_variables, read_role, switch_reasons, target_hosts, with_roles
@@ -29,8 +29,9 @@ class Run:
     def policy(self) -> str:
         return "ask" if self.plan_reasons else "auto"
 
-    def _asks(self, step: VersionStep) -> bool:
-        return any(f"{step.name}: {reason}" in self.reasons for reason in step.reasons)
+    def _asking(self, step: VersionStep) -> tuple[str, ...]:
+        """The reasons this version change asks for. `novare_allow` can lift some or all of them."""
+        return tuple(reason for reason in step.reasons if f"{step.name}: {reason}" in self.reasons)
 
     @property
     def why(self) -> tuple[str, ...]:
@@ -41,13 +42,13 @@ class Run:
         covered = {f"{step.name}: {reason}" for step in self.steps for reason in step.reasons}
         return (
             *(reason for reason in self.reasons if reason not in covered),
-            *(str(step) for step in self.steps if self._asks(step)),
+            *(str(replace(step, reasons=asked)) for step in self.steps if (asked := self._asking(step))),
         )
 
     @property
     def other_versions(self) -> tuple[str, ...]:
         """The version changes that `why` leaves out."""
-        return tuple(str(step) for step in self.steps if not self._asks(step))
+        return tuple(str(step) for step in self.steps if not self._asking(step))
 
 
 def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
