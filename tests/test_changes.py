@@ -495,10 +495,8 @@ def test_openers_before_one_closer_are_not_copied_once_each():
     assert sum(map(len, find_expressions(text))) < 2 * len(text)
 
 
-def test_a_connection_setting_in_a_role_default_plans_no_run_by_itself(plan):
+def test_a_value_that_a_roles_ansible_setting_uses_reaches_every_host_in_the_group(plan):
     default = {"roles/web/defaults/main.yml": "ansible_host: '{{ jump_address }}'"}
     result = plan({GROUP: "jump_address: b"}, {**default, GROUP: "jump_address: a"})
-    assert not result.playbooks
-    assert [item.reason for item in result.untied] == [
-        "No task, template or play on the group's hosts uses jump_address."
-    ]
+    [run] = result.playbooks
+    assert (run.hosts, run.paths, result.untied) == ({WEB, PEER}, {GROUP}, ())
