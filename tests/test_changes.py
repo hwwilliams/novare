@@ -910,6 +910,17 @@ def test_a_dependency_entry_can_set_a_connection_keyword(plan):
     assert run.reasons == ASKS
 
 
+def test_a_dependency_entry_keeps_the_keywords_of_its_play(plan):
+    meta = "roles/web/meta/main.yml"
+    # Another play already uses the port by itself, but not together with `root`
+    book = _book("remote_user: root, ") + "\n- {hosts: web, roles: [{role: other, port: 2222}]}"
+    baseline = {BOOK: book, meta: "dependencies: [{role: login}]"}
+    for role in ("login", "other"):
+        baseline[f"roles/{role}/tasks/main.yml"] = "[]"
+    [run] = plan({meta: "dependencies: [{role: login, port: 2222}]"}, baseline).playbooks
+    assert run.reasons == ASKS
+
+
 @pytest.mark.parametrize(
     "new",
     [
