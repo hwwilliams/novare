@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import html
 import http.client
+import io
 import re
 import signal
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from novare import cli, web
+from novare import cli, commands, web
 from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.queue import PlannedRun, Queue
@@ -174,19 +175,55 @@ def test_a_blocked_run_that_waits_says_both_why(queue, settings, visit):
     assert re.search(r"<dt>Held</dt>\s*<dd>\s*Run #1 has an open failure.", visit("/runs/2"))
 
 
+def test_a_held_runs_page_says_it_is_held(busy, visit):
+    page = visit(f"/runs/{busy['blog'].id}")
+    assert re.search(r'<li class="stop held">.*?<span class="state">Held</span>', page, re.DOTALL)
+
+
+def test_an_approved_runs_card_no_longer_says_why_it_waited(busy, queue, visit):
+    queue.approve(busy["dns"].id, "operator")
+    assert POLICY not in visit()
+
+
+def test_history_includes_replaced_runs(queue, visit):
+    for commit in ("a", "b"):
+        queue.add_merge(commit * 40, [planned("dns", "a", policy="ask")])
+    assert [(number, word.split(",")[0]) for number, word, _ in sections(visit())["History"]] == [
+        (1, "Replaced")
+    ]
+
+
+def test_a_finished_run_is_dated_by_when_it_ended(busy):
+    run = replace(busy["done"], created_at=1, started_at=2, ended_at=3)
+    assert commands.last_time(run) == 3
+    assert commands.last_time(replace(run, ended_at=None)) == 2
+
+
 def test_nothing_queued(queue, visit):
     page = visit()
     assert "Nothing is queued. Merge a change to the <code>main</code> branch" in page
     assert "<h2>" not in page
 
 
-def test_history_lists_the_newest_finished_runs(queue, visit, monkeypatch):
-    monkeypatch.setattr(web, "HISTORY", 2)
-    for name in ("one", "two", "three"):
-        queue.add_merge("a" * 40, [planned(name, f"roles/{name}/a")])
-        queue.finish(queue.start_next().id, 0)
-    queue.add_merge("b" * 40, [planned("four", "a")])  # An open run takes none of the history's room
-    assert [host for _, _, host in sections(visit())["History"]] == ["three", "two"]
+def test_history_lists_the_newest_finished_runs(queue, visit):
+    queue.add_merge("a" * 40, [planned(f"h{n}", f"roles/h{n}/a") for n in range(21)])
+    for number in range(1, 22):
+        queue.skip(number)
+    queue.add_merge("b" * 40, [planned("open", "a")])  # An open run takes none of the history's room
+    listed = [number for number, _, _ in sections(visit())["History"]]
+    assert listed == list(range(21, 1, -1))  # 20, as `novare history` lists
+
+
+def test_counts_one_run_that_needs_you(queue, visit):
+    queue.add_merge("a" * 40, [planned("dns", "a", policy="ask")])
+    page = visit()
+    assert "<h2>1 run needs you</h2>" in page and "Nothing is queued" not in page
+
+
+def test_a_running_run_alone_is_something_queued(queue, visit):
+    queue.add_merge("a" * 40, [planned("dns", "a")])
+    queue.start_next()
+    assert "Nothing is queued" not in visit()
 
 
 def test_a_run_page_has_what_show_and_log_print(busy, queue, visit):
@@ -208,7 +245,9 @@ def test_a_run_page_has_what_show_and_log_print(busy, queue, visit):
     assert re.search(r"<dt>Approved by</dt>\s*<dd>\s*operator, \d\d:\d\d", page)
     assert "<dt>Failure</dt>" not in page and "<dt>Started</dt>" not in page
     done = visit(f"/runs/{busy['done'].id}")
-    assert '<pre class="log" tabindex="0">\nmail went well\n</pre>' in done and "<dt>Ended</dt>" in done
+    assert '<pre class="log" tabindex="0">\nmail went well\n</pre>' in done
+    assert "<dt>Started</dt>" in done and "<dt>Ended</dt>" in done
+    assert "<li>roles/mail/a</li>" in done
     failed = visit(f"/runs/{busy['failed'].id}")
     assert "wiki did not" in failed and re.search(r"<dt>Failure</dt>\s*<dd>\s*The playbook", failed)
 
@@ -227,6 +266,13 @@ def test_says_why_there_is_no_output(busy, settings, visit):
     assert "Run #2 never started, so it has no output." in visit("/runs/2")
     output(settings, busy["running"], b"")
     assert "No output yet." in visit(f"/runs/{busy['running'].id}")
+
+
+def test_says_so_when_a_runs_output_cannot_be_read(busy, settings, visit):
+    log = settings.logs / busy["done"].log_file
+    log.unlink()
+    log.mkdir()
+    assert "Is a directory" in visit(f"/runs/{busy['done'].id}", status=503)
 
 
 def test_a_runs_output_comes_from_the_queue(queue, settings, visit):
@@ -257,6 +303,23 @@ def test_only_the_end_of_long_output_is_shown(busy, settings, visit, monkeypatch
     assert "\n01234567890123456789\n" in visit(f"/runs/{run.id}")
     output(settings, run, b"short\n")
     assert "only its end" not in visit(f"/runs/{run.id}")
+    output(settings, run, b"x" * 19 + b"\n")  # Exactly what's shown, so nothing is left out
+    assert "only its end" not in visit(f"/runs/{run.id}")
+
+
+def test_output_that_grows_while_it_is_read_stays_bounded(busy, settings, visit, monkeypatch):
+    class Growing(io.BytesIO):
+        def read(self, size=-1):
+            start = self.tell()
+            self.seek(0, io.SEEK_END)
+            self.write(b"added\n")
+            self.seek(start)
+            return super().read(size)
+
+    monkeypatch.setattr(web, "SHOWN", 20)
+    monkeypatch.setattr(web, "open_output", lambda settings, run: Growing(b"first\n" * 10))
+    page = visit(f"/runs/{busy['done'].id}")
+    assert "first" in page and "added" not in page
 
 
 def test_long_output_is_not_read_into_memory(busy, settings):
@@ -269,7 +332,7 @@ def test_long_output_is_not_read_into_memory(busy, settings):
         _, most = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert most < 8 * web.SHOWN
+    assert most < 4_000_000  # A few times what's shown, and far less than the log
 
 
 def test_text_from_the_repo_and_the_playbooks_stays_text(settings, queue):
@@ -446,6 +509,13 @@ def test_the_command_serves_this_computer_only(queue, settings_file):
     finally:
         server.kill()
         server.communicate()
+
+
+def test_the_page_is_on_port_8731_unless_told_otherwise(queue, settings_file, monkeypatch):
+    ports = []
+    monkeypatch.setattr(web, "serve_page", lambda settings, port, say: ports.append(port))
+    assert cli.main(["web", "--settings", str(settings_file)]) == 0
+    assert ports == [8731]
 
 
 def test_the_command_needs_a_queue_and_a_free_port(settings, settings_file, capsys):

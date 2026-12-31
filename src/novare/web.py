@@ -81,7 +81,6 @@ def serve_page(settings: Settings, port: int, say: Callable[[str], None]) -> Non
             lifespan="off",
             proxy_headers=False,
             server_header=False,
-            access_log=False,
             log_level="warning",
         )
         address = f"http://{ADDRESS}:{listener.getsockname()[1]}/"
@@ -121,8 +120,8 @@ def create_app(settings: Settings) -> FastAPI:
     )
     style = files("novare").joinpath("templates/style.css").read_text()
     address = shown_address(settings.repo)
-    # FastAPI's own pages of documentation load their scripts from other sites, so they're off.
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, telemetry=NO_TELEMETRY)
+    # FastAPI's pages of documentation load scripts from other sites. Without a schema it has none.
+    app = FastAPI(openapi_url=None, telemetry=NO_TELEMETRY)
 
     def page(name: str, status: int = 200, refresh: int | None = None, **values) -> HTMLResponse:
         template = pages.get_template(name)
