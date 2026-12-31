@@ -269,6 +269,11 @@ class _Changes:
             lookup = any("inventory_hostnames" in text for text in expressions)
             if lookup or used & self.role_names or any(map(MOVE_READS.fullmatch, used)):
                 return True
+            installed = any(
+                host in book.hosts and book.roles - self.roles.keys() for book in self.books.values()
+            )
+            if installed and used - new.keys():  # An installed role may define it
+                return True
         return bool(self.connection(changed, {host}))
 
     def settings(self, path: str, hosts: set[str], reason: str = "") -> None:

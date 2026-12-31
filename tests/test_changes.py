@@ -513,6 +513,7 @@ JOINED = f"{INVENTORY}\nspecial: {{hosts: {{{WEB}: }}}}"
         {ALL: "ansible_user: '{{ login_user }}'", "roles/web/defaults/main.yml": "login_user: example"},
         {ALL: "ansible_user: '{{ ansible_login }}'", "roles/web/defaults/main.yml": "ansible_login: a"},
         {ALL: "ansible_user: example", "roles/web/vars/main.yml": "ansible_user: other"},
+        {ALL: "ansible_user: '{{ external_login }}'", BOOK: "- {hosts: web, roles: [web, example.external]}"},
         # `special` replaces what the encrypted file may set
         {f"{ALL[:-4]}/vault.yml": VAULT + "61", SPECIAL: "ansible_user: example"},
     ],
@@ -526,6 +527,7 @@ JOINED = f"{INVENTORY}\nspecial: {{hosts: {{{WEB}: }}}}"
         "role default",
         "role default named ansible_",
         "role vars",
+        "installed role",
         "over an encrypted file",
     ],
 )
