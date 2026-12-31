@@ -210,8 +210,7 @@ def _plan(
                 # Not knowing how it ended is no reason to replace the repeat of an interrupted run.
                 # While the new plan asks anyway, nor is a SERIAL or LEFT that only the queued run has.
                 spare = {UNKNOWN_END, SERIAL, LEFT} if new else {UNKNOWN_END}
-                same = run.playbook == old.playbook
-                if same and new - queued <= {UNKNOWN_END} and queued - new <= spare:
+                if run.playbook == old.playbook and new - queued <= {UNKNOWN_END} and queued - new <= spare:
                     keep.add(host)
 
     runs = []

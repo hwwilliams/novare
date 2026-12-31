@@ -3,15 +3,12 @@
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
-from ansible.errors import AnsibleError
 from ansible.inventory.helpers import sort_groups
 from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
-from ansible.parsing.splitter import parse_kv
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
@@ -71,11 +68,7 @@ class _Role:
     unreadable: bool
     delegates: tuple[Any, ...]
     brings: list[tuple[str | None, dict, dict]]  # each call of another role, as `_role_tasks` gives it
-    variables: dict[str, dict[tuple, dict]]
     sources: list[dict]  # each variables file's own values
-    unreadable_variables: set[str]
-    files: list[str]
-    sets: set[str]
 
 
 @dataclass(frozen=True)
@@ -468,20 +461,15 @@ def read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
     includes, defaults, expressions, delegates, sources, brings = set(), [], [], [], [], []
     unreadable = False
-    variables, unreadable_variables, files = {"defaults": {}, "vars": {}}, set(), []
-    sets = set()
     for file in sorted(paths_below(folder)):
         parts = list(file.relative_to(folder).parts)
         if not file.is_file() or _role_extra(parts):
             continue
         path = file.relative_to(repo.root).as_posix()
-        files.append(path)
         section = parts[0]
         try:
-            if section in variables:
+            if section in ("defaults", "vars"):
                 values = _vars(repo, path)
-                # A folder such as defaults/main/ counts as one file
-                variables[section].setdefault(tuple(parts[1:2]), {}).update(values)
                 defaults.extend(read_aliases(values))
                 sources.append(values)
             elif section in ("tasks", "handlers", "meta"):
@@ -492,21 +480,16 @@ def read_role(repo: Repo, role: str) -> _Role:
                 calls_of_roles = list(_role_tasks(value, {}))
                 includes.update(name for name, _, _ in calls_of_roles)
                 brings.extend(calls_of_roles)
-                sets.update(_sets(value))
-                delegates.extend(
-                    place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
-                )
+                delegates.extend(place["delegate_to"] for place in mappings(value) if "delegate_to" in place)
                 if isinstance(value, dict):  # meta/main.yml
                     needed = role_entries({"roles": value.get("dependencies")})
                     includes.update(map(role_name, needed))
-                    sets.update(*(entry.keys() - ROLE_KEYS for entry in needed))  # its parameters
                     brings.extend((role_name(entry), entry, _keywords(entry)) for entry in needed)
                 expressions.extend(find_expressions(value))
             else:
                 expressions.extend(find_expressions(file.read_text(errors="replace")))
         except CannotRead as err:
-            unreadable_variables.add(path)
-            unreadable |= not err.encrypted or section not in variables
+            unreadable |= not err.encrypted or section not in ("defaults", "vars")
         except (AttributeError, TypeError, UnicodeError):
             unreadable = True
     return _Role(
@@ -516,11 +499,7 @@ def read_role(repo: Repo, role: str) -> _Role:
         unreadable,
         tuple(delegates),
         brings,
-        variables,
         sources,
-        unreadable_variables,
-        files,
-        sets,
     )
 
 
@@ -538,25 +517,6 @@ def calls(task: dict) -> Iterator[tuple[str, list]]:
                 settings += inline
         if isinstance(key, str):
             yield module_name(key), [*settings, task.get("args")]
-
-
-def _sets(tasks: Any) -> Iterator[str]:
-    """The names that a role sets as it runs, which win over what the inventory or its defaults hold."""
-    for _, item in mappings(tasks):
-        if isinstance(item.get("vars"), dict):
-            yield from item["vars"]
-        control = item.get("loop_control")
-        looped = [control.get("loop_var"), control.get("index_var")] if isinstance(control, dict) else []
-        yield from (name for name in (item.get("register"), *looped) if isinstance(name, str))
-        for module, settings in calls(item):
-            if module != "set_fact":
-                continue
-            for given in settings:
-                if isinstance(given, str):
-                    with suppress(AnsibleError):  # Ansible would stop at this task
-                        yield from parse_kv(given)
-                elif isinstance(given, dict):
-                    yield from given
 
 
 def _role_tasks(tasks: Any, inherited: dict) -> Iterator[tuple[str | None, dict, dict]]:

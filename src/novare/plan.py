@@ -61,13 +61,11 @@ def _roles(repo: Repo) -> dict:
 
 
 def _play_details(repo, roles, path):
-    if path not in repo.playbook_paths():
-        return []
     return [
         (
             target_hosts(repo.inventory, [play]),
             with_roles(repo, roles, [play])[0],
-            [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
+            [place["delegate_to"] for place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
         for play in repo.plays(path)
@@ -87,11 +85,11 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
     policy = cache(lambda name: _policy(before, after, name))
     runs = []
     for change in changes.playbooks:
-        new = _play_details(after, roles, change.playbook)
-        serial = any(serial for _, _, _, serial in new)
+        details = _play_details(after, roles, change.playbook)
+        serial = any(serial for _, _, _, serial in details)
         groups = defaultdict(list)
         for host in sorted(change.hosts):
-            plays = [(names, targets) for hosts, names, targets, _ in new if host in hosts]
+            plays = [(names, targets) for hosts, names, targets, _ in details if host in hosts]
             used = set().union(*(names for names, _ in plays))
             errors, allow = policy(host)
             reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}

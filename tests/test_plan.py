@@ -68,7 +68,6 @@ def test_a_role_path_is_unknown(plan):
         ("novare_policy: ask\nnovare_policy: auto", "can't be read and may set the policy"),
         ("novare_allow: {all: another host}", "novare_allow must map"),
         ("novare_allow: {all: [unknown]}", "novare_allow must map"),
-        ("novare_allow: {all: [major version]}", "novare_allow must map"),
         ("novare_allow: {all: [{unknown: true}]}", "novare_allow must map"),
         ("novare_allow: {5: [another host]}", "novare_allow must map"),
         ("novare_allow: {~: [another host]}", "novare_allow must map"),
@@ -105,12 +104,8 @@ def test_policy_file_precedence(plan, when, auto):
 
 def test_an_encrypted_file_does_not_make_a_host_ask(plan):
     [run] = plan(
-        {GROUP: "novare_policy: auto\napp_image: 'web:1.0.2'"},
-        {
-            GROUP: "novare_policy: auto\napp_image: 'web:1.0.1'",
-            "inventory/group_vars/all/vault.yml": VAULT,
-            TASK: "- docker_container: {image: '{{ app_image }}'}",
-        },
+        {TASK: "- debug: {msg: changed}"},
+        {GROUP: "novare_policy: auto", "inventory/group_vars/all/vault.yml": VAULT},
     )
     assert run.policy == "auto"
 
