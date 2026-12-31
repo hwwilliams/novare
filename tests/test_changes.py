@@ -460,11 +460,11 @@ def test_requirements_role_source_and_version_reach_users(plan, new):
     assert run.reasons == ({"A role name can't be followed."} if new is None else set())
 
 
-def test_collection_change_is_unsure_for_every_playbook(plan):
+def test_a_collection_change_reaches_every_playbook(plan):
     old = "collections: [{name: example.tools, version: '1'}]"
     result = plan({"requirements.yml": old.replace("'1'", "'2'")}, {"requirements.yml": old})
     assert {run.playbook for run in result.playbooks} == {BOOK, OTHER}
-    assert all(run.reasons == {"A collection changed."} for run in result.playbooks)
+    assert all(run.reasons == set() for run in result.playbooks)
 
 
 def test_unplaced_paths_are_reported(plan):

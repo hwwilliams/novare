@@ -179,7 +179,7 @@ class _Changes:
         if _value(old_collections) != _value(new_collections):
             for name, book in self.books.items():
                 if book.hosts:
-                    self.add(name, path, book.hosts, "A collection changed.")
+                    self.add(name, path, book.hosts)
 
     def variables(self, path: str, kind: str, parts: list[str]) -> None:
         host_file = kind == "host_vars"

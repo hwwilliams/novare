@@ -93,7 +93,7 @@ Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merg
 | A group variables file | The group's hosts whose roles or plays use the changed setting |
 | `hosts.yml` or another inventory source | Hosts that are new or whose groups or settings changed, if they have a playbook |
 | A role's version or source in `requirements.yml` | Every playbook that uses that role |
-| A collection in `requirements.yml` | Every playbook, after approval |
+| A collection in `requirements.yml` | Every playbook |
 | `operations/`, documentation, and a role's tests | Nothing |
 
 You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run.
