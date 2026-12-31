@@ -36,12 +36,6 @@ def plan(tmp_path):
     return run
 
 
-def test_a_task_ansible_cannot_parse_asks(plan):
-    broken = "- docker_container: name=web image='web:2"
-    [run] = plan({TASK: broken}, {TASK: "- docker_container: name=web image=web:1"})
-    assert f"{TASK} can't be read for version changes." in run.reasons
-
-
 @pytest.mark.parametrize(
     ("old", "new", "reasons"),
     [
@@ -253,6 +247,12 @@ def test_free_form_docker_container_image(plan):
     [run] = plan({TASK: task + "2"}, {TASK: task + "1"})
     assert run.steps == (VersionStep("web", "web:1", "web:2", ("major version",)),)
     assert run.policy == "ask"
+
+
+def test_a_task_ansible_cannot_parse_asks(plan):
+    broken = "- docker_container: name=web image='web:2"
+    [run] = plan({TASK: broken}, {TASK: "- docker_container: name=web image=web:1"})
+    assert f"{TASK} can't be read for version changes." in run.reasons
 
 
 def container(image, more=""):

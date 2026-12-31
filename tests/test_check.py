@@ -42,6 +42,7 @@ def test_the_example_follows_the_layout():
         ({"playbooks/later/new.yml": "[]"}, "playbooks/later", "would miss"),
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
         ({"requirements.yml": "roles: [{version: 1}]"}, "requirements.yml", "can't be read"),
+        # Ansible's parser raises a TypeError for the first of these, and its own error for the second
         ({"requirements.yml": "roles: [{src: 5}]"}, "requirements.yml", "can't be read"),
         ({"requirements.yml": "['a,b,c,d']"}, "requirements.yml", "can't be read"),
         ({"inventory/web.yml": 'dns: {hosts: {"all ": }}'}, "inventory/", "The host name 'all ' has a space"),
