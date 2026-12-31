@@ -128,10 +128,15 @@ def test_contacts_nothing_when_a_partial_clone_lacks_a_file(history):
             server.accept()
 
 
-def test_a_git_failure_without_a_message_gives_its_exit_code(monkeypatch):
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [(b"", "Git stopped with code -9."), (b"fatal: first\nhint: second\n", "fatal: first")],
+)
+def test_a_git_failure_shows_its_first_line_or_exit_code(monkeypatch, output, reason):
     def killed(command, **options):
-        return subprocess.CompletedProcess(command, -9, b"", b"")
+        return subprocess.CompletedProcess(command, -9, b"", output)
 
     monkeypatch.setattr(subprocess, "run", killed)
-    with pytest.raises(NovareError, match="Git stopped with code -9"):
+    with pytest.raises(NovareError) as error:
         run_git(None, "--version")
+    assert str(error.value) == f"Can't read the Git repo. {reason}"

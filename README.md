@@ -40,7 +40,7 @@ A merge can also leave a host without a playbook before it got a queued change. 
 
 ## Messages
 
-With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been stuck for five minutes, such as when it can't fetch the branch or write to its queue. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks.
+With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been stuck for five minutes, such as when it can't fetch the branch or write to its queue. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks. When a fetch fails, the message and the service's output also give Git's reason, which can include your repo's address and file paths on Novare's machine. Novare takes a login or a query out of that address, but a `/`, `?` or `#` in the login of an `https` address has to be written as `%2F`, `%3F` or `%23`, or Git can read part of it as the server's address and show it.
 
 A message that can't be sent is tried again at later checks. If a message goes out but Novare can't record that, it repeats about once a minute until the queue can be written again. Novare doesn't send for a failure that is more than a day old.
 

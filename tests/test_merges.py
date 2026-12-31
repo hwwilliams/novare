@@ -97,6 +97,7 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(repo, settings
         if "fetch" in command:
             assert {"--no-recurse-submodules", "--no-tags", "--no-auto-maintenance"} <= set(command)
             assert env["GIT_TERMINAL_PROMPT"] == "0"
+            assert env["LC_ALL"] == "C"
             assert env["GIT_ASKPASS"] == env["SSH_ASKPASS"] == "/bin/false"
             ssh = split(env["GIT_SSH_COMMAND"])
             assert {"IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"} <= set(ssh)
@@ -417,6 +418,89 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(settings, queue
     assert "fake-password" not in str(error.value)
     assert (queue.history(), queue.snapshot().deployed, queue.snapshot().problem) == before
     assert queue.snapshot().planned == second
+
+
+NO_ACCESS = b"fatal: Could not read from remote repository.\n\nPlease make sure you have access.\n"
+
+
+def fail_fetch(monkeypatch, output):
+    real_run = subprocess.run
+
+    def run(command, **options):
+        if "fetch" in command:
+            return subprocess.CompletedProcess(command, 128, b"", output)
+        return real_run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        (
+            b"Warning: Identity file /srv/key not accessible.\r\n"
+            b"git@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
+            "Warning: Identity file /srv/key not accessible.\n"
+            "git@example.com: Permission denied (publickey).",
+        ),
+        (
+            b"@@@@@@@@\r\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\r\n@@@@@@@@\r\n"
+            b"Host key verification failed.\r\n" + NO_ACCESS,
+            "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.",
+        ),
+        (
+            b"remote: \nremote: No such project.\nremote: \nremote: =====\n\n" + NO_ACCESS,
+            "remote: No such project.",
+        ),
+        (
+            b"fatal: could not read Password for 'https://fake-token@example.com': No prompts\n",
+            "fatal: could not read Password for 'https://example.com': No prompts",
+        ),
+        (
+            b"fatal: unable to access 'https://git:fake-pa/ss@word@example.com/a.git/': URL rejected\n",
+            "fatal: unable to access 'https://example.com/a.git/': URL rejected",
+        ),
+        (
+            b"fatal: unable to access 'https://example.com/a.git?token=fake-token/': Could not connect\n",
+            "fatal: unable to access 'https://example.com/a.git': Could not connect",
+        ),
+        (
+            b"git:fake-pa/ss@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
+            "example.com: Permission denied (publickey).",
+        ),
+        (
+            b"fatal: Failed to connect to example.com port 443 after 21 ms: Could not connect\n",
+            "fatal: Failed to connect to example.com port 443: Could not connect",
+        ),
+        # Not an address, so it stays whole
+        (b"error: '/srv/a:b@caf\xe9' is not there\n", r"error: '/srv/a:b@caf\xe9' is not there"),
+        (b"", "Git stopped with code 128."),
+    ],
+)
+def test_a_failed_fetch_says_why_without_a_login(settings, queue, merge, monkeypatch, output, reason):
+    merge({})
+    fail_fetch(monkeypatch, output)
+    with pytest.raises(NovareError) as error:
+        check_merges(settings, queue)
+    assert str(error.value) == f"Can't fetch the branch. {reason}"
+
+
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("https://git:fake pa/ss@example.com/a.git", "<repo>"),
+        ("https://example.com/a.git?token=fake@token", "<repo>"),
+        ("/srv/my repos/ansible", "/srv/my repos/ansible"),  # A path holds no secret
+    ],
+)
+def test_a_failed_fetch_leaves_out_an_address_no_pattern_can_clean(
+    settings, queue, merge, monkeypatch, address, shown
+):
+    merge({})
+    fail_fetch(monkeypatch, f"fatal: unable to access '{address}/'\n".encode())
+    with pytest.raises(NovareError) as error:
+        check_merges(replace(settings, repo=address), queue)
+    assert str(error.value) == f"Can't fetch the branch. fatal: unable to access '{shown}/'"
 
 
 def test_cancelled_run_for_a_removed_host_cannot_start(queue, merge):

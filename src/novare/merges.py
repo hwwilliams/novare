@@ -1,6 +1,7 @@
 """Fetches the branch and saves its newest deploy plan."""
 
 import os
+import re
 from collections import defaultdict
 from collections.abc import Callable, Collection
 from contextlib import ExitStack
@@ -23,6 +24,12 @@ REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
 UNKNOWN_END = "Novare doesn't know how an earlier run on this host ended."
+# Git's general line after a failure over SSH or a local path
+NO_ACCESS = "fatal: Could not read from remote repository."
+# The login in an address, even one with an unescaped slash. SSH names its own without the "//".
+LOGIN = re.compile(r"(?<=//)\S*@|(?<![^\s'])[^\s'/]*:(?!//)[^\s']*@")
+# The query of an address, which can hold a token
+QUERY = re.compile(r"(//[^\s'?]*)\?[^\s']*")
 
 
 def _fetch(settings: Settings) -> tuple[Path, str]:
@@ -46,7 +53,9 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
         settings.repo,
         f"refs/heads/{settings.branch}:{BRANCH_REF}",
         error="Can't fetch the branch.",
+        explain=lambda output: _why(output, settings.repo),
         env={
+            "LC_ALL": "C",  # So Git's messages are the ones _why knows
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
             "GIT_SSH_COMMAND": ssh,
             "GIT_TERMINAL_PROMPT": "0",
@@ -56,6 +65,21 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
     )
     tip = run_git(root, "rev-parse", "--verify", BRANCH_REF, error="Can't read the branch tip.")
     return root, tip.decode().strip()
+
+
+def _why(output: str, address: str) -> str:
+    """What Git and SSH said about a failed fetch, without a login or a token."""
+    # A server can frame its message with rows such as "remote: ====".
+    lines = [line for line in output.splitlines() if re.search(r"\w", line.removeprefix("remote:"))]
+    if NO_ACCESS in lines[1:]:  # What's before it says why, and what follows is general advice
+        del lines[lines.index(NO_ACCESS) :]
+    reason = "\n".join(lines)
+    # A space or a query can split a secret where the patterns don't look, so leave the address out.
+    if "://" in address and re.search(r"[?\s]", address):
+        reason = reason.replace(address, "<repo>")
+    reason = QUERY.sub(r"\1", LOGIN.sub("", reason))
+    # curl's timing changes at every try, and the service repeats a problem whose text changes.
+    return re.sub(r" after \d+ (?:ms|milliseconds)", "", reason)
 
 
 def _rewritten(root: Path, commit: str) -> bool:
@@ -100,10 +124,10 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
         except CannotRead as err:
             trouble = str(err)
         else:
-            trouble = "\n".join(f"{p.where}\n{p.what}\n{p.fix}" for p in problems)
+            # A name from the repo can hold a line break, which would start a line of the Telegram message.
+            # Writing it out also writes a byte that isn't UTF-8, which couldn't be saved.
+            trouble = "\n".join(plain(part) for p in problems for part in (p.where, p.what, p.fix))
         if trouble:
-            # A file name's bytes that aren't UTF-8 can't be saved, so write them out, such as \udce9
-            trouble = trouble.encode(errors="backslashreplace").decode()
             return not queue.set_problem(tip, trouble, revision=state.revision)
         if planned is None:
             queue.set_first_commit(tip, repo.inventory.hosts)
