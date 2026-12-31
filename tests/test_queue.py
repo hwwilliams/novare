@@ -214,6 +214,23 @@ def test_a_skipped_failure_holds_nothing_back(queue):
     assert (app.run.follows, app.blocking_reason, web.blocking_reason) == (None, None, None)
 
 
+def test_a_skip_leaves_another_hosts_failure_open(queue):
+    queue.add_merge("first", [plan(APP)])
+    failed = queue.finish(queue.start_next().id, 1)
+    queue.add_merge("next", [plan(WEB)])
+    queue.skip(queue.snapshot().opened[1].run.id)
+    assert queue.snapshot().opened[0].blocking_reason == f"Run #{failed.id} has an open failure."
+
+
+def test_a_success_forgets_a_skipped_failure(queue):
+    queue.add_merge("first", [plan(APP)])
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    assert queue.snapshot().failed_paths == {APP: {SHARED}}
+    queue.add_merge("next", [plan(APP)])
+    queue.finish(queue.start_next().id, 0)
+    assert queue.snapshot().failed_paths == {}
+
+
 def test_retry_and_skip(queue):
     queue.add_merge("first", [plan(APP, policy="ask"), plan(DNS), plan(WEB, policy="ask")])
     waiting, ready, other = (item.run for item in queue.snapshot().opened)
@@ -346,7 +363,7 @@ def test_merge_rolls_back_if_it_stops_partway(queue):
 def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
     for name in ("queue.db", "queue.db.lock"):  # Another user who can open the lock could take it
         assert queue.path.with_name(name).stat().st_mode & 0o777 == 0o600
-    for version, message in ((8, "damaged"), (999, "newer Novare")):  # Version 8 marked no failure
+    for version, message in ((7, "queue"), (999, "newer Novare")):  # Version 7 saved no commit or time
         with closing(sqlite3.connect(queue.path)) as db:
             db.execute(f"PRAGMA user_version = {version}")
         with pytest.raises(QueueError, match=message):

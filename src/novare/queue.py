@@ -15,7 +15,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 9
+VERSION = 8
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -42,7 +42,6 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX one_running ON runs (status) WHERE status = 'running';
 CREATE TABLE failures (
     failed_id INTEGER NOT NULL REFERENCES runs, host TEXT NOT NULL,
-    skipped INTEGER NOT NULL DEFAULT 0, -- Holds nothing back, but a later revert still has to ask
     PRIMARY KEY (failed_id, host)
 );
 CREATE TABLE sent (
@@ -56,6 +55,17 @@ CRITICAL = "failed on a critical host, so this needs your approval."
 LEFT = "It includes a host that no playbook reaches any more."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
+"""
+
+
+# The failures that still hold runs back. A skip leaves the records, so a later revert still asks, but one
+# holds nothing once a run of its number or higher that has its host is skipped. Nothing is planned while a
+# run runs, so such a skip always comes after the failure.
+OPEN_FAILURES = """
+(SELECT failed_id, host FROM failures WHERE NOT EXISTS (
+    SELECT 1 FROM runs, json_each(runs.hosts)
+    WHERE status = 'skipped' AND runs.id >= failed_id AND value = host
+))
 """
 
 
@@ -204,8 +214,8 @@ def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
     records = defaultdict(list)
     # A host is in at most one open or running run, and that run holds the host's failures.
     for failed_id, holder_id, host in db.execute(
-        """SELECT failed_id, runs.id, host FROM failures, runs, json_each(runs.hosts)
-           WHERE NOT skipped AND status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
+        f"""SELECT failed_id, runs.id, host FROM {OPEN_FAILURES}, runs, json_each(runs.hosts)
+            WHERE status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
     ):
         held[failed_id].add(holder_id)
         origins[holder_id].add(failed_id)
@@ -373,7 +383,7 @@ class Queue:
                 (commit, now, packed_notes),
             ).lastrowid
             failures = defaultdict(set)
-            for host, failed_id in db.execute("SELECT host, failed_id FROM failures WHERE NOT skipped"):
+            for host, failed_id in db.execute(f"SELECT host, failed_id FROM {OPEN_FAILURES}"):
                 failures[host].add(failed_id)
             unchanged = set(unchanged_hosts)
             missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
@@ -519,12 +529,11 @@ class Queue:
 
     def skip(self, run_id: int) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            run = _find(db, run_id, *OPEN)
+            _find(db, run_id, *OPEN)
             db.execute(
                 "UPDATE runs SET status = 'skipped', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                 (self._clock(), run_id),
             )
-            db.executemany("UPDATE failures SET skipped = 1 WHERE host = ?", ((host,) for host in run.hosts))
             return _find(db, run_id)
 
     def set_paused(self, paused: bool) -> None:
