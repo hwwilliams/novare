@@ -36,9 +36,7 @@ def test_replacement_keeps_the_rest_and_its_approval(queue):
     queue.add_merge("first", [plan(APP, WEB, policy="ask"), plan(DNS)])
     original = queue.history()[-1]
     assert original.status == "waiting"
-    with pytest.raises(QueueError, match="different commit"):
-        queue.approve(original.id, "other", "operator")
-    approved = queue.approve(original.id, "first", "operator")
+    approved = queue.approve(original.id, "operator")
     assert (approved.status, approved.approved_by, approved.approved_at) == ("ready", "operator", 101)
     queue.add_merge("second", [plan(APP, policy="ask", playbook="playbooks/new.yml")], critical_hosts=(WEB,))
     rest, other, new = (item.run for item in queue.open_runs())
@@ -54,7 +52,7 @@ def test_replacement_keeps_the_rest_and_its_approval(queue):
     assert other.hosts == (DNS,)
     assert queue.get_run(original.id).status == "replaced"
     with pytest.raises(QueueError, match="must be waiting"):
-        queue.approve(original.id, "first", "operator")
+        queue.approve(original.id, "operator")
     assert queue.start_next().id == rest.id
 
 
@@ -91,7 +89,7 @@ def test_shared_failure_stays_open_through_a_failing_fix(queue):
     queue.add_merge("first", [plan(APP), plan(WEB), plan(DNS, paths=("inventory/hosts.yml",))])
     first = queue.start_next()
     failed = queue.finish(first.id, 1, failure="The playbook failed.")
-    assert (failed.status, failed.exit_code, failed.failure) == ("failed", 1, "The playbook failed.")
+    assert (failed.status, failed.failure) == ("failed", "The playbook failed.")
     assert queue.open_runs()[1].blocking_reason == f"Run #{first.id} has an open failure."
     unrelated = queue.start_next()
     assert unrelated.hosts == (DNS,)
@@ -128,7 +126,7 @@ def test_critical_failure_holds_until_every_host_finishes_or_is_skipped(queue):
     assert (fix.run.status, fix.run.follows, fix.blocking_reason) == ("waiting", first.id, None)
     assert "Critical failure" in fix.run.reasons[-1]
     assert f"#{first.id}" in other.blocking_reason
-    queue.approve(fix.run.id, "fix", "operator")
+    queue.approve(fix.run.id, "operator")
     queue.finish(queue.start_next().id, 0)
     assert queue.start_next() is None
     queue.skip(rest.run.id)
@@ -153,7 +151,7 @@ def test_retry_and_skip(queue):
     waiting, ready, other = (item.run for item in queue.open_runs())
     with pytest.raises(QueueError, match="must be failed"):
         queue.retry(waiting.id)
-    queue.approve(waiting.id, "first", "operator")
+    queue.approve(waiting.id, "operator")
     queue.finish(queue.start_next().id, 1)
     retry = queue.retry(waiting.id)
     assert (retry.status, retry.commit, retry.hosts, retry.follows, retry.approved_at) == (
@@ -186,13 +184,8 @@ def test_finish_records_deployed_commit_and_run_details(queue):
     )
     with pytest.raises(QueueError, match="doesn't exist"):
         queue.finish(run.id + 1, 0)
-    finished = queue.finish(run.id, 0, log_file="example.log")
-    assert (finished.status, finished.exit_code, finished.ended_at, finished.log_file) == (
-        "done",
-        0,
-        102,
-        "example.log",
-    )
+    finished = queue.finish(run.id, 0)
+    assert (finished.status, finished.ended_at, finished.log_file) == ("done", 102, f"{run.id}.log")
     assert queue.deployed_commits() == {APP: "first", WEB: "first"}
     with pytest.raises(QueueError, match="must be running"):
         queue.finish(run.id, 1)
@@ -222,10 +215,9 @@ def test_recover_after_service_stops(tmp_path):
     with reopened.service():
         assert reopened.start_next() is None
         failed = reopened.recover()
-        assert (failed.status, failed.failure, failed.exit_code, failed.log_file) == (
+        assert (failed.status, failed.failure, failed.log_file) == (
             "failed",
             "Novare stopped during this run.",
-            None,
             f"{failed.id}.log",
         )
         assert reopened.recover() is None
@@ -242,15 +234,6 @@ def test_recover_after_service_stops(tmp_path):
 def test_service_lock_outlives_the_service(tmp_path):
     queue = Queue(tmp_path / "queue.db")
     second = Queue(queue.path)
-    for change in (
-        queue.recover,
-        queue.start_next,
-        lambda: queue.finish(1, 0),
-        lambda: queue.add_merge("a", []),
-    ):
-        with pytest.raises(QueueError, match="needs the queue's service lock"):
-            change()
-
     with queue.service() as fd:
         queue.set_paused(False)
         queue.add_merge("first", [plan(APP), plan(WEB, policy="ask")])
@@ -264,7 +247,7 @@ def test_service_lock_outlives_the_service(tmp_path):
         with pytest.raises(QueueError, match="Another service holds"), second.service():
             pytest.fail("The child still holds the lock")
         waiting = second.open_runs()[0].run
-        assert second.approve(waiting.id, "first", "operator").status == "ready"
+        assert second.approve(waiting.id, "operator").status == "ready"
         assert second.get_run(run.id).status == "running"
     finally:
         child.communicate(timeout=5)
@@ -272,18 +255,10 @@ def test_service_lock_outlives_the_service(tmp_path):
         assert second.recover().id == run.id
 
 
-def test_merge_is_saved_once_and_waits_for_a_running_playbook(queue):
+def test_a_merge_keeps_its_notes(queue):
     notes = (UntiedChange("README.md", "This file needs no deploy."),)
-    assert queue.add_merge("first", [plan(APP, policy="ask")], notes=notes)
-    waiting = queue.history(1)[0]
-    queue.approve(waiting.id, "first", "operator")
-    queue.start_next()
-    assert not queue.add_merge("first", [plan(WEB)])
-    with pytest.raises(QueueError, match="while a run is in progress"):
-        queue.add_merge("second", [plan(APP)])
-    assert queue.get_merge("second") is None
-    assert queue.planned_commit() == "first"
-    assert queue.get_merge("first").notes == notes
+    queue.add_merge("first", [plan(APP)], notes=notes)
+    assert queue.get_merge(queue.history()[0].merge_id).notes == notes
 
 
 def test_merge_rolls_back_if_it_stops_partway(queue):
@@ -298,15 +273,13 @@ def test_merge_rolls_back_if_it_stops_partway(queue):
         queue.add_merge("second", [plan(APP)], unchanged_hosts=interrupted())
     reopened = Queue(queue.path)
     assert reopened.history() == (original,)
-    assert reopened.get_merge("second") is None
     assert reopened.deployed_commits() == {}
     assert reopened.planned_commit() == "first"
-    with pytest.raises(QueueError, match="only one run"):
-        queue.add_merge("second", [plan(APP), plan(APP)])
 
 
 def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
-    assert queue.path.stat().st_mode & 0o777 == 0o600
+    for name in ("queue.db", "queue.db.lock"):  # Another user who can open the lock could take it
+        assert queue.path.with_name(name).stat().st_mode & 0o777 == 0o600
     with closing(sqlite3.connect(queue.path)) as db:
         db.execute("PRAGMA user_version = 999")
     with pytest.raises(QueueError, match="newer Novare"):
@@ -317,16 +290,11 @@ def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
         with pytest.raises(QueueError, match="queue"):
             Queue(other)
         assert other.read_bytes() == contents
-    with pytest.raises(QueueError, match="queue"):
-        Queue(tmp_path / "missing" / "queue.db")
 
 
 def test_first_commit_unchanged_hosts_and_history(queue):
     assert queue.planned_commit() is None
     queue.set_first_commit("base", (APP, WEB, DNS))
-    queue.set_first_commit("base", (API,))
-    with pytest.raises(QueueError, match="already has a planned commit"):
-        queue.set_first_commit("other", ())
     queue.add_merge("first", [plan(APP, policy="ask")], unchanged_hosts=(WEB,))
     queue.add_merge("second", [plan(DNS)], unchanged_hosts=(APP, WEB, DNS))
     assert queue.planned_commit() == "second"
@@ -357,7 +325,7 @@ def test_critical_repair_holds_unrelated_runs(queue):
     other, repair = queue.open_runs()
     assert str(repair.run.id) in other.blocking_reason
     assert queue.start_next() is None
-    queue.approve(repair.run.id, "fix", "operator")
+    queue.approve(repair.run.id, "operator")
     queue.finish(queue.start_next().id, 0)
     assert queue.start_next().id == other.run.id
 
@@ -368,34 +336,6 @@ def test_a_critical_repair_can_pass_an_older_repair_of_the_same_change(queue):
     queue.finish(queue.start_next().id, 1)
     queue.add_merge("fix", [plan(APP), plan(WEB)], critical_hosts=(WEB,))
     assert queue.start_next().hosts == (WEB,)
-
-
-def test_repair_failure_must_have_its_own_failure_records(queue):
-    queue.add_merge("first", [plan(APP)])
-    queue.finish(queue.start_next().id, 1)
-    queue.add_merge("fix", [plan(APP)])
-    failed = queue.finish(queue.start_next().id, 1)
-    with closing(sqlite3.connect(queue.path)) as db, db:
-        db.execute("DELETE FROM failures WHERE failed_id = ?", (failed.id,))
-    with pytest.raises(QueueError, match="is damaged"):
-        Queue(queue.path)
-
-
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "DELETE FROM failures",
-        "UPDATE failures SET holder_id = (SELECT max(id) FROM runs)",
-        "UPDATE runs SET status = 'done' WHERE status = 'failed'",
-    ],
-)
-def test_invalid_failure_records_are_damaged(queue, damage):
-    queue.add_merge("first", [plan(APP), plan(WEB)])
-    queue.finish(queue.start_next().id, 1)
-    with closing(sqlite3.connect(queue.path)) as db, db:
-        db.execute(damage)
-    with pytest.raises(QueueError, match="is damaged"):
-        Queue(queue.path)
 
 
 def test_version_is_checked_in_later_transactions(queue):
@@ -412,7 +352,7 @@ def test_split_repair_gets_only_its_own_failure_links_and_reasons(queue):
     first = queue.finish(queue.start_next().id, 1)
     queue.add_merge("second", [plan(APP, WEB)], critical_hosts=(WEB,))
     repair = queue.open_runs()[0].run
-    queue.approve(repair.id, "second", "operator")
+    queue.approve(repair.id, "operator")
     second = queue.finish(queue.start_next().id, 1)
     queue.add_merge("third", [plan(APP, WEB)])
     repair = queue.open_runs()[0].run
@@ -429,7 +369,6 @@ def test_split_repair_gets_only_its_own_failure_links_and_reasons(queue):
     queue.skip(web.run.id)
     queue.add_merge("fifth", [plan(WEB, paths=("playbooks/web.yml",))])
     assert queue.open_runs()[0].run.id == app.run.id
-    Queue(queue.path)
 
 
 def test_split_auto_remainder_drops_approval_for_other_hosts_failure(queue):
@@ -447,25 +386,15 @@ def test_split_auto_remainder_drops_approval_for_other_hosts_failure(queue):
     assert (new.run.follows, new.run.critical_failures) == (failed.id, (failed.id,))
 
 
-def test_open_restores_private_permissions(queue):
-    queue.path.chmod(0o666)
-    Queue(queue.path)
-    assert queue.path.stat().st_mode & 0o777 == 0o600
-
-
 def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
-    queue.set_first_commit("base", [])
-    assert not queue.add_merge("base", [plan(APP)])
     queue.add_merge("first", [plan(APP)])
     failed = queue.finish(queue.start_next().id, 1)
     queue.add_merge("second", [])
     assert queue.add_merge("first", [plan(WEB, paths=("playbooks/web.yml",))])
-    assert not queue.add_merge("first", [])
     web = queue.start_next()
     assert web.commit == failed.commit
     assert web.merge_id != failed.merge_id
     assert queue.get_merge(failed.merge_id).id == failed.merge_id
-    assert queue.get_merge("first").id == web.merge_id
 
 
 def test_unchanged_hosts_replace_ready_runs_but_keep_failures(queue):
@@ -478,7 +407,7 @@ def test_unchanged_hosts_replace_ready_runs_but_keep_failures(queue):
 
 def test_merge_keeps_untouched_approval_and_commit(queue):
     queue.add_merge("first", [plan(APP, policy="ask")])
-    approved = queue.approve(queue.open_runs()[0].run.id, "first", "operator")
+    approved = queue.approve(queue.open_runs()[0].run.id, "operator")
     queue.add_merge("second", [plan(WEB)], unchanged_hosts=(DNS,))
     assert queue.get_run(approved.id) == approved
     assert queue.deployed_commits() == {DNS: "second"}
@@ -490,8 +419,6 @@ def test_planning_problem_stays_until_a_merge_is_saved(queue):
     queue.set_problem("broken", "The layout is missing.")
     problem = Queue(queue.path).problem()
     assert (problem.commit, problem.text) == ("broken", "The layout is missing.")
-    assert not queue.add_merge("first", [])
-    assert queue.problem() == problem
     queue.add_merge("fixed", [])
     assert queue.problem() is None
 
@@ -563,9 +490,8 @@ def test_seeded_queue_sequences(queue):
         elif open_runs:
             run = randomizer.choice(open_runs).run
             if action == "approve" and run.status == "waiting":
-                queue.approve(run.id, run.commit, "operator")
+                queue.approve(run.id, "operator")
             elif action == "retry" and run.status == "failed":
                 queue.retry(run.id)
             elif action == "skip":
                 queue.skip(run.id)
-        Queue(queue.path)

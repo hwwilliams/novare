@@ -159,14 +159,11 @@ def _critical(repo: Repo) -> set[str]:
 
 
 def check_merges(settings: Settings, queue: Queue) -> bool | None:
-    """Save the newest plan if the service is idle and the branch has moved.
+    """Save the newest plan if the branch has moved.
 
     Returns None when the queue changed during planning, so the newest commit still isn't planned.
     """
-    queue._require_service()
     state = queue.planning_state()
-    if state is None:
-        return False
     root, previous, tip, rewrite = _fetch(settings)
     planned, problem, opened = state.planned, state.problem, state.opened
     # A host that moved past the skipped run's base no longer has the change waiting.
@@ -209,18 +206,18 @@ def check_merges(settings: Settings, queue: Queue) -> bool | None:
     if trouble:
         return False if queue.set_problem(tip, trouble, revision=state.revision) else None
     if planned is None:
-        saved = queue.set_first_commit(tip, hosts, revision=state.revision, rewrite=rewrite)
-    else:
-        saved = queue.add_merge(
-            tip,
-            runs,
-            notes=notes,
-            critical_hosts=critical,
-            unchanged_hosts=unchanged,
-            missing_playbooks=missing,
-            revision=state.revision,
-            rewrite=rewrite,
-        )
+        queue.set_first_commit(tip, hosts, rewrite=rewrite)
+        return True
+    saved = queue.add_merge(
+        tip,
+        runs,
+        notes=notes,
+        critical_hosts=critical,
+        unchanged_hosts=unchanged,
+        missing_playbooks=missing,
+        revision=state.revision,
+        rewrite=rewrite,
+    )
     return saved or None
 
 
@@ -310,7 +307,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             for run, base in candidates
             for batch, asks in _split(run, rewritten_hosts)
         ]
-    critical_failure_hosts = frozenset().union(*(item.critical_failure_hosts for item in opened))
+    critical_failure_hosts = {host for item in opened for failed, host in item.failures if failed.critical}
     serial_asks = {
         run.playbook
         for run, _ in candidates

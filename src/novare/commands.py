@@ -128,7 +128,7 @@ def log(settings: Settings, queue: Queue, run_id: int, say: Say) -> None:
 
 
 def approve(queue: Queue, run_id: int, say: Say) -> None:
-    run = queue.approve(run_id, queue.find_run(run_id).commit, _who())
+    run = queue.approve(run_id, _who())
     say(f"Approved run #{run.id}. {_when_it_starts(queue, run.id)}")
 
 
