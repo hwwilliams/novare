@@ -1,3 +1,4 @@
+import os
 import subprocess
 import textwrap
 from pathlib import Path
@@ -68,8 +69,11 @@ def write_repo(tmp_path):
 
 
 def git(root, *args):
+    # A Git hook sets variables such as GIT_DIR, which would point these commands at the hook's repo
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
+        env=env,
         check=True,
         capture_output=True,
         text=True,

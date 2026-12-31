@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -14,9 +15,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from conftest import put, start_history
+from conftest import git, put, start_history
 
 from novare.queue import Queue, QueueError
+from novare.runner import _descendants
 
 NOVARE = Path(sys.executable).with_name("novare")
 LIMIT = 60  # Seconds for each wait, with room for a slow machine
@@ -82,7 +84,11 @@ def serving(folder, env):
         try:
             service.wait(LIMIT)
         except subprocess.TimeoutExpired:
-            service.kill()
+            # Ansible runs in a session of its own, so killing only the service would leave it running
+            for pid in _descendants(service.pid):  # The service and what it started
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            service.wait()
             raise
         finally:
             print(output.read_text())  # pytest shows this when the test fails
@@ -95,6 +101,8 @@ def test_deploys_from_a_merge_to_a_finished_run(folder):
         "HOME": str(folder / "home"),
         "TMPDIR": str(folder / "tmp"),
         "LC_ALL": "C.UTF-8",
+        # Ansible finds this folder from your user's name, not from HOME, so it has to be named
+        "ANSIBLE_REMOTE_TEMP": str(folder / "remote"),
     }
     for name in ("home", "tmp", "deployed", "repo"):
         (folder / name).mkdir()
@@ -127,7 +135,7 @@ def test_deploys_from_a_merge_to_a_finished_run(folder):
         deadline = time.monotonic() + LIMIT
         while not check():
             assert service.poll() is None, f"novare serve stopped before {what}."
-            assert time.monotonic() < deadline, f"Waited {LIMIT} seconds for {what}.\n{novare('status')}"
+            assert time.monotonic() < deadline, f"Waited {LIMIT} seconds for {what}."
             time.sleep(0.2)
 
     def first_commit_counted():
@@ -155,9 +163,22 @@ def test_deploys_from_a_merge_to_a_finished_run(folder):
         wait_until(lambda: set(states().values()) == {"done"}, "the approved and retried runs to finish")
         assert deployed() == {"web": "2", "db": "2", "job": "2"}
         assert "Nothing is queued." in novare("status")
+        assert (folder / "remote").is_dir()  # Ansible's temporary files stayed in the folder
 
     assert service.returncode == 0
     assert (folder / "serve.log").read_text().endswith("Stopped.\n")
     # Each playbook holds the service's lock, so getting it shows that none is left running
     with Queue(folder / "data" / "queue.db", create=False).service():
         pass
+
+
+def test_making_a_repo_leaves_the_one_your_shell_names_alone(tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-b", "main")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    put(tmp_path / "new", {"file": "text"})
+    start_history(tmp_path / "new")()
+    monkeypatch.undo()
+    assert git(other, "for-each-ref") == "" and git(other, "ls-files") == ""
