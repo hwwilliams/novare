@@ -128,7 +128,7 @@ This is Ansible's default order, and Novare always uses it. If your `ansible.cfg
 
 Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
 
-Novare doesn't read what a change does. On an `auto` host, a major update or a database upgrade deploys as soon as you merge it. Read a change before you merge it, or set the host to `ask`.
+Novare doesn't judge what a change does to your software. On an `auto` host, these deploy as soon as you merge them: a major update, a database upgrade, a role or image from a new address, and a change inside a wholly encrypted variables file of a host or a role. Read a change before you merge it, or set the host to `ask`.
 
 Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 

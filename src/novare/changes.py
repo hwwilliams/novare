@@ -213,7 +213,7 @@ class _Changes:
         try:
             changed = changed_keys(_vars(self.before, path), _vars(self.after, path))
         except CannotRead:
-            return  # The plan already asks about a role file that can't be read
+            return  # A broken file already makes the role ask. An encrypted one can't be compared.
         for name, book in self.books.items():
             hosts = {host for host in book.hosts if role in self.host_roles[host]}
             self.reconnect(name, path, hosts, changed)

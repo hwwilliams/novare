@@ -9,7 +9,6 @@ from novare.repo import Repo, is_list_of, mappings
 
 DELEGATED = "another host"
 SERIAL = "This playbook uses serial and one of its runs needs approval."
-ALLOW_REASONS = {DELEGATED}
 
 
 @dataclass(frozen=True)
@@ -48,10 +47,10 @@ def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, li
         errors.add("The host's policy is ask.")
     allow = values.get("novare_allow", {})
     if not isinstance(allow, dict) or not all(
-        isinstance(name, str) and is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons)
+        name == "all" and is_list_of(str, reasons) and set(reasons) <= {DELEGATED}
         for name, reasons in allow.items()
     ):
-        errors.add("novare_allow must map names to lists of known reasons.")
+        errors.add("novare_allow only takes {all: [another host]}.")
         allow = {}
     return errors, allow
 
