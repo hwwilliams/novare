@@ -37,6 +37,8 @@ roles/                  your own roles
 - a host name that starts with `!` or `&`, because a run for that host could reach other hosts
 - a name that starts or ends with a space, for a host that a playbook targets
 
+It also refuses a setting in an inventory file when YAML reads its name as a number, true, false or null, such as `80` or `on`.
+
 ## The four rules
 
 Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:

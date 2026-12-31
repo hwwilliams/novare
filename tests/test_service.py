@@ -26,6 +26,51 @@ def test_deploys_a_merge(commit, settings, queue):
     assert "second" in (settings.data / "logs" / "1.log").read_text()
 
 
+# A group's setting whose name YAML reads as a number
+NUMBERED = {
+    "inventory/hosts.yml": "app: {vars: {80: x}, hosts: {app-01.example.com: {ansible_connection: local}}}"
+}
+
+
+def test_a_setting_named_by_a_number_is_a_saved_problem(commit, settings, queue):
+    first = commit()
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        commit({**CHANGE, **NUMBERED}, first)
+        busy, trouble = step(settings, queue, lock, str)
+    assert not busy and "a setting whose name YAML reads as `80`" in trouble
+    assert queue.snapshot().problem.message == trouble
+
+
+def test_a_merge_that_takes_such_a_setting_out_can_be_planned(commit, settings, queue):
+    first = commit(NUMBERED)
+    queue.set_first_commit(first, ["app-01.example.com"])  # As Novare did before it refused the name
+    second = commit(CHANGE, first)
+    with queue.service() as lock:
+        assert step(settings, queue, lock, str) == (True, None)
+    assert queue.snapshot().planned == second
+    assert [run.status for run in queue.history()] == ["ready"]
+
+
+@pytest.mark.parametrize(
+    ("spare", "without"),
+    [  # A group without hosts, and a host without a playbook
+        ("{vars: {80: x}}", "{}"),
+        ("{hosts: {idle-01.example.com: {80: x}}}", "{hosts: {idle-01.example.com: }}"),
+    ],
+)
+def test_taking_such_a_setting_out_is_still_an_inventory_change(commit, settings, queue, spare, without):
+    inventory = "app: {{hosts: {{app-01.example.com: {{ansible_connection: local}}}}}}\nspare: {}"
+    first = commit({"inventory/hosts.yml": inventory.format(spare)})
+    queue.set_first_commit(first, ["app-01.example.com"])
+    # The role reads the inventory, which this merge changes, so the run asks
+    role = "- debug: {msg: '{{ hostvars }}'}"
+    commit({"inventory/hosts.yml": inventory.format(without), "roles/app/tasks/main.yml": role}, first)
+    with queue.service() as lock:
+        assert step(settings, queue, lock, str) == (True, None)
+    assert [run.status for run in queue.history()] == ["waiting"]
+
+
 def test_holds_runs_while_the_newest_commit_cannot_be_planned(
     plan_change, commit, settings, queue, monkeypatch
 ):

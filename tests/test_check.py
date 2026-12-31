@@ -209,6 +209,25 @@ def test_a_name_novare_cant_use_is_refused(write_repo, kind, name):
     assert problem.what.startswith(f"The {kind} name {name!r} ")
 
 
+@pytest.mark.parametrize("kind", ["host", "group"])
+@pytest.mark.parametrize(("name", "read"), [("80", "80"), ("on", "True"), ("null", "None"), ("1.5", "1.5")])
+def test_a_setting_whose_name_isnt_text_is_refused(write_repo, kind, name, read):
+    setting = f"{{{name}: x, kept: y}}"
+    group = f"{{hosts: {{web: {setting}}}}}" if kind == "host" else f"{{vars: {setting}}}"
+    [problem] = check(Repo(write_repo({"inventory/web.yml": f"web_servers: {group}"})))
+    assert problem.where == "inventory/"
+    owner = "web" if kind == "host" else "web_servers"
+    assert (
+        problem.what == f"The {kind} {owner!r} has a setting whose name YAML reads as `{read}`, not as text."
+    )
+    assert problem.fix == "Rename the setting, or remove it."
+
+
+def test_a_number_may_name_something_inside_a_setting(write_repo):
+    inventory = "wiki: {vars: {ports: {80: http}}}"
+    assert check(Repo(write_repo({"inventory/web.yml": inventory}))) == []
+
+
 @pytest.mark.parametrize("name", ["!app", "&app", "!", "&"])
 def test_a_host_name_that_ansible_reads_as_a_pattern_is_refused(write_repo, name):
     inventory = json.dumps({"wiki": {"hosts": {name: None}}})

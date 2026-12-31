@@ -87,6 +87,9 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
             else:
                 continue
             yield Problem("inventory/", f"The {kind} name {name!r} {what}.", f"Rename the {kind}.")
+    for kind, owner, name in repo.unnamed:
+        what = f"The {kind} {owner!r} has a setting whose name YAML reads as `{name}`, not as text."
+        yield Problem("inventory/", what, "Rename the setting, or remove it.")
     used_by = defaultdict(set)
     for path, play in plays:
         if _import_playbook(play):
