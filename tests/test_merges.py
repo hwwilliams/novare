@@ -781,9 +781,14 @@ def test_removing_a_critical_failed_host_still_stops_every_run(queue, merge, ski
     assert queue.start_next() is not None
 
 
-def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(queue, merge):
+@pytest.mark.parametrize(
+    "shared",
+    [{"roles/base/tasks/main.yml": "- debug: {msg: shared}"}, {"roles/base/files/caf\udce9.txt": "shared"}],
+    ids=["tasks", "name that isn't UTF-8"],
+)
+def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(queue, merge, shared):
     merge({})
-    merge({"roles/base/tasks/main.yml": "- debug: {msg: shared}"})
+    merge(shared)
     failed = queue.finish(queue.start_next().id, 1)
     assert failed.hosts == (DNS,)
     third = merge({WIKI_VARS: "value: later"})
