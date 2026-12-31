@@ -12,7 +12,7 @@ from ansible.inventory.manager import InventoryManager
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.check import _module, _role, _role_entries, _task_role
+from novare.check import _inside, _module, _role, _role_entries, _task_role
 from novare.repo import CannotRead, Repo, _has_encrypted, _paths, mappings
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
@@ -46,6 +46,7 @@ class UntiedChange:
 class Changes:
     playbooks: tuple[PlaybookChange, ...]
     untied: tuple[UntiedChange, ...]
+    left: frozenset[str] = frozenset()  # hosts that had a playbook before and have none now
 
     @property
     def hosts(self) -> frozenset[str]:
@@ -147,7 +148,8 @@ class _Changes:
             )
             for name, impacts in sorted(self.reached.items())
         )
-        return Changes(runs, tuple(sorted(self.untied)))
+        left = frozenset().union(*self.old_targets.values()) - self.targets
+        return Changes(runs, tuple(sorted(self.untied)), left)
 
     def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
         reasons += self.books[name].doubts
@@ -385,8 +387,8 @@ def _includes(tasks: Any) -> Iterator[str | None]:
     for task in tasks if isinstance(tasks, list) else []:
         if not isinstance(task, dict):
             continue
-        for part in ("block", "rescue", "always", "pre_tasks", "tasks", "post_tasks", "handlers"):
-            yield from _includes(task.get(part))
+        for inner in (_inside(task), *map(task.get, ("pre_tasks", "tasks", "post_tasks", "handlers"))):
+            yield from _includes(inner)
         for key, setting in task.items():
             settings = [setting]  # where the role's name can be, for a key that's the module
             if key in ("action", "local_action"):
