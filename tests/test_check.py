@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from novare import service
 from novare.check import check
 from novare.repo import Repo
 
@@ -276,20 +275,20 @@ def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path):
         ({"inventory/caf\udce9.yml": "a: [b"}, "inventory/caf\\udce9.yml"),
     ],
 )
-def test_a_problem_with_a_name_that_isnt_utf8_is_saved(commit, settings, queue, files, where):
+def test_a_problem_with_a_name_that_isnt_utf8_is_saved(history, commit, queue, run_step, files, where):
+    root, _ = history
     first = commit()
-    with queue.service() as lock:
-        service.step(settings, queue, lock, str)
-        second = commit(files, first)
-        busy, trouble = service.step(settings, queue, lock, str)
-        assert not busy
-        assert f"\n{where}\n" in trouble
-        assert (queue.snapshot().problem.commit, queue.snapshot().planned) == (second, first)
-        assert not queue.history()
+    run_step()
+    second = commit(files, first)
+    busy, trouble = run_step()
+    assert not busy
+    assert f"\n{where}\n" in trouble
+    assert (queue.snapshot().problem.commit, queue.snapshot().planned) == (second, first)
+    assert not queue.history()
 
-        # Taking the file out again is enough to carry on
-        for path in files:
-            (settings.data.parents[1] / path).unlink()
-        third = commit(parent=second)
-        service.step(settings, queue, lock, str)
+    # Taking the file out again is enough to carry on
+    for path in files:
+        (root / path).unlink()
+    third = commit(parent=second)
+    run_step()
     assert (queue.snapshot().problem, queue.snapshot().planned) == (None, third)

@@ -44,13 +44,7 @@ def check(repo: Repo) -> list[Problem]:
             problems += part(repo, plays)
         except CannotRead as err:
             problems.append(Problem(err.path, f"{err}.", "Correct the file."))
-    problems = [Problem(_utf8(p.where), _utf8(p.what), p.fix) for p in problems]
     return sorted(problems, key=lambda problem: problem.where)
-
-
-def _utf8(text: str) -> str:
-    """Writes out what UTF-8 can't hold, such as a byte of a file's name, so the text can be saved."""
-    return text.encode(errors="backslashreplace").decode()
 
 
 def reads_as_pattern(host: str) -> bool:
@@ -62,7 +56,7 @@ def _folders(repo: Repo) -> Iterator[Problem]:
     if not repo.playbook_paths():
         yield Problem("playbooks/", "There are no playbooks here.", "Add a playbook for each kind of host.")
     for path in repo.playbook_paths():
-        if _utf8(path) != path:  # A run is saved with its playbook's name
+        if path.encode(errors="replace").decode() != path:  # A run is saved with its playbook's name
             yield Problem(path, "Its name isn't UTF-8.", "Rename the playbook.")
     for path in repo.missed_in_playbooks():
         yield Problem(
