@@ -12,7 +12,7 @@ from shlex import quote
 from novare.changes import Changes, find_changes, inventory_variables, target_hosts
 from novare.check import check
 from novare.commits import changed_paths, read_commit, run_git
-from novare.plan import Run, make_plan
+from novare.plan import SERIAL, Run, make_plan
 from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
 from novare.settings import Settings
@@ -21,7 +21,6 @@ BRANCH_REF = "refs/novare/branch"
 REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
-SERIAL = "This playbook uses serial and one of its runs needs approval."
 UNKNOWN_END = "Novare doesn't know how an earlier run on this host ended."
 
 
@@ -190,6 +189,11 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     }
     candidates = _ask(candidates, repo.inventory.hosts if rewritten else rewritten_hosts, REWRITTEN)
 
+    # Once the run that needed approval is over, comparing again finds no reason for the ones it held.
+    serial_hosts = {host for item in opened if SERIAL in item.run.plan_reasons for host in item.run.hosts}
+    waiting = {host for item in opened if item.run.status == "waiting" for host in item.run.hosts}
+    candidates = _ask(candidates, serial_hosts & waiting, SERIAL)
+
     asking = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
     candidates = [
         (replace(run, reasons=(SERIAL,)) if run.policy == "auto" and run.playbook in asking else run, base)
@@ -219,8 +223,8 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             tied = set().union(*(paths[host] for host in hosts))
             runs.append(PlannedRun(replace(run, hosts=hosts), base, tuple(sorted(tied))))
     queued = {host for item in opened for host in item.run.hosts}
-    # Comparing again can't bring back a skipped change or a rewrite, so their runs stay.
-    held = again | ((queued if rewritten else rewritten_hosts) & repo.inventory.hosts.keys())
+    # Comparing again can't bring back a skipped change, a rewrite or a SERIAL wait, so their runs stay.
+    held = again | ((queued if rewritten else rewritten_hosts | serial_hosts) & repo.inventory.hosts.keys())
     return {
         "runs": runs,
         "notes": latest.untied,
