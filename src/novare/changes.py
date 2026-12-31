@@ -16,8 +16,7 @@ from novare.check import block_tasks, module_name, role_entries, role_name, task
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
-# A nested mapping can hold a `}}`, so this one ends at the last `}}` before the next template
-LONGEST = re.compile(r"{{(?:(?!{{|{%).)*}}", re.DOTALL)
+OPENERS = re.compile(r"(?={{|{%)")  # Splits a text where each template starts
 # A template that sets its own markers hides its expressions from the patterns above
 OWN_MARKERS = re.compile(r"(?:variable|block)_start_string|line_statement_prefix")
 VARS_LOOKUP = re.compile(
@@ -409,12 +408,16 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
         if bare:
             yield value
         if OWN_MARKERS.search(value):
-            yield "vars, hostvars"  # So it may read anything
+            yield "hostvars"  # So it may read anything
         # Also inside another one's quotes or a condition's, where Ansible still fills it in
         for template in TEMPLATE.findall(value):
             yield template
             yield from TEMPLATE.findall(template[2:])
-        yield from LONGEST.findall(value)
+        # A nested mapping can hold a `}}`, so also take up to the last one before the next template
+        for part in OPENERS.split(value):
+            end = part.rfind("}}")
+            if part.startswith("{{") and end >= 0:
+                yield part[: end + 2]
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from find_expressions(key)
@@ -427,7 +430,7 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
 def read_expressions(expressions: Iterable[str]) -> set[str]:
     """The names they use, and `vars` for a lookup by name."""
     names = set()
-    for expression in expressions:
+    for expression in set(expressions):
         if VARS_LOOKUP.search(expression):
             names.add("vars")
         # Stepping over an escaped quote outside quotes keeps a long run of them from being slow
