@@ -64,6 +64,16 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     inventory = repo.inventory  # A repo without playbooks still needs one
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
+    # Novare can't follow such a name to its variables files, so a host's own `ask` could be lost
+    for kind, names in (("host", inventory.hosts), ("group", inventory.groups)):
+        for name in names:
+            if name in (".", "..") or "/" in name or not name.isprintable():
+                yield Problem(
+                    "inventory/",
+                    f"The {kind} name {name!r} is `.` or `..`, or has a slash or a character that can't be "
+                    "printed.",
+                    f"Rename the {kind}.",
+                )
     used_by = defaultdict(set)
     for path, play in plays:
         if _import_playbook(play):

@@ -28,6 +28,8 @@ operations/             jobs you start on purpose
 roles/                  your own roles
 ```
 
+A host or group can't be named `.` or `..`, and its name can't hold a slash or a character that can't be printed, such as a non-breaking space. `novare check` reports each one.
+
 ## The four rules
 
 Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:

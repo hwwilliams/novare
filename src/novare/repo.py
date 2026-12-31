@@ -76,7 +76,8 @@ class Repo:
 
     def variable_files(self, kind: str, name: str) -> list[str]:
         folder = self.root / "inventory" / kind
-        # Only literal file names beneath the variables folder can name an owner.
+        # Only literal file names beneath the variables folder can name an owner. `check` refuses the
+        # rest, but a plan also reads the older commit, which it doesn't check.
         if name in (".", "..") or "/" in name or "\0" in name:
             return []
         files = self._loader.find_vars_files(str(folder), name)
