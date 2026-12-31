@@ -52,10 +52,12 @@ def plan(tmp_path):
         # Docker Compose's default, which has a colon of its own
         ("example.com/web:${TAG:-release}", "example.com/web:${TAG:-next}", ("versions can't be compared",)),
         (
-            "example.com/web:${TAG:-${RELEASE}}",
-            "example.com/web:${TAG:-${NEXT}}",
+            "example.com/web:${TAG:-${RELEASE:-${FALLBACK}}}",
+            "example.com/web:${TAG:-${RELEASE:-${NEXT}}}",
             ("versions can't be compared",),
         ),
+        # A new tag says nothing about a digest that's filled in elsewhere
+        ("example.com/web:1.2@${DIGEST}", "example.com/web:1.3@${DIGEST}", ("versions can't be compared",)),
     ],
 )
 def test_image_steps(plan, old, new, reasons):
@@ -773,6 +775,8 @@ ROLES = {
     TASK: container("example.com/web:1.2"),
     "roles/db/tasks/main.yml": container("postgres:17.0"),
     "roles/extra/tasks/main.yml": container("example.com/extra:1.0"),
+    APPS: container("{{ apps_image }}"),
+    "roles/pinned/tasks/main.yml": container("example.com/pinned:1.0@${DIGEST}"),
 }
 GAINS_DB = VersionStep("postgres", "", "postgres:17.0", ("database",))
 LOSES_DB = VersionStep("postgres", "postgres:17.0", "", ("database", "container removed"))
@@ -786,6 +790,7 @@ def book(roles):
     ("old", "changes", "step"),
     [
         ("web", {BOOK: book("web, db")}, GAINS_DB),
+        ("", {BOOK: book("db")}, GAINS_DB),
         ("web, db", {BOOK: book("web")}, LOSES_DB),
         ("web, db", {BOOK: book("web"), "roles/db/tasks/main.yml": None}, LOSES_DB),
         (
@@ -796,11 +801,29 @@ def book(roles):
         # Its text is a variable, as when the container is added to a role the host has
         (
             "web",
-            {BOOK: book("web, apps"), APPS: container("{{ apps_image }}")},
+            {BOOK: book("web, apps")},
             VersionStep("{{ apps_image }}", "", "{{ apps_image }}", ("versions can't be compared",)),
         ),
+        (
+            "web",
+            {BOOK: book("web, pinned")},
+            VersionStep(
+                "example.com/pinned",
+                "",
+                "example.com/pinned:1.0@${DIGEST}",
+                ("versions can't be compared",),
+            ),
+        ),
     ],
-    ids=["gains", "loses", "deleted", "gains a container", "gains a variable"],
+    ids=[
+        "gains",
+        "gains its first",
+        "loses",
+        "deleted",
+        "gains a container",
+        "gains a variable",
+        "gains a digest",
+    ],
 )
 def test_the_images_of_a_role_the_host_gains_or_loses_are_compared(plan, old, changes, step):
     [run] = plan(changes, {**ROLES, BOOK: book(old)})

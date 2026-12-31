@@ -96,11 +96,15 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
         for host in sorted(change.hosts):
             plays = [(names, targets) for hosts, names, targets, _ in new if host in hosts]
             used = set().union(*(names for names, _ in plays))
-            old_used = set().union(*(names for hosts, names, _, _ in old if host in hosts))
+            old_plays = [names for hosts, names, _, _ in old if host in hosts]
+            old_used = set().union(*old_plays)
             errors, allow = policy(host)
             paths = {path for member, path, _ in change.impacts if member == host}
             reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}
-            steps = versions.steps(paths, host, change.playbook, (old_used, used), reasons)
+            roles_used = (old_used, used)
+            steps = versions.steps(
+                paths, host, change.playbook, roles_used, reasons, had_play=bool(old_plays)
+            )
             for step in steps:
                 lifted = set(allow.get("all", [])) | set(allow.get(step.name, []))
                 reasons.update(f"{step.name}: {reason}" for reason in step.reasons if reason not in lifted)

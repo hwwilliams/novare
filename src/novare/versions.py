@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
@@ -42,8 +42,8 @@ KEY_LINE = re.compile(r"^([ \t]*(?:-[ \t]+)*)(?!{[%#])([^\s#].*?):(?=\s|$)", re.
 # Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
 YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
-# What Docker Compose fills in, such as ${TAG:-release}, which may hold another one
-FILLED_IN = re.compile(r"\$\{(?:[^{}]|\$\{[^{}]*\})*\}")
+# What Docker Compose fills in, such as ${TAG:-release}. It can hold another one, so this finds the innermost.
+FILLED_IN = re.compile(r"\$\{[^{}]*\}")
 UNREADABLE = "<unreadable>"
 SUFFIXES = ("_version", "_tag", "_image")
 # Files that only set variables, so a change to one shows in the values themselves
@@ -64,11 +64,16 @@ class VersionStep:
         return f"{self.name}: {self.old or '(none)'} -> {self.new or '(none)'}{why}"
 
 
+def _blank(found: re.Match) -> str:
+    return "x" * len(found[0])
+
+
 def _image(value: str) -> tuple[str, str]:
     # Colons and slashes in Jinja and Compose expressions do not split an image name.
-    plain = value
-    for expression in (TEMPLATE, FILLED_IN):  # Jinja first, since its braces can sit inside Compose's
-        plain = expression.sub(lambda m: "x" * len(m[0]), plain)
+    plain = TEMPLATE.sub(_blank, value)  # Jinja first, since its braces can sit inside Compose's
+    found = True
+    while found:
+        plain, found = FILLED_IN.subn(_blank, plain)
     plain = plain.split("@")[0]
     colon = plain.rfind(":", plain.rfind("/") + 1)
     name, tag = value[: len(plain)], ""
@@ -229,7 +234,11 @@ def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
     changed.update((image, "") for _, image in gone - added)
     changed.update(("", image) for _, image in added - gone)
     for first, last in changed - {("", "")}:
-        yield _step(_image(first or last)[0], first, last, image=True, removed=not last)
+        step = _step(_image(first or last)[0], first, last, image=True, removed=not last)
+        # A tag says nothing about the rest of an image that Novare can't follow, such as its digest
+        if last in unfollowed and UNKNOWN not in step.reasons:
+            step = replace(step, reasons=(*step.reasons, UNKNOWN))
+        yield step
     # Novare can't tell what these are now, though their text is the same
     for image in unfollowed - {last for _, last in changed}:
         name = _image(image)[0]
@@ -261,7 +270,7 @@ class Versions:
                 errors.add(f"{path} can't be read for version changes.")
         return images
 
-    def steps(self, paths, host, book, used, errors) -> set[VersionStep]:
+    def steps(self, paths, host, book, used, errors, *, had_play) -> set[VersionStep]:
         values, images, unreadable = [], [], []
         default_conflicts, role_conflicts = set(), set()
         names, databases, whole_images = set(), set(), set()
@@ -308,7 +317,7 @@ class Versions:
 
         # A role the host gains or loses brings or takes its images, though its own files didn't change.
         # A host that's new to the playbook had nothing here to lose.
-        if used[0]:
+        if had_play:
             paths = paths | {path for path, *_ in images[0].keys() ^ images[1].keys()}
         steps = set(_image_steps(paths, *images, unfollowed))
         for name in (names & changed_keys(*values)) - default_conflicts - role_conflicts:
