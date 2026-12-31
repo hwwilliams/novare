@@ -47,6 +47,11 @@ def check(repo: Repo) -> list[Problem]:
     return sorted(problems, key=lambda problem: problem.where)
 
 
+def reads_as_pattern(host: str) -> bool:
+    """Whether a run limited to this host could reach others, as Ansible reads `!` and `&` as operators."""
+    return host.startswith(("!", "&"))
+
+
 def _folders(repo: Repo) -> Iterator[Problem]:
     if not repo.playbook_paths():
         yield Problem("playbooks/", "There are no playbooks here.", "Add a playbook for each kind of host.")
@@ -65,8 +70,7 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
     # Novare can't follow `.`, `..` or a slash to a name's own variables files, so a host's `ask` could be
-    # lost. A name with a character that can't be printed is refused too. So is a host name that starts
-    # with `!` or `&`: a run is limited to its host names, and Ansible would reach other hosts as well.
+    # lost. A name with a character that can't be printed is refused too.
     for kind, names in (("host", inventory.hosts), ("group", inventory.groups)):
         for name in names:
             if name in (".", ".."):
@@ -75,7 +79,7 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
                 what = "has a slash"
             elif not name.isprintable():
                 what = "has a character that can't be printed"
-            elif kind == "host" and name.startswith(("!", "&")):
+            elif kind == "host" and reads_as_pattern(name):
                 what = "starts with `!` or `&`, which Ansible reads as a pattern"
             else:
                 continue

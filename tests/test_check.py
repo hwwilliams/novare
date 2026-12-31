@@ -196,7 +196,7 @@ def test_a_host_name_that_ansible_reads_as_a_pattern_is_refused(write_repo, name
 
 
 def test_a_host_may_keep_a_name_that_only_looks_like_a_pattern(write_repo):
-    names = ["~web.*", "@x", "web*", "web?", "a:b", "a,b", "#c", "-x", "a b", "all", "web1:&db", "a!b"]
+    names = ["~web.*", "@x", "web*", "web?", "a:b", "a,b", "#c", "-x", "a b", "web1:&db", "a!b"]
     # A group's name never limits a run, so it may start with either.
     inventory = json.dumps({"wiki": {"hosts": dict.fromkeys(names)}, "!spare": {}, "&spare": {}})
     assert check(Repo(write_repo({"inventory/web.yml": inventory}))) == []

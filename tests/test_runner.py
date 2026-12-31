@@ -67,6 +67,14 @@ def test_runs_the_commit_on_only_its_hosts(deploy, monkeypatch, tmp_path):
     assert (tmp_path / DATA / "logs").stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.parametrize("hosts", [("!app",), (FIRST, "&app")])
+def test_a_run_for_a_host_name_read_as_a_pattern_reaches_no_host(deploy, tmp_path, hosts):
+    inventory = f'{HOSTS}    "{hosts[-1]}": {{ansible_connection: local}}\n'
+    with pytest.raises(NovareError, match="could reach other hosts"):
+        deploy({"inventory/hosts.yml": inventory}, hosts=hosts)
+    assert "ran on" not in (tmp_path / DATA / "logs" / "1.log").read_text()
+
+
 def test_the_log_says_why_the_checkout_failed(deploy, monkeypatch, tmp_path):
     def missing(*args, **kwargs):
         raise FileNotFoundError("No such file or directory: 'git'")
