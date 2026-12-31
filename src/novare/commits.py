@@ -2,7 +2,7 @@
 
 import os
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
@@ -59,8 +59,12 @@ def run_git(
     error: str | None = None,
     stdin: bytes = b"",
     env: dict[str, str] | None = None,
+    explain: Callable[[str], str] | None = None,
 ) -> bytes:
-    """Run Git and return its output. Without a message from the caller, the error shows Git's own."""
+    """Run Git and return its output.
+
+    Without a message from the caller, the error shows Git's own. `explain` picks what to add to one.
+    """
     # A repo's own settings can name programs for Git to run, such as a hook or a file system monitor.
     command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
     settings = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -82,9 +86,14 @@ def run_git(
     except subprocess.TimeoutExpired:
         raise NovareError(f"{error or READ_ERROR} Git took too long.") from None
     if result.returncode:
-        reason = os.fsdecode(result.stderr).strip().partition("\n")[0]
-        reason = reason or f"Git stopped with code {result.returncode}."
-        raise NovareError(error or f"{READ_ERROR} {reason}")
+        # Bytes that aren't UTF-8 are written out, or the message couldn't be printed or sent.
+        output = result.stderr.decode(errors="backslashreplace").strip()
+        stopped = f"Git stopped with code {result.returncode}."
+        if error is None:
+            error, explain = READ_ERROR, lambda text: text.partition("\n")[0]
+        if explain is not None:
+            error = f"{error} {explain(output) or stopped}"
+        raise NovareError(error)
     return result.stdout
 
 
