@@ -479,6 +479,12 @@ def test_a_password_beside_an_image_stays_out_of_the_plan(plan, image, variables
             "web: {image: 'example.com/web:{{ release }}'}\nrelease: '1.4'",
             VersionStep("release", "1.4", "1.5", ()),
         ),
+        # The image is one variable, whose own value names the tag
+        (
+            "{{ app }}",
+            "app: 'example.com/web:{{ release }}'\nrelease: latest",
+            VersionStep("release", "latest", "stable", ("versions can't be compared",)),
+        ),
         # A name that's only another name for what the image names
         (
             "example.com/web:{{ release }}",
@@ -500,6 +506,30 @@ def test_a_password_that_a_merge_adds_stays_out_of_the_plan(plan):
         {**task, GROUP: "web: {image: 'x:1'}"},
     )
     assert VersionStep("db_password", "", "<hidden>", (UNCOMPARED,)) in run.steps
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        # A password written into the text of a mapping, which the image reads one part of
+        "web: \"{{ {'image': 'x:1', 'pw': 'made-up'} }}\"",
+        """web: '{"image": "x:1", "pw": "made-up"}'""",
+    ],
+)
+def test_a_password_written_inside_a_value_stays_out_of_the_plan(plan, variables):
+    changed = variables.replace("made-up", "made-up-too")
+    [run] = plan({GROUP: changed}, {TASK: container("{{ web.image }}"), GROUP: variables})
+    assert run.steps == (VersionStep("web", "<hidden>", "<hidden>", (UNCOMPARED,)),)
+
+
+def test_a_password_that_only_one_side_names_stays_out_of_the_plan(plan):
+    group = "db_password: made-up\nweb: {image: 'x:1', " + PASSWORD_ENV + "}"
+    named = container("{{ web.image if db_password else web.image }}")
+    [run] = plan(
+        {TASK: container("{{ web.image }}"), GROUP: group.replace("made-up", "made-up-too")},
+        {TASK: named, GROUP: group},
+    )
+    assert VersionStep("db_password", "<hidden>", "<hidden>", (UNCOMPARED,)) in run.steps
 
 
 def test_the_plan_prints_a_variable_that_is_named_as_a_version(plan):
@@ -817,6 +847,12 @@ def test_changed_encrypted_version_asks(plan, old):
     )
     assert run.policy == "ask"
     assert any("can't be read" in reason or "can't be compared" in reason for reason in run.reasons)
+
+
+def test_the_plan_says_which_version_it_cannot_read(plan):
+    compose = "services: {web: {image: 'web:{{ app_tag }}'}}"
+    [run] = plan({HOST: "app_tag: '2.0'"}, {HOST: "app_tag: !vault abc", COMPOSE: compose})
+    assert [(step.old, step.new) for step in run.steps] == [("<unreadable>", "2.0")]
 
 
 def test_a_boolean_rewritten_as_text_still_asks(plan):

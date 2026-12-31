@@ -35,6 +35,8 @@ VERSION_REASONS = {MAJOR, OLDER, IMAGE, DATABASE, REMOVED, UNKNOWN}
 YAML = {"", ".yml", ".yaml", ".json"}
 DATABASES = re.compile(r"postgres|pgvector|timescale|mariadb|mysql|mssql|mongo|redis|valkey", re.I)
 VERSION = re.compile(r"v?(\d{1,18}(?:\.\d{1,18})*)(-[a-z][a-z0-9-]*)?")
+# A version, a tag or all or part of an image's name, where each Jinja template is one name alone
+IMAGE_TEXT = re.compile(r"(?:[\w./:@+-]|{{\s*[\w.]+\s*}})*")
 # Only a value that starts like an image or a template. Others can go on after this line.
 IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).*?)\1\s*(?:\s+#.*)?$""", re.M)
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
@@ -186,10 +188,13 @@ def _role_variables(roles, section):
     return values, conflicts
 
 
-def _hide(value: str) -> str:
-    """A value of a name that isn't printable, as the plan shows it. One that reads as a version stays."""
-    version = "." in value and VERSION.fullmatch(value)
-    return value if version or not value else HIDDEN  # Empty means there's no value on this side
+def _shown(value: str, named: bool) -> str:
+    """A value as the plan prints it, or <hidden> when it can hold a password. A variable that Novare only
+    reaches through another one can sit beside an image, so only a version of it prints."""
+    if value in ("", UNREADABLE):  # Neither one is from the repo
+        return value
+    reads_right = IMAGE_TEXT.fullmatch(value) if named else "." in value and VERSION.fullmatch(value)
+    return value if reads_right else HIDDEN
 
 
 def _image_variables(values, images):
@@ -214,6 +219,7 @@ def _image_variables(values, images):
         while (alias := IMAGE_ALIAS.fullmatch(value)) and alias[1] not in whole_images:
             whole_images.add(alias[1])
             value = _literal(values.get(alias[1]))
+            printable.update(read_expressions(find_expressions(value)))
     # `{{ other }}` alone is the same value under another name
     same = [
         (name, {alias[1]})
@@ -305,7 +311,8 @@ class Versions:
     def steps(self, paths, host, book, used, errors, *, had_play) -> set[VersionStep]:
         values, images, unreadable = [], [], []
         default_conflicts, role_conflicts = set(), set()
-        names, databases, whole_images, printable = set(), set(), set(), set()
+        names, databases, whole_images = set(), set(), set()
+        indirect = set()  # On either side, a version that's only reached through another variable
         overridden = set()  # What either side sets as it runs, so the values here may not be the real ones
         for repo, roles, role_names in zip(self.repos, self.roles, used, strict=True):
             own = [roles[name] for name in sorted(role_names & repo.own_roles)]
@@ -321,7 +328,7 @@ class Versions:
             names.update(tracked)
             databases.update(database)
             whole_images.update(whole)
-            printable.update(shown)
+            indirect.update(tracked - shown)
             values.append(effective)
             images.append(image_values)
             default_conflicts.update(ambiguous_defaults - inventory.keys() - overrides.keys())
@@ -368,9 +375,9 @@ class Versions:
             # A boolean rewritten as text reads the same here, but a template can tell them apart.
             if first != last or first in (UNREADABLE, "True", "False"):
                 step = _step(name, first, last, image=name in whole_images, database=name in databases)
-                if name not in printable:  # Its reasons still come from the real values
-                    step = replace(step, old=_hide(first), new=_hide(last))
-                steps.add(step)
+                # Its reasons still come from the real values
+                named = name not in indirect
+                steps.add(replace(step, old=_shown(first, named), new=_shown(last, named)))
         if "requirements.yml" in paths:
             before, after = self.repos
             steps.update(_requirement_steps(before.requirements[0], after.requirements[0], used[0] | used[1]))
