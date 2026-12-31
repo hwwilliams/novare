@@ -118,6 +118,8 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
         {host: run for host, run in runs.items() if state.deployed.get(host, run.base) == run.base}
         for runs in (state.skipped, state.dropped)
     )
+    # Nor does the host of a dropped run once the branch is back where that run started.
+    dropped = {host: run for host, run in dropped.items() if run.base != planned}
     if tip == planned:
         if problem is not None:  # The branch went back to the commit that's already planned
             queue.clear_problem()

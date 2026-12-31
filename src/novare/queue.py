@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
+from functools import cache
 from pathlib import Path
 
 from novare import NovareError
@@ -330,7 +331,8 @@ def _newest_runs(db: sqlite3.Connection, status: str, *, ignore: str = "") -> di
            WHERE runs.status != ? GROUP BY host.value""",
         (ignore,),
     )
-    return {row["host"]: _find(db, row["id"]) for row in rows if row["status"] == status}
+    find = cache(lambda run_id: _find(db, run_id))  # One run can be the newest for many hosts
+    return {row["host"]: find(row["id"]) for row in rows if row["status"] == status}
 
 
 class Queue:

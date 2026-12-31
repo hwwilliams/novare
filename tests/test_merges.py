@@ -855,6 +855,21 @@ def test_a_rewrite_still_asks_after_its_host_left_the_inventory(repo, settings, 
     assert REWRITTEN in run.reasons
 
 
+def test_a_change_the_branch_dropped_leaves_no_reason_behind(repo, settings, queue, merge):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten"})
+    save(first)
+    assert check_merges(settings, queue)
+
+    git(root, "update-ref", "HEAD", first)  # Back to what's deployed
+    assert check_merges(settings, queue)
+    merge({DNS_VARS: "value: later"})
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("ready", ())
+
+
 @pytest.mark.parametrize("removed", ["host", "playbook"])
 def test_a_failed_host_that_comes_back_gets_a_new_run(queue, merge, removed):
     merge({})
