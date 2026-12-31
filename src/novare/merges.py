@@ -22,6 +22,7 @@ REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
 UNKNOWN_END = "Novare doesn't know how an earlier run on this host ended."
+RECONNECTED = "A merge may have changed how Ansible connects, and no run has deployed it."
 
 
 def _fetch(settings: Settings) -> tuple[Path, str]:
@@ -109,7 +110,7 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
             return True
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
-        plan = _plan(root, repo, planned, tip, bases, opened, skipped, rewritten)
+        plan = _plan(root, repo, planned, tip, bases, opened, skipped, rewritten, state.unasked)
         queue.add_merge(
             tip,
             critical_hosts=_critical(repo),
@@ -120,7 +121,9 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
         return True
 
 
-def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten) -> dict:
+def _plan(
+    root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, rewritten, marked: frozenset[str]
+) -> dict:
     """What `Queue.add_merge` saves for the new tip."""
     groups = defaultdict(set, {planned: set()})  # The planned commit is compared even without hosts
     for host in repo.inventory.hosts:
@@ -132,11 +135,13 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
 
     paths = defaultdict(set)
     candidates = []
+    unasked = set()
     for base, hosts in sorted(groups.items()):
         with read_commit(root, base) as before:
             changes = find_changes(before, repo, changed(base))
             if base == planned:
                 latest = changes
+            unasked |= changes.unasked & hosts  # Can hold one the newest merge alone doesn't show
             playbooks = tuple(
                 replace(change, hosts=change.hosts & hosts)
                 for change in changes.playbooks
@@ -189,6 +194,10 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     }
     candidates = _ask(candidates, repo.inventory.hosts if rewritten else rewritten_hosts, REWRITTEN)
 
+    # A connection change that had no run to ask with waits for one. One found now can have a run already,
+    # for a failure, that says nothing of the connection.
+    candidates = _ask(candidates, marked | unasked, RECONNECTED)
+
     # Once the run that needed approval is over, comparing again finds no reason for the ones it held.
     serial_hosts = {host for item in opened if SERIAL in item.run.plan_reasons for host in item.run.hosts}
     waiting = {host for item in opened if item.run.status == "waiting" for host in item.run.hosts}
@@ -213,7 +222,8 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
                 # While the new plan asks anyway, nor is a SERIAL or LEFT that only the queued run has.
                 spare = {UNKNOWN_END, SERIAL, LEFT} if new else {UNKNOWN_END}
                 same = (run.playbook, run.steps) == (old.playbook, old.steps)
-                if same and new - queued <= {UNKNOWN_END} and queued - new <= spare:
+                # A queued run from before the change doesn't deploy it, so it stays, and so does the mark
+                if same and new - queued <= {UNKNOWN_END, RECONNECTED} and queued - new <= spare:
                     keep.add(host)
 
     runs = []
@@ -234,6 +244,8 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         # what it never got.
         "behind_hosts": {host for host, base in bases.items() if base != planned} - targets.keys(),
         "left_hosts": latest.left,
+        # A host on an older commit can keep its queued run, so the newest merge marks it too
+        "unasked_hosts": unasked | latest.unasked,
     }
 
 

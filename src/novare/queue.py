@@ -15,8 +15,13 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 8
+VERSION = 9
 OPEN = ("waiting", "ready", "failed")
+# Its own script, because a version 8 queue lacks only this table
+UNASKED = """
+-- A merge may have changed how Ansible connects to these hosts and planned no run to ask with.
+CREATE TABLE IF NOT EXISTS unasked (host TEXT PRIMARY KEY, merge_id INTEGER NOT NULL REFERENCES merges);
+"""
 SCHEMA = """
 CREATE TABLE state (
     id INTEGER PRIMARY KEY CHECK (id = 1), planned TEXT, paused INTEGER NOT NULL DEFAULT 1,
@@ -131,6 +136,7 @@ class Snapshot:
     running: QueuedRun | None
     opened: tuple[OpenRun, ...]
     skipped: dict[str, QueuedRun]
+    unasked: frozenset[str]
 
 
 @contextmanager
@@ -303,11 +309,27 @@ class Queue:
             # Built in memory, so an empty file that's already there is never taken for a new queue,
             # which would count the newest commit as deployed.
             with closing(sqlite3.connect(":memory:")) as db:
-                db.executescript(f"{SCHEMA} PRAGMA user_version = {VERSION};")
+                db.executescript(f"{SCHEMA} {UNASKED} PRAGMA user_version = {VERSION};")
                 self.path.touch(0o600, exist_ok=False)
                 self.path.write_bytes(db.serialize())
+        self._upgrade()
         with _connect(self.path):
             pass  # Refuses a file it can't use
+
+    def _upgrade(self) -> None:
+        """Give a version 8 queue the table that version 9 added."""
+        try:
+            with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, autocommit=True)) as db:
+                if db.execute("PRAGMA user_version").fetchone()[0] == 8:
+                    # An older service that's still running couldn't use the new version
+                    with self.service():
+                        db.executescript(f"BEGIN IMMEDIATE; {UNASKED} PRAGMA user_version = 9; COMMIT;")
+        except sqlite3.Error as err:
+            raise QueueError(f"Can't read or write the queue at {self.path}.") from err
+        except QueueError as err:
+            raise QueueError(
+                f"Restart `novare serve`, which still uses the old queue at {self.path}."
+            ) from err
 
     @contextmanager
     def service(self) -> Iterator[int]:
@@ -340,6 +362,7 @@ class Queue:
         revision: int | None = None,
         ask_kept: str | None = None,
         left_hosts: Collection[str] = (),
+        unasked_hosts: Collection[str] = (),
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
 
@@ -347,6 +370,7 @@ class Queue:
         held_hosts does neither. One in behind_hosts leaves its run but keeps its deployed commit.
         With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
         A queued run for a host in left_hosts, which this merge takes from every playbook, asks too.
+        A host in unasked_hosts stays listed until a run for it deploys this merge or a later one.
         """
         with _connect(self.path, write=True) as db:
             current = db.execute("SELECT revision FROM state").fetchone()[0]
@@ -418,6 +442,9 @@ class Queue:
                 _save(db, _follow(db, planned, links))
 
             db.executemany(DEPLOYED, ((host, commit) for host in unchanged - set(behind_hosts)))
+            db.executemany(
+                "INSERT OR REPLACE INTO unasked VALUES (?, ?)", ((host, merge_id) for host in unasked_hosts)
+            )
             _save_plan(db, commit)
             return True
 
@@ -457,6 +484,10 @@ class Queue:
         if failure is None:
             status = "done"
             db.executemany(DEPLOYED, ((host, run.commit) for host in run.hosts))
+            db.executemany(  # A run planned before the change hasn't deployed it
+                "DELETE FROM unasked WHERE host = ? AND merge_id <= ?",
+                ((host, run.merge_id) for host in run.hosts),
+            )
             _clear_failures(db, run)
         else:
             status = "failed"
@@ -549,6 +580,7 @@ class Queue:
                 running=_run(running) if running is not None else None,
                 opened=tuple(_open_runs(db)),
                 skipped=_skipped_runs(db),
+                unasked=frozenset(row["host"] for row in db.execute("SELECT host FROM unasked")),
             )
 
     def unsent(self) -> tuple[QueuedRun, ...]:

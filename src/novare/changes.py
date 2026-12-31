@@ -57,6 +57,7 @@ class Changes:
     playbooks: tuple[PlaybookChange, ...]
     untied: tuple[UntiedChange, ...]
     left: frozenset[str] = frozenset()  # hosts that had a playbook before and have none now
+    unasked: frozenset[str] = frozenset()  # hosts whose connection may change, with no run to ask with
 
     @property
     def hosts(self) -> frozenset[str]:
@@ -178,10 +179,13 @@ class _Changes:
                 paths = {path for member, path, _ in self.reached[name] if member == host}
                 self.reached[name].update((host, path, CONNECTION) for path in paths)
         sure = {(name, host) for name, _, host, reason in self.reconnects if reason == CONNECTION}
+        unasked = set()
         for name, path, host, reason in self.reconnects:
             if asks := planned.get((name, host)):  # One line is enough
                 line = CONNECTION if (name, host) in sure or CONNECTION in asks else reason
                 self.add(name, path, {host}, line)
+            else:
+                unasked.add(host)
         runs = tuple(
             PlaybookChange(
                 name,
@@ -193,7 +197,7 @@ class _Changes:
             for name, impacts in sorted(self.reached.items())
         )
         left = frozenset().union(*self.old_targets.values()) - self.targets
-        return Changes(runs, tuple(sorted(self.untied)), left)
+        return Changes(runs, tuple(sorted(self.untied)), left, frozenset(unasked))
 
     def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
         reasons += self.books[name].doubts

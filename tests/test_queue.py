@@ -354,6 +354,41 @@ def test_private_file_and_unreadable_or_newer_file(queue, tmp_path):
         assert other.read_bytes() == contents
 
 
+def test_only_a_successful_run_of_that_merge_or_a_later_one_answers_for_a_connection(queue):
+    queue.add_merge("first", [plan(APP)])
+    queue.add_merge("second", [], unasked_hosts=(APP,))
+    queue.finish(queue.start_next().id, 0)  # Planned before the change
+    assert queue.snapshot().unasked == {APP}
+
+    queue.add_merge("third", [plan(APP)])
+    queue.add_merge("fourth", [], unasked_hosts=(APP,))  # It changes again while that run is queued
+    queue.finish(queue.start_next().id, 0)
+    assert queue.snapshot().unasked == {APP}
+
+    queue.add_merge("fifth", [plan(APP), plan(WEB)], unasked_hosts=(WEB,))
+    queue.finish(queue.start_next().id, 0)
+    queue.finish(queue.start_next().id, 0)
+    assert queue.snapshot().unasked == set()
+
+    queue.add_merge("sixth", [plan(APP)], unasked_hosts=(APP,))
+    queue.finish(queue.start_next().id, 1)
+    assert queue.snapshot().unasked == {APP}
+
+
+def test_a_queue_from_the_version_before_gains_the_connection_table(tmp_path):
+    queue = Queue(tmp_path / "queue.db")
+    queue.add_merge("first", [plan(APP)])
+    with closing(sqlite3.connect(queue.path)) as db:
+        db.executescript("DROP TABLE unasked; PRAGMA user_version = 8;")
+    # An older service that still runs couldn't record its run's end in the newer queue
+    with queue.service(), pytest.raises(QueueError, match="Restart `novare serve`"):
+        Queue(queue.path)
+    reopened = Queue(queue.path)
+    assert reopened.history() == queue.history()
+    reopened.add_merge("second", [], unasked_hosts=(APP,))
+    assert reopened.snapshot().unasked == {APP}
+
+
 def test_first_commit_unchanged_hosts_and_history(queue):
     assert queue.snapshot().planned is None
     queue.set_first_commit("base", (APP, WEB, DNS))

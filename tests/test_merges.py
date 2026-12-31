@@ -6,10 +6,10 @@ from pathlib import Path
 from shlex import split
 
 import pytest
-from conftest import FILES, git, put
+from conftest import CHANGE, FILES, git, put
 
 from novare import NovareError, merges
-from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
+from novare.merges import RECONNECTED, REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
 from novare.queue import LEFT, Queue
 from novare.repo import CannotRead
 
@@ -899,3 +899,179 @@ def test_finishes_a_clone_that_was_cut_short_without_using_an_outer_repo(repo, s
     assert check_merges(replace(settings, data=outer), queue)
     assert queue.snapshot().planned == tip
     assert git(outer, "for-each-ref") == ""
+
+
+JUMP_HOSTS = "app: {hosts: {app-01.example.com: }}\njump: {hosts: {jump-01.example.com: }}"
+FOLLOWS_JUMP = {
+    HOSTS: JUMP_HOSTS,
+    "inventory/group_vars/app.yml": "novare_policy: auto\nansible_host: \"{{ groups['jump'] | first }}\"",
+}
+JUMP_MOVED = {HOSTS: JUMP_HOSTS.replace("jump-01", "jump-02")}
+
+
+def move_jump(commit, settings, queue):
+    """Change only what the connection finds. Returns the files and their commit."""
+    first = commit(FOLLOWS_JUMP)
+    check_merges(settings, queue)
+    files = {**FOLLOWS_JUMP, **JUMP_MOVED}
+    moved = commit(files, first)
+    check_merges(settings, queue)
+    assert not runs(queue)  # The connection alone calls for no run
+    return files, moved
+
+
+def test_a_connection_change_that_planned_no_run_asks_with_the_next_run(commit, settings, queue):
+    moved_files, moved = move_jump(commit, settings, queue)
+
+    commit({**moved_files, **CHANGE}, moved)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert run.status == "waiting"
+    assert run.reasons == (RECONNECTED,)
+
+
+def test_a_connection_change_is_done_asking_once_a_run_deploys_it(commit, settings, queue):
+    moved_files, moved = move_jump(commit, settings, queue)
+    changed = commit({**moved_files, **CHANGE}, moved)
+    check_merges(settings, queue)
+    queue.approve(runs(queue)[0].id, "me")
+    queue.finish(queue.start_next().id, 0)
+
+    commit({**moved_files, "roles/app/tasks/main.yml": "- debug: {msg: third}"}, changed)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("ready", ())
+
+
+def test_skipping_the_run_that_asks_about_a_connection_does_not_end_the_asking(commit, settings, queue):
+    moved_files, moved = move_jump(commit, settings, queue)
+    changed = commit({**moved_files, **CHANGE}, moved)
+    check_merges(settings, queue)
+    queue.skip(runs(queue)[0].id)
+
+    commit({**moved_files, "roles/app/tasks/main.yml": "- debug: {msg: third}"}, changed)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert run.reasons == (SKIPPED, RECONNECTED)
+
+
+def test_an_older_approved_run_does_not_answer_for_a_newer_connection_change(commit, settings, queue):
+    first = commit(FOLLOWS_JUMP)
+    check_merges(settings, queue)
+    moved_files = {**FOLLOWS_JUMP, **JUMP_MOVED, **CHANGE}
+    moved = commit(moved_files, first)
+    check_merges(settings, queue)
+    queue.approve(runs(queue)[0].id, "me")
+
+    again_files = {**moved_files, HOSTS: JUMP_HOSTS.replace("jump-01", "jump-03")}
+    again = commit(again_files, moved)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.commit, run.status) == (moved, "ready")  # It deploys what was approved
+    queue.finish(queue.start_next().id, 0)
+
+    commit({**again_files, "roles/app/tasks/main.yml": "- debug: {msg: third}"}, again)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert run.status == "waiting"
+    assert RECONNECTED in run.reasons
+
+
+def test_a_connection_change_merged_with_the_revert_of_a_queued_run_asks_later(commit, settings, queue):
+    first = commit(FOLLOWS_JUMP)
+    check_merges(settings, queue)
+    changed = commit({**FOLLOWS_JUMP, **CHANGE}, first)
+    check_merges(settings, queue)
+    assert [run.status for run in runs(queue)] == ["ready"]
+
+    # From the queued run's commit this asks, and from the deployed one it plans no run
+    reverted_files = {**FOLLOWS_JUMP, **JUMP_MOVED, "roles/app/tasks/main.yml": "- debug: {msg: first}"}
+    reverted = commit(reverted_files, changed)
+    check_merges(settings, queue)
+    assert not runs(queue)
+
+    commit({**reverted_files, **CHANGE}, reverted)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("waiting", (RECONNECTED,))
+
+
+def test_undoing_only_the_connection_replaces_an_approved_run(commit, settings, queue):
+    first = commit(FOLLOWS_JUMP)
+    check_merges(settings, queue)
+    moved = commit({**FOLLOWS_JUMP, **JUMP_MOVED, **CHANGE}, first)
+    check_merges(settings, queue)
+    queue.approve(runs(queue)[0].id, "me")
+
+    back = commit({**FOLLOWS_JUMP, **CHANGE}, moved)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.commit, run.approved_by) == (back, None)
+
+
+def test_a_host_that_already_deployed_a_change_is_not_marked_for_it(commit, settings, queue):
+    hosts = JUMP_HOSTS.replace("app-01.example.com: ", "app-01.example.com: , app-02.example.com: ")
+    asks = {"inventory/host_vars/app-02.example.com.yml": "novare_policy: ask"}
+    files = {**FOLLOWS_JUMP, HOSTS: hosts, **asks}
+    first = commit(files)
+    check_merges(settings, queue)
+    changed = commit({**files, **CHANGE}, first)
+    check_merges(settings, queue)
+    queue.finish(queue.start_next().id, 0)  # Only app-01 deploys it
+
+    reverted = {
+        HOSTS: hosts.replace("jump-01", "jump-02"),
+        "roles/app/tasks/main.yml": "- debug: {msg: first}",
+    }
+    commit({**files, **reverted}, changed)
+    check_merges(settings, queue)
+    assert queue.snapshot().unasked == {"app-02.example.com"}
+
+
+def test_a_change_to_what_a_roles_connection_setting_reads_asks_with_the_next_run(commit, settings, queue):
+    group = "inventory/group_vars/app.yml"
+    files = {
+        "roles/app/defaults/main.yml": "ansible_host: '{{ jump_address }}'",
+        group: "novare_policy: auto\njump_address: 192.0.2.1",
+    }
+    first = commit(files)
+    check_merges(settings, queue)
+    moved_files = {**files, group: "novare_policy: auto\njump_address: 192.0.2.2"}
+    moved = commit(moved_files, first)
+    check_merges(settings, queue)
+    assert not runs(queue)
+
+    commit({**moved_files, **CHANGE}, moved)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("waiting", (RECONNECTED,))
+
+
+def test_an_unrelated_merge_keeps_an_approved_run_from_before_a_connection_change(commit, settings, queue):
+    first = commit(FOLLOWS_JUMP)
+    check_merges(settings, queue)
+    moved_files = {**FOLLOWS_JUMP, **JUMP_MOVED, **CHANGE}
+    moved = commit(moved_files, first)
+    check_merges(settings, queue)
+    approved = queue.approve(runs(queue)[0].id, "me")
+    again_files = {**moved_files, HOSTS: JUMP_HOSTS.replace("jump-01", "jump-03")}
+    again = commit(again_files, moved)
+    check_merges(settings, queue)
+
+    commit({**again_files, "README.md": "Unrelated"}, again)
+    check_merges(settings, queue)
+    assert runs(queue) == [approved]
+
+
+def test_a_run_for_a_reverted_change_also_says_that_the_connection_changed(commit, settings, queue):
+    first = commit(FOLLOWS_JUMP)
+    check_merges(settings, queue)
+    changed = commit({**FOLLOWS_JUMP, **CHANGE}, first)
+    check_merges(settings, queue)
+    queue.finish(queue.start_next().id, 1)
+
+    reverted_files = {**FOLLOWS_JUMP, **JUMP_MOVED, "roles/app/tasks/main.yml": "- debug: {msg: first}"}
+    commit(reverted_files, changed)
+    check_merges(settings, queue)
+    [run] = runs(queue)
+    assert run.reasons == (REVERTED, RECONNECTED)
