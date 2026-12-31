@@ -13,7 +13,7 @@ from novare.changes import Changes, _hosts, _inventory_variables, find_changes
 from novare.check import check
 from novare.commits import _changed_paths, read_commit, run_git
 from novare.plan import Run, make_plan
-from novare.queue import OpenRun, PlannedRun, Queue
+from novare.queue import INTERRUPTED, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
@@ -22,6 +22,7 @@ REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
 SERIAL = "This playbook uses serial and one of its runs needs approval."
+UNKNOWN_END = "Novare doesn't know how an earlier run on this host ended."
 
 
 def _fetch(settings: Settings) -> tuple[Path, str]:
@@ -166,6 +167,10 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     for host in sorted((failed_paths.keys() & targets.keys()) - reached):
         candidates.append((Run(targets[host], (host,), (REVERTED,), ()), bases.get(host, planned)))
         paths[host].update(failed_paths[host])
+
+    # Such a run may have deployed a newer commit than the one recorded, so any plan could be a downgrade.
+    unknown = {host for item in opened for failed, host in item.failures if failed.failure == INTERRUPTED}
+    candidates = _ask(candidates, unknown, UNKNOWN_END)
 
     # A skipped change comes back only when a later one reaches the same host.
     again = skipped & latest.hosts

@@ -11,7 +11,7 @@ import pytest
 from conftest import git
 
 from novare import NovareError, merges
-from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, check_merges
+from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
 from novare.queue import Queue
 from novare.repo import CannotRead
 from novare.settings import Settings
@@ -825,6 +825,33 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(remote, monk
             assert (queue.snapshot(), queue.history()) == before
         assert check_merges(settings, queue)
         assert runs(queue)[0].commit == second
+
+
+def test_merges_ask_while_it_is_unknown_how_a_run_ended(remote):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "value: second"})
+        parent = save(first)
+        check_merges(settings, queue)
+        queue.start_next()
+        queue.recover()  # As when its result couldn't be saved
+        [repeat] = runs(queue)
+        assert (repeat.commit, repeat.status) == (parent, "ready")
+
+        for value in ("older", "older still"):
+            put(root, **{DNS_VARS: f"value: {value}"})
+            parent = save(parent)
+            check_merges(settings, queue)
+            [run] = runs(queue)
+            assert (run.commit, run.status, run.reasons) == (parent, "waiting", (UNKNOWN_END,))
+            queue.approve(run.id, "me")  # It covers this merge, not the next one
+
+        put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
+        save(parent)
+        check_merges(settings, queue)
+        assert queue.find_run(run.id).status == "ready"
 
 
 def test_skipped_change_asks_when_an_identical_host_returns(remote):
