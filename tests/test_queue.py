@@ -219,7 +219,8 @@ def test_a_skip_leaves_another_hosts_failure_open(queue):
     failed = queue.finish(queue.start_next().id, 1)
     queue.add_merge("next", [plan(WEB)])
     queue.skip(queue.snapshot().opened[1].run.id)
-    assert queue.snapshot().opened[0].blocking_reason == f"Run #{failed.id} has an open failure."
+    [item] = queue.snapshot().opened
+    assert item.failures == ((failed, APP),)
 
 
 def test_a_success_forgets_a_skipped_failure(queue):
