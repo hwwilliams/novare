@@ -198,9 +198,13 @@ def test_delegating_to_an_ask_host_from_the_playbook(plan):
     assert run.reasons == (f"another host ({PEER})",)
 
 
-def test_a_variables_file_that_is_now_skipped_may_have_held_the_policy(plan):
-    skipped = "inventory/group_vars/web.yml"
-    [run] = plan({GROUP: "unused: 1"}, {skipped: "novare_policy: ask"})
+@pytest.mark.parametrize(
+    "owner", ["group_vars/web", "group_vars/all", f"host_vars/{WEB}"], ids=["group", "all", "host"]
+)
+def test_a_variables_file_that_is_now_skipped_may_have_held_the_policy(plan, owner):
+    skipped = f"inventory/{owner}.yml"
+    [run, *_] = plan({f"inventory/{owner}/main.yml": "unused: 1"}, {skipped: "novare_policy: ask"})
+    assert WEB in run.hosts
     assert run.reasons == (f"Ansible now skips {skipped}, which is still there.",)
 
 
