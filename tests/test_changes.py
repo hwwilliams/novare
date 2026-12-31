@@ -571,11 +571,26 @@ def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(pla
         ("templates/a.j2", "{{ '}}' ~ extra }}"),
         ("tasks/main.yml", "- {debug: , when: \"'{{ {'a': {'b': 1}} | combine(extra) }}' != ''\"}"),
         ("templates/a.j2", "#jinja2: variable_start_string: '[[', variable_end_string: ']]'\n[[ extra ]]"),
+        ("templates/a.j2", "#jinja2: block_start_string: '<%'\n<% if extra %>x<% endif %>"),
         ("templates/a.j2", "#jinja2: line_statement_prefix: '%%'\n%% for item in extra\n%% endfor"),
         ("tasks/main.yml", "- template: {src: a, dest: b, variable_start_string: '[['}"),
     ],
-    ids=["nested mapping", "quoted braces", "in a condition", "own markers", "line prefix", "task markers"],
+    ids=[
+        "nested mapping",
+        "quoted braces",
+        "in a condition",
+        "own markers",
+        "block markers",
+        "line prefix",
+        "task markers",
+    ],
 )
 def test_a_template_that_hides_a_variable_still_reads_it(plan, file, text):
     result = plan({GROUP: "extra: 1"}, {f"roles/web/{file}": text})
     assert [run.playbook for run in result.playbooks] == [BOOK]
+
+
+def test_text_around_a_template_is_not_read_as_part_of_it(plan):
+    text = "before_port }} {{ a }} {% raw %}after_port }}{% endraw %}"
+    result = plan({GROUP: "before_port: 1\nafter_port: 1"}, {"roles/web/templates/a.j2": text})
+    assert not result.playbooks
