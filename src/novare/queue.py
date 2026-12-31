@@ -212,7 +212,8 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
 
 
 def _find(db: sqlite3.Connection, run_id: int, *allowed: str) -> QueuedRun:
-    row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    known = -(2**63) <= run_id < 2**63  # SQLite refuses any other integer
+    row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone() if known else None
     if row is None:
         raise NoSuchRun(f"Run #{run_id} doesn't exist.")
     if allowed and row["status"] not in allowed:
@@ -300,11 +301,10 @@ def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
 
 def _failed_paths(db: sqlite3.Connection) -> dict[str, set[str]]:
     paths = defaultdict(set)
-    for host, path in db.execute(
-        """SELECT host, value FROM failures, runs, json_each(runs.paths)
-           WHERE runs.id = failed_id"""
-    ):
-        paths[host].add(path)
+    # Python unpacks the list. SQLite can't give back a name from Git that isn't UTF-8.
+    for host, stored in db.execute("SELECT host, paths FROM failures, runs WHERE runs.id = failed_id"):
+        for path in json.loads(stored):
+            paths[host].add(path)
     return dict(paths)
 
 
