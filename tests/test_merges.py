@@ -28,6 +28,7 @@ DNS2_VARS = f"inventory/host_vars/{DNS2}.yml"
 DNS_BOOK = "playbooks/dns.yml"
 WIKI_BOOK = "playbooks/wiki.yml"
 WIKI_VERSION = "roles/wiki/defaults/main.yml"
+WIKI3 = "wiki-03.example.com"
 SERIAL_WIKI = "- {hosts: wiki, serial: 1, roles: [wiki]}"
 POLICY = "inventory/group_vars/all.yml"
 NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
@@ -563,12 +564,12 @@ def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, me
 
 
 def test_a_new_host_keeps_where_its_change_started_when_it_leaves_and_comes_back(queue, merge):
-    added = {HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , wiki-03.example.com: ")}
+    added = {HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , {WIKI3}: ")}
     first = merge({})
     merge({**added, "requirements.yml": FILES["requirements.yml"].replace("1.0.0", "2.0.0")})
     merge({HOSTS: FILES[HOSTS]})
     merge(added)
-    [run] = [run for run in runs(queue) if "wiki-03.example.com" in run.hosts]
+    [run] = [run for run in runs(queue) if WIKI3 in run.hosts]
     assert (run.base, run.status) == (first, "waiting")
 
 
