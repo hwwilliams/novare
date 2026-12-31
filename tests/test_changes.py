@@ -183,16 +183,12 @@ def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
 )
 @pytest.mark.parametrize("added", [True, False])
 @pytest.mark.parametrize("text", ["ansible_user: deploy", "novare_policy: ask"])
-def test_a_folder_that_hides_or_shows_a_variables_file_is_unsure(plan, kept, folder, hosts, added, text):
+def test_a_folder_that_hides_or_shows_a_variables_file_reaches_its_hosts(
+    plan, kept, folder, hosts, added, text
+):
     baseline = {kept: text} if added else {kept: text, folder: "unused: 1"}
     [run] = plan({folder: "unused: 1" if added else None}, baseline).playbooks
-    reason = (
-        f"Ansible now skips {kept}, which is still there."
-        if added
-        else f"Ansible now reads {kept}, which it skipped before."
-    )
-    assert (run.playbook, run.hosts, run.paths) == (BOOK, hosts, {folder})
-    assert run.reasons == {reason}
+    assert (run.playbook, run.hosts, run.paths, run.reasons) == (BOOK, hosts, {folder}, set())
 
 
 def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):
@@ -378,10 +374,11 @@ def test_ansible_settings_reach_every_host_in_scope(plan, path, hosts):
     assert (run.hosts, run.reasons) == (hosts, set())
 
 
-@pytest.mark.parametrize(("path", "hosts", "unsure"), [(GROUP, {WEB, PEER}, True), (HOST, {WEB}, False)])
-def test_whole_vault_file_is_counted_without_reading_its_variables(plan, path, hosts, unsure):
-    [run] = plan({path: VAULT + "62"}, {path: VAULT + "61"}).playbooks
-    assert (run.playbook, run.hosts, bool(run.reasons)) == (BOOK, hosts, unsure)
+@pytest.mark.parametrize(("path", "hosts"), [(GROUP, {WEB, PEER}), (HOST, {WEB})])
+@pytest.mark.parametrize(("old", "new"), [(VAULT + "61", VAULT + "62"), ("a: 1", "a: [")])
+def test_a_variables_file_novare_cannot_read_reaches_every_host_it_covers(plan, path, hosts, old, new):
+    [run] = plan({path: new}, {path: old}).playbooks
+    assert (run.playbook, run.hosts, run.reasons) == (BOOK, hosts, set())
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -438,12 +435,11 @@ def test_removed_hosts_and_hosts_without_a_playbook_are_reported(plan):
     ("expression", "path"),
     [("hostvars[inventory_hostname].setting", HOST), ("groups['web']", SOURCE), ("groups | to_json", SOURCE)],
 )
-def test_other_host_reads_are_unsure(plan, expression, path):
+def test_a_role_that_reads_another_host_is_reached(plan, expression, path):
     text = INVENTORY.replace(f"{WEB}: ", f"{WEB}: {{setting: 1}}") if path == SOURCE else "setting: 1"
     result = plan({path: text}, {"roles/worker/tasks/main.yml": '- debug: {msg: "{{ ' + expression + ' }}"}'})
     run = next(r for r in result.playbooks if r.playbook == OTHER)
-    assert (run.hosts, run.paths) == ({WORKER}, {path})
-    assert "another host" in next(iter(run.reasons))
+    assert (run.hosts, run.paths, run.reasons) == ({WORKER}, {path}, set())
 
 
 @pytest.mark.parametrize(

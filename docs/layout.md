@@ -100,7 +100,7 @@ You can put variables in one file, such as `group_vars/web.yml`, or in a folder,
 
 Keep only one of the two for each name, because Ansible reads just one. A `group_vars/web/` folder makes it skip `group_vars/web.yml`. When a merge makes Ansible skip a variables file that's still there, or read one it skipped before, Novare asks for approval for every host the file covers, and for a run that delegates to one of them. It asks even if the file only holds Novare settings, because one of them could be `novare_policy`.
 
-When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
+When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to a variables file that's encrypted whole, or that Novare can't read, counts for every host the file covers. A role that reads another host's settings also runs after a change to those settings.
 
 A change to an `ansible_*` setting in a variables file reaches every host the file covers. So does a change to a variable that one of those settings uses. A variable that only a role's own `ansible_*` setting uses is different: changing it in a group variables file calls for no run by itself.
 
@@ -124,7 +124,7 @@ This is Ansible's default order, and Novare always uses it. If your `ansible.cfg
 
 Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
 
-Novare doesn't judge what a change does to your software. On an `auto` host, these deploy as soon as you merge them: a major update, a database upgrade, a role or image from a new address, a change to how Ansible connects, and a change inside a wholly encrypted variables file of a host or a role. Read a change before you merge it, or set the host to `ask`.
+Novare doesn't judge what a change does to your software. On an `auto` host, these deploy as soon as you merge them: a major update, a database upgrade, a role or image from a new address, a change to how Ansible connects, and a change inside a wholly encrypted variables file. Read a change before you merge it, or set the host to `ask`.
 
 Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 

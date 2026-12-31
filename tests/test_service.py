@@ -106,14 +106,14 @@ def test_a_merge_that_takes_such_a_setting_out_can_be_planned(commit, settings, 
 )
 def test_taking_such_a_setting_out_is_still_an_inventory_change(commit, settings, queue, spare, without):
     inventory = "app: {{hosts: {{app-01.example.com: {{ansible_connection: local}}}}}}\nspare: {}"
-    first = commit({"inventory/hosts.yml": inventory.format(spare)})
-    queue.set_first_commit(first, ["app-01.example.com"])
-    # The role reads the inventory, which this merge changes, so the run asks
     role = "- debug: {msg: '{{ hostvars }}'}"
-    commit({"inventory/hosts.yml": inventory.format(without), "roles/app/tasks/main.yml": role}, first)
+    first = commit({"inventory/hosts.yml": inventory.format(spare), "roles/app/tasks/main.yml": role})
+    queue.set_first_commit(first, ["app-01.example.com"])
+    # The role reads the inventory, so this change alone calls for the run
+    commit({"inventory/hosts.yml": inventory.format(without)}, first)
     with queue.service() as lock:
         assert step(settings, queue, lock, str) == (True, None)
-    assert [run.status for run in queue.history()] == ["waiting"]
+    assert [run.status for run in queue.history()] == ["ready"]
 
 
 def test_holds_runs_while_the_newest_commit_cannot_be_planned(

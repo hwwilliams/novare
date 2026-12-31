@@ -188,18 +188,14 @@ class _Changes:
         if not hosts:
             self.note(path, f"The group {owner} has no hosts.")
             return
-        # A skipped file can hold a policy, so a switch asks whatever the file says
-        for reason in switch_reasons(self.before, self.after, kind, owner):
-            self.settings(path, hosts, reason)
+        # What Ansible now skips, or newly reads, can set anything, whatever this file says
+        if any(switch_reasons(self.before, self.after, kind, owner)):
+            self.settings(path, hosts)
+            return
         try:
             changed = changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
-        except CannotRead as err:
-            reason = (
-                ("" if host_file else "The group's variables file is encrypted.")
-                if err.encrypted
-                else "The variables file can't be read."
-            )
-            self.settings(path, hosts, reason)
+        except CannotRead:  # It can set anything
+            self.settings(path, hosts)
             return
         if not changed:
             return
@@ -241,10 +237,10 @@ class _Changes:
             used |= follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
-    def settings(self, path: str, hosts: set[str], reason: str = "") -> None:
+    def settings(self, path: str, hosts: set[str]) -> None:
         for name, book in self.books.items():
             if reached := book.hosts & hosts:
-                self.add(name, path, reached, reason)
+                self.add(name, path, reached)
         self.without_run(path, hosts - self.targets)
         self.other_hosts(path, hosts)
 
@@ -252,7 +248,7 @@ class _Changes:
         found = False
         for (name, host), reads in self.reads.items():
             if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
-                self.add(name, path, {host}, "It reads settings from the inventory or another host.")
+                self.add(name, path, {host})
                 found = True
         return found
 
