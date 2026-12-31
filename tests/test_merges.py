@@ -12,6 +12,7 @@ from conftest import FILES, git
 from novare import NovareError, merges
 from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
 from novare.queue import LEFT, Queue
+from novare.repo import CannotRead
 from novare.settings import Settings
 
 WIKI, WIKI2, DNS, DNS2 = (
@@ -714,6 +715,9 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(
             raise OSError("The disk couldn't read or write the file.")
         return real_open(path, mode, *args, **kwargs)
 
+    def fail(*args):
+        raise CannotRead("roles/wiki", "can't be read")
+
     real_run, real_open = subprocess.run, Path.open
     opened = set()
     root, save = repo
@@ -721,12 +725,14 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(
     put(root, {WIKI_TASKS: "- debug: {msg: new}"})
     second = save(first)
     before = queue.snapshot(), queue.history()
-    for failure in ("timeout", "git", "blob", "write", "playbook", "inventory", "reopen"):
+    for failure in ("timeout", "git", "blob", "write", "playbook", "inventory", "reopen", "planning"):
         with monkeypatch.context() as patch:
             patch.setattr(tempfile, "tempdir", str(settings.data))  # So the files to fail are under it
             patch.setattr(subprocess, "run", run)
             patch.setattr(Path, "open", open_file)
-            error = NovareError if failure in ("timeout", "git", "blob") else OSError
+            if failure == "planning":
+                patch.setattr(merges, "make_plan", fail)
+            error = NovareError if failure in ("timeout", "git", "blob", "planning") else OSError
             with pytest.raises(error):
                 check_merges(settings, queue)
         assert (queue.snapshot(), queue.history()) == before
