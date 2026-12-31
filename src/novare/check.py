@@ -136,7 +136,7 @@ def _contents(repo: Repo, plays: Plays) -> Iterator[Problem]:
             tasks = _tasks(play, key)
             if any(map(_has_settings, tasks)):
                 yield Problem(path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory)
-            if any(task_role(task) is None and not _inside(task) for task in tasks):
+            if any(task_role(task) is None and not block_tasks(task) for task in tasks):
                 yield Problem(
                     path,
                     f"{_name(play)} has a task in `{key}` that doesn't bring in a role.",
@@ -186,11 +186,11 @@ def _tasks(play: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """A play's tasks, and the ones inside their blocks."""
     tasks = list(play.get(key) or [])
     for task in tasks:
-        tasks += _inside(task)
+        tasks += block_tasks(task)
     return tasks
 
 
-def _inside(task: dict[str, Any]) -> list[dict[str, Any]]:
+def block_tasks(task: dict[str, Any]) -> list[dict[str, Any]]:
     parts = [task.get(part) or [] for part in ("block", "rescue", "always")]
     return [t for part in parts if isinstance(part, list) for t in part if isinstance(t, dict)]
 

@@ -28,12 +28,26 @@ class CannotRead(NovareError):
         self.path, self.encrypted = str(path), encrypted
 
 
+class _Loader(DataLoader):
+    """Keeps an error from the disk, which Ansible's inventory parser would report as its own."""
+
+    disk_error: OSError | None = None
+
+    def get_text_file_contents(self, file_name: str, encoding: str | None = None) -> str:
+        try:
+            return super().get_text_file_contents(file_name, encoding)
+        except AnsibleError as err:
+            if isinstance(err.__cause__, OSError):
+                self.disk_error = err.__cause__
+            raise
+
+
 class Repo:
     def __init__(self, root: Path):
         if not root.is_dir():
             raise CannotRead(root, "isn't a folder")
         self.root = root.resolve()
-        self._loader = DataLoader()
+        self._loader = _Loader()
         self._loaded: dict[str, Any] = {}
 
     def load(self, path: str) -> Any:
@@ -118,13 +132,16 @@ class Repo:
         display.warning = lambda msg, *args, **kwargs: warnings.append(msg)  # Instead of printing them
         try:
             for source in sources:
-                self.load(source)  # Ansible would hide an error from the disk
+                self.load(source)  # Names the file that's wrong, before Ansible blames the folder
                 inventory.parse_source(str(self.root / source))
             inventory.reconcile_inventory()
         except AnsibleError as err:
             raise CannotRead(where, f"can't be read: {_reason(err)}") from err
         finally:
             del display.warning  # The class's own method is back
+            if error := self._loader.disk_error:  # Not the file's fault, so it isn't a layout problem
+                self._loader.disk_error = None
+                raise error
         # Ansible only warns about a part it leaves out, such as a misspelled `hosts`
         skipped = [warning for warning in warnings if warning.startswith("Skipping")]
         if skipped:

@@ -13,7 +13,7 @@ from novare.changes import Changes, find_changes, inventory_variables, target_ho
 from novare.check import check
 from novare.commits import changed_paths, read_commit, run_git
 from novare.plan import Run, make_plan
-from novare.queue import OpenRun, PlannedRun, Queue
+from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
@@ -22,6 +22,7 @@ REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
 SERIAL = "This playbook uses serial and one of its runs needs approval."
+UNKNOWN_END = "Novare doesn't know how an earlier run on this host ended."
 
 
 def _fetch(settings: Settings) -> tuple[Path, str]:
@@ -167,6 +168,10 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
         candidates.append((Run(targets[host], (host,), (REVERTED,), ()), bases.get(host, planned)))
         paths[host].update(failed_paths[host])
 
+    # Such a run may have deployed a newer commit than the one recorded, so any plan could be a downgrade.
+    unknown = {host for item in opened for failed, host in item.failures if failed.failure == INTERRUPTED}
+    candidates = _ask(candidates, unknown, UNKNOWN_END)
+
     # A skipped change comes back only when a later one reaches the same host.
     again = skipped & latest.hosts
     again |= {host for item in opened if SKIPPED in item.run.plan_reasons for host in item.run.hosts}
@@ -197,7 +202,12 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             # A merge that reaches a host replaces its run, so only the newest one is left to check.
             for host in set(old.hosts) & planned_for.keys() - latest.hosts:
                 run = planned_for[host]
-                if (run.playbook, run.reasons, run.steps) == (old.playbook, old.plan_reasons, old.steps):
+                new, queued = set(run.reasons), set(old.plan_reasons)
+                # Not knowing how it ended is no reason to replace the repeat of an interrupted run.
+                # While the new plan asks anyway, nor is a SERIAL or LEFT that only the queued run has.
+                spare = {UNKNOWN_END, SERIAL, LEFT} if new else {UNKNOWN_END}
+                same = (run.playbook, run.steps) == (old.playbook, old.steps)
+                if same and new - queued <= {UNKNOWN_END} and queued - new <= spare:
                     keep.add(host)
 
     runs = []
@@ -207,9 +217,9 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             tied = set().union(*(paths[host] for host in hosts))
             runs.append(PlannedRun(replace(run, hosts=hosts), base, tuple(sorted(tied))))
     unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
-        planned_for.keys() | left
+        planned_for.keys() | left | ((skipped | again) - targets.keys())  # No playbook can deploy these yet
     )
-    return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged}
+    return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged, "left_hosts": latest.left}
 
 
 def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str) -> list[tuple[Run, str]]:

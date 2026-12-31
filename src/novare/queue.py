@@ -15,7 +15,7 @@ from novare.changes import UntiedChange
 from novare.plan import Run
 from novare.versions import VersionStep
 
-VERSION = 7
+VERSION = 8
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -23,7 +23,10 @@ CREATE TABLE state (
     revision INTEGER NOT NULL DEFAULT 0, problem_commit TEXT, problem_text TEXT
 );
 INSERT INTO state (id) VALUES (1);
-CREATE TABLE merges (id INTEGER PRIMARY KEY, notes TEXT NOT NULL);
+-- Nothing reads commit_id or created_at yet. Keep them for the web page's history of merges.
+CREATE TABLE merges (
+    id INTEGER PRIMARY KEY, commit_id TEXT NOT NULL, created_at REAL NOT NULL, notes TEXT NOT NULL
+);
 CREATE TABLE deployed (host TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
 CREATE TABLE runs (
     id INTEGER PRIMARY KEY, position INTEGER, merge_id INTEGER NOT NULL REFERENCES merges,
@@ -49,6 +52,7 @@ CREATE TABLE sent (
 NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare couldn't record how this run ended."
 CRITICAL = "failed on a critical host, so this needs your approval."
+LEFT = "It includes a host that no playbook reaches any more."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
 """
@@ -335,10 +339,12 @@ class Queue:
         unchanged_hosts: Iterable[str] = (),
         revision: int | None = None,
         ask_kept: str | None = None,
+        left_hosts: Collection[str] = (),
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
 
         With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
+        A queued run for a host in left_hosts, which this merge takes from every playbook, asks too.
         """
         with _connect(self.path, write=True) as db:
             current = db.execute("SELECT revision FROM state").fetchone()[0]
@@ -348,7 +354,10 @@ class Queue:
             incoming = {host for item in runs for host in item.run.hosts}
             now = self._clock()
             packed_notes = json.dumps(list(map(asdict, notes)))
-            merge_id = db.execute("INSERT INTO merges (notes) VALUES (?)", (packed_notes,)).lastrowid
+            merge_id = db.execute(
+                "INSERT INTO merges (commit_id, created_at, notes) VALUES (?, ?, ?)",
+                (commit, now, packed_notes),
+            ).lastrowid
             failures = defaultdict(set)
             for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
                 failures[host].add(failed_id)
@@ -362,7 +371,10 @@ class Queue:
                 still_critical = set(critical_hosts) | set(old.critical_hosts) & missing
                 rest = tuple(host for host in old.hosts if host not in taken)
                 critical = tuple(host for host in rest if host in still_critical)
-                ask = ask_kept is not None and old.status in ("waiting", "ready") and bool(rest)
+                why = [ask_kept] if ask_kept else []
+                if set(rest).intersection(left_hosts):
+                    why.append(LEFT)
+                ask = bool(why) and old.status in ("waiting", "ready") and bool(rest)
                 if rest == old.hosts and not ask:
                     db.execute(
                         "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
@@ -377,7 +389,7 @@ class Queue:
                     if ask:
                         remainder = replace(
                             remainder,
-                            reasons=tuple(dict.fromkeys((*old.plan_reasons, ask_kept))),
+                            reasons=tuple(dict.fromkeys((*old.plan_reasons, *why))),
                             status="waiting",
                             approved_by=None,
                             approved_at=None,

@@ -10,8 +10,8 @@ import pytest
 from conftest import FILES, git
 
 from novare import NovareError, merges
-from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, check_merges
-from novare.queue import Queue
+from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
+from novare.queue import LEFT, Queue
 from novare.settings import Settings
 
 WIKI, WIKI2, DNS, DNS2 = (
@@ -23,9 +23,11 @@ WIKI, WIKI2, DNS, DNS2 = (
 HOSTS = "inventory/hosts.yml"
 WIKI_TASKS = "roles/wiki/tasks/main.yml"
 WIKI_VARS = f"inventory/host_vars/{WIKI}.yml"
+WIKI2_VARS = f"inventory/host_vars/{WIKI2}.yml"
 DNS_VARS = f"inventory/host_vars/{DNS}.yml"
 DNS2_VARS = f"inventory/host_vars/{DNS2}.yml"
 DNS_BOOK = "playbooks/dns.yml"
+SERIAL_WIKI = "- {hosts: wiki, serial: 1, roles: [wiki]}"
 POLICY = "inventory/group_vars/all.yml"
 NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
@@ -60,10 +62,10 @@ def merge(repo, settings, queue):
     """Commits changed files on top of the planned commit, and plans the result."""
     root, save = repo
 
-    def run(files):
+    def run(files, on=queue):
         put(root, files)
-        commit = save(queue.snapshot().planned)
-        assert check_merges(settings, queue)
+        commit = save(on.snapshot().planned)
+        assert check_merges(settings, on)
         return commit
 
     return run
@@ -259,6 +261,48 @@ def test_serial_propagates_approval_across_bases(queue, merge):
     assert (other.base, other.status, other.reasons) == (second, "waiting", (SERIAL,))
 
 
+def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(queue, merge):
+    merge({"playbooks/wiki.yml": SERIAL_WIKI})
+    merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
+    merge({WIKI2_VARS: "value: second"})
+    [run] = [run for run in runs(queue) if run.hosts == (WIKI2,)]
+    assert run.reasons == (SERIAL,)
+    queue.approve(run.id, "me")
+    queue.start_next()
+    queue.recover()
+    [repeat] = [run for run in runs(queue) if run.hosts == (WIKI2,)]
+    merge({"README.md": "An unrelated change"})
+    assert queue.find_run(repeat.id) == repeat
+    assert repeat.status == "ready"
+
+
+def test_an_unrelated_merge_keeps_an_approved_run_that_holds_a_removed_host(queue, merge):
+    merge({})
+    merge({WIKI_TASKS: "- debug: {msg: change}"})
+    queue.start_next()
+    queue.recover()
+    merge({HOSTS: FILES[HOSTS].replace(f"{WIKI}: , ", "")})
+    [run] = runs(queue)
+    assert (run.hosts, run.status, run.reasons) == ((WIKI, WIKI2), "waiting", (LEFT,))
+    queue.approve(run.id, "me")
+    merge({"README.md": "An unrelated change"})
+    assert queue.find_run(run.id).status == "ready"
+
+
+def test_serial_starts_and_stops_applying_to_a_queued_run(queue, merge):
+    merge({"playbooks/wiki.yml": SERIAL_WIKI})
+    merge({WIKI_VARS: "value: second"})
+
+    def second_wiki(files):
+        merge(files)
+        [run] = [run for run in runs(queue) if run.hosts == (WIKI2,)]
+        return run.status, run.reasons
+
+    assert second_wiki({WIKI2_VARS: "value: third"}) == ("ready", ())
+    assert second_wiki({WIKI_VARS: "novare_policy: ask\nvalue: fourth"}) == ("waiting", (SERIAL,))
+    assert second_wiki({WIKI_VARS: "value: auto again"}) == ("ready", ())
+
+
 def test_rewritten_history_asks(repo, settings, queue, merge):
     root, save = repo
     first = merge({})
@@ -356,6 +400,61 @@ def test_a_skipped_change_waits_for_a_merge_that_reaches_its_host(queue, merge):
     assert {run.policy for run in runs(queue)} == {"auto"}
 
 
+@pytest.mark.parametrize("then", ["restore", "unrelated merge", "revert"])
+def test_a_skipped_change_is_remembered_while_no_playbook_reaches_its_host(queue, merge, then):
+    first = merge({})
+    merge({DNS_VARS: "setting: skipped"})
+    [run] = runs(queue)
+    queue.skip(run.id)
+
+    merge(LEFT_REPO["playbook"])
+    if then == "unrelated merge":
+        merge({WIKI_TASKS: "- debug: {msg: unrelated}"})
+    elif then == "revert":
+        merge({DNS_VARS: None})
+    merge({DNS_BOOK: FILES[DNS_BOOK]})
+    dns = [run for run in runs(queue) if DNS in run.hosts]
+    if then == "revert":
+        assert not dns
+        assert queue.snapshot().deployed[DNS] == queue.snapshot().planned
+    else:
+        [run] = dns
+        assert (run.base, run.status) == (first, "waiting")
+        assert SKIPPED in run.reasons
+
+
+@pytest.mark.parametrize("reverted", [False, True])
+@pytest.mark.parametrize("first_came", ["a restore", "a later change"])
+def test_a_skipped_change_is_remembered_when_its_playbook_is_removed_again(
+    queue, merge, first_came, reverted
+):
+    first = merge({})
+    merge({DNS_VARS: "setting: skipped"})
+    [run] = runs(queue)
+    queue.skip(run.id)
+    if first_came == "a restore":
+        merge(LEFT_REPO["playbook"])
+        merge({DNS_BOOK: FILES[DNS_BOOK]})
+    else:
+        merge({DNS_VARS: "setting: newer"})
+
+    restarted = Queue(queue.path)  # Novare restarts
+    merge(LEFT_REPO["playbook"], restarted)
+    [held] = runs(restarted)
+    assert held.status == "waiting"
+    assert {SKIPPED, LEFT} <= set(held.reasons)
+    if reverted:
+        merge({DNS_VARS: None}, restarted)
+    newest = merge({DNS_BOOK: FILES[DNS_BOOK]}, restarted)
+    if reverted:
+        assert not runs(restarted)
+        assert restarted.snapshot().deployed[DNS] == newest
+    else:
+        [run] = runs(restarted)
+        assert (run.hosts, run.base, run.status) == ((DNS,), first, "waiting")
+        assert SKIPPED in run.reasons
+
+
 def test_operator_change_during_planning_rejects_the_stale_merge(repo, settings, queue, merge, monkeypatch):
     root, save = repo
     merge({})
@@ -403,11 +502,34 @@ def test_a_failed_host_that_left_the_repo_still_holds_and_can_be_retried(queue, 
     assert WIKI in started
 
 
+@pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_an_interrupted_run_on_a_host_that_left_asks(queue, merge, removed):
+    merge({})
+    second = merge({DNS_VARS: "value: second"})
+    queue.start_next()
+    queue.recover()  # Novare was stopped during the run, and the host left before it started again
+    merge(LEFT_REPO[removed])
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.commit, run.status, run.reasons) == (second, "waiting", (LEFT,))
+    while other := queue.start_next():
+        assert DNS not in other.hosts
+        queue.finish(other.id, 0)
+
+    queue.approve(run.id, "me")
+    merge({WIKI_TASKS: "- debug: {msg: unrelated}"})
+    assert queue.find_run(run.id).status == "ready"
+    assert queue.start_next().id == run.id
+
+    # A retry after the host left is the user's own request, so it doesn't ask
+    queue.finish(run.id, 1)
+    retried = queue.retry(run.id)
+    merge({WIKI_TASKS: "- debug: {msg: another}"})
+    assert queue.find_run(retried.id).status == "ready"
+
+
 @pytest.mark.parametrize("rewritten", [False, True])
 @pytest.mark.parametrize("removed", ["host", "playbook"])
-def test_a_queued_fix_for_a_removed_host_asks_again_only_after_a_rewrite(
-    repo, settings, queue, merge, removed, rewritten
-):
+def test_a_queued_fix_for_a_removed_host_asks_again(repo, settings, queue, merge, removed, rewritten):
     root, save = repo
     first = merge({})
     merge({"roles/base/tasks/main.yml": "- debug: {msg: shared}"})
@@ -420,15 +542,13 @@ def test_a_queued_fix_for_a_removed_host_asks_again_only_after_a_rewrite(
     save(first if rewritten else third)
     check_merges(settings, queue)
     kept = next(run for run in runs(queue) if run.commit == third and DNS in run.hosts)
-    if rewritten:  # Its commit left the branch
-        assert (kept.status, kept.policy) == ("waiting", "ask")
-        assert REWRITTEN in kept.reasons
-        while run := queue.start_next():
-            assert DNS not in run.hosts
-            queue.finish(run.id, 0)
-        queue.approve(kept.id, "me")
-    else:
-        assert kept == fix
+    assert (kept.status, kept.policy) == ("waiting", "ask")
+    assert LEFT in kept.reasons
+    assert (REWRITTEN in kept.reasons) == rewritten  # Its commit left the branch
+    while run := queue.start_next():
+        assert DNS not in run.hosts
+        queue.finish(run.id, 0)
+    queue.approve(kept.id, "me")
     started = []
     while run := queue.start_next():
         started.append(queue.finish(run.id, 0).id)
@@ -582,6 +702,10 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(
         return real_run(command, **options)
 
     def open_file(path, mode="r", *args, **kwargs):
+        if failure == "reopen" and path.name == "hosts.yml" and mode == "rb":
+            if path in opened:  # Ansible's own read, after Novare's
+                raise OSError("Too many open files.")
+            opened.add(path)
         if path.is_relative_to(settings.data) and (
             (failure == "write" and mode == "xb")
             or (failure == "playbook" and mode == "rb" and path.name == "wiki.yml")
@@ -591,12 +715,13 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(
         return real_open(path, mode, *args, **kwargs)
 
     real_run, real_open = subprocess.run, Path.open
+    opened = set()
     root, save = repo
     first = merge({})
     put(root, {WIKI_TASKS: "- debug: {msg: new}"})
     second = save(first)
     before = queue.snapshot(), queue.history()
-    for failure in ("timeout", "git", "blob", "write", "playbook", "inventory"):
+    for failure in ("timeout", "git", "blob", "write", "playbook", "inventory", "reopen"):
         with monkeypatch.context() as patch:
             patch.setattr(tempfile, "tempdir", str(settings.data))  # So the files to fail are under it
             patch.setattr(subprocess, "run", run)
@@ -607,6 +732,26 @@ def test_snapshot_io_failure_leaves_queue_unchanged_and_retries_tip(
         assert (queue.snapshot(), queue.history()) == before
     assert check_merges(settings, queue)
     assert runs(queue)[0].commit == second
+
+
+def test_merges_ask_while_it_is_unknown_how_a_run_ended(queue, merge):
+    merge({})
+    second = merge({DNS_VARS: "value: second"})
+    queue.start_next()
+    queue.recover()  # As when its result couldn't be saved
+    [repeat] = runs(queue)
+    assert (repeat.commit, repeat.status) == (second, "ready")
+    merge({WIKI_TASKS: "- debug: {msg: first}"})
+    assert repeat in runs(queue)  # This merge left its host alone
+
+    for value in ("older", "older still"):
+        newest = merge({DNS_VARS: f"value: {value}"})
+        [run] = [run for run in runs(queue) if DNS in run.hosts]
+        assert (run.commit, run.status, run.reasons) == (newest, "waiting", (UNKNOWN_END,))
+        queue.approve(run.id, "me")  # It covers this merge, not the next one
+
+    merge({WIKI_TASKS: "- debug: {msg: unrelated}"})
+    assert queue.find_run(run.id).status == "ready"
 
 
 def test_skipped_change_asks_when_an_identical_host_returns(queue, merge):
