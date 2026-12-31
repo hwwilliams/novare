@@ -572,6 +572,55 @@ def test_a_skipped_change_is_remembered_while_no_playbook_reaches_its_host(remot
         assert SKIPPED in run.reasons
 
 
+@pytest.mark.parametrize("reverted", [False, True])
+@pytest.mark.parametrize("first_came", ["a restore", "a later change"])
+def test_a_skipped_change_is_remembered_when_its_playbook_is_removed_again(remote, first_came, reverted):
+    root, save, settings, queue = remote
+    book = root / "playbooks/dns.yml"
+    present = book.read_text()
+    tip = first = save()
+
+    def merge():
+        nonlocal tip
+        tip = save(tip)
+        check_merges(settings, queue)
+
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "setting: skipped"})
+        merge()
+        [run] = runs(queue)
+        queue.skip(run.id)
+        if first_came == "a restore":
+            book.unlink()
+            merge()
+            book.write_text(present)
+            merge()
+        else:
+            put(root, **{DNS_VARS: "setting: newer"})
+            merge()
+
+    queue = Queue(queue.path)  # Novare restarts
+    with queue.service():
+        book.unlink()
+        merge()
+        [held] = runs(queue)
+        assert held.status == "waiting"
+        assert {SKIPPED, LEFT} <= set(held.reasons)
+        if reverted:
+            (root / DNS_VARS).unlink()
+            merge()
+        book.write_text(present)
+        merge()
+    if reverted:
+        assert not runs(queue)
+        assert queue.snapshot().deployed[DNS] == tip
+    else:
+        [run] = runs(queue)
+        assert (run.hosts, run.base, run.status) == ((DNS,), first, "waiting")
+        assert SKIPPED in run.reasons
+
+
 def test_a_failed_host_that_was_removed_does_not_stop_other_merges(remote):
     root, save, settings, queue = remote
     first = save()

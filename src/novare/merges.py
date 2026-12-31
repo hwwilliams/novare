@@ -217,7 +217,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             tied = set().union(*(paths[host] for host in hosts))
             runs.append(PlannedRun(replace(run, hosts=hosts), base, tuple(sorted(tied))))
     unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
-        planned_for.keys() | left | (skipped - targets.keys())  # No playbook can deploy it yet
+        planned_for.keys() | left | ((skipped | again) - targets.keys())  # No playbook can deploy these yet
     )
     return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged, "left_hosts": latest.left}
 
