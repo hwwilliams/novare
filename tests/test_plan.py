@@ -49,6 +49,13 @@ def plan(tmp_path):
         ("example.com/web@sha256:aaa", "example.com/web@sha256:bbb", ("versions can't be compared",)),
         ("example.com/web:1.2@sha256:aaa", "example.com/web:1.2@sha256:bbb", ()),
         ("example.com/web:{{ tag }}", "example.com/web:{{ newer }}", ("versions can't be compared",)),
+        # Docker Compose's default, which has a colon of its own
+        ("example.com/web:${TAG:-release}", "example.com/web:${TAG:-next}", ("versions can't be compared",)),
+        (
+            "example.com/web:${TAG:-${RELEASE}}",
+            "example.com/web:${TAG:-${NEXT}}",
+            ("versions can't be compared",),
+        ),
     ],
 )
 def test_image_steps(plan, old, new, reasons):
@@ -238,6 +245,139 @@ def test_free_form_docker_container_image(plan):
     [run] = plan({TASK: task + "2"}, {TASK: task + "1"})
     assert run.steps == (VersionStep("web", "web:1", "web:2", ("major version",)),)
     assert run.policy == "ask"
+
+
+def container(image, more=""):
+    return f"- docker_container: {{image: '{image}'}}\n{more}"
+
+
+LOOP = container("{{ item.image }}", "  loop: '{{ apps }}'")
+SET_FACT = "- set_fact: {app_image: 'postgres:16.4'}\n" + container("{{ app_image }}")
+TASK_VARS = container("{{ app_image }}", "  vars: {app_image: 'postgres:16.4'}")
+ENV = "roles/web/templates/env.j2"
+BLOCK = "services:\n  web:\n    image: {% if true %}\n      postgres:16.4\n      {% endif %}\n"
+BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
+APPS = "roles/apps/tasks/main.yml"
+BASE_DEFAULTS = "roles/base/defaults/main.yml"
+FACT = "roles/web/templates/web.fact.j2"
+REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
+
+
+@pytest.mark.parametrize(
+    ("baseline", "changes"),
+    [
+        (
+            {TASK: LOOP, GROUP: "apps: [{image: 'postgres:16.4'}]"},
+            {GROUP: "apps: [{image: 'postgres:17.0'}]"},
+        ),
+        ({TASK: SET_FACT}, {TASK: SET_FACT.replace("16.4", "17.0")}),
+        ({TASK: TASK_VARS}, {TASK: TASK_VARS.replace("16.4", "17.0")}),
+        (
+            {
+                TASK: container("{{ app_image }}"),
+                DEFAULTS: "app_image: 'postgres:{{ release }}'",
+                "roles/web/tasks/facts.yml": "- set_fact: {release: '16.4'}",
+            },
+            {"roles/web/tasks/facts.yml": "- set_fact: {release: '17.0'}"},
+        ),
+        ({COMPOSE: "services: {web: {image: 'postgres:${TAG}'}}", ENV: "TAG=16.4"}, {ENV: "TAG=17.0"}),
+        ({COMPOSE: BLOCK}, {COMPOSE: BLOCK.replace("16.4", "17.0")}),
+        (
+            {
+                TASK: container("postgres:{{ item }}"),
+                BOOK: "- {hosts: web, pre_tasks: [{include_role: {name: web}, loop: ['16.4']}]}",
+            },
+            {BOOK: "- {hosts: web, pre_tasks: [{include_role: {name: web}, loop: ['17.0']}]}"},
+        ),
+        (
+            {
+                TASK: container("{{ engine_image }}"),
+                BOOK: "- {hosts: web, roles: [example.engine, web]}",
+                "requirements.yml": "roles: [{name: example.engine, version: 1.0.0}]",
+            },
+            {"requirements.yml": "roles: [{name: example.engine, version: 1.1.0}]"},
+        ),
+        (
+            {TASK: container('postgres:{{ 17 if "beta" in group_names else 16 }}'), SOURCE: BETA},
+            {SOURCE: BETA.replace(f"{{{PEER}: }}", f"{{{WEB}: , {PEER}: }}")},
+        ),
+        # The repository comes from a variable that changes together with the tag
+        (
+            {COMPOSE: REGISTRY, ENV: "REGISTRY=example.com"},
+            {COMPOSE: REGISTRY.replace("1.2", "1.3"), ENV: "REGISTRY=other.example.com"},
+        ),
+        # The host gains a role
+        ({APPS: LOOP}, {BOOK: "- {hosts: web, roles: [web, apps]}"}),
+        # The other role's value wins here, so the change doesn't show in the values
+        (
+            {
+                TASK: LOOP,
+                BOOK: "- {hosts: web, roles: [base, web]}",
+                BASE_DEFAULTS: "apps: [{image: 'postgres:16.4'}]",
+                DEFAULTS: "apps: [{image: 'postgres:17.0'}]",
+            },
+            {BASE_DEFAULTS: "apps: [{image: 'postgres:15.0'}]"},
+        ),
+        (
+            {TASK: container("example.com/web:{{ ansible_local.web.tag }}"), FACT: "tag=1.0"},
+            {FACT: "tag=2.0"},
+        ),
+    ],
+    ids=[
+        "loop",
+        "set_fact",
+        "task vars",
+        "through a default",
+        "env",
+        "block",
+        "playbook",
+        "installed",
+        "group",
+        "registry",
+        "new role",
+        "role clash",
+        "local fact",
+    ],
+)
+def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
+    [run] = plan(changes, baseline)
+    assert run.policy == "ask"
+    assert any("versions can't be compared" in step.reasons for step in run.steps)
+
+
+def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
+    task = container("postgres:{{ item }}", "  loop: ['16.4']\n")
+    [run] = plan({TASK: task + "- debug: {msg: new}"}, {TASK: task})
+    image = "postgres:{{ item }}"
+    assert run.steps == (VersionStep("postgres", image, image, ("database", "versions can't be compared")),)
+
+
+@pytest.mark.parametrize(
+    ("task", "changes"),
+    [
+        # Everything it uses is known, through one variable and another
+        (container("{{ app_image }}"), {TASK: container("{{ app_image }}", "- debug: {msg: new}")}),
+        # Only a version that Novare compares changes
+        (LOOP + "\n- debug: {msg: '{{ web_version }}'}", {GROUP: "web_version: '1.3'"}),
+        # Names that Ansible and Jinja define
+        (
+            container("{{ app_image if range(1) else omit }}"),
+            {TASK: container("{{ app_image if range(1) else omit }}", "- debug: {msg: new}")},
+        ),
+        # The host gains a role whose image is known
+        ("[]", {BOOK: "- {hosts: web, roles: [web, apps]}"}),
+    ],
+)
+def test_images_do_not_ask_when_nothing_could_have_changed_them_unseen(plan, task, changes):
+    baseline = {
+        TASK: task,
+        DEFAULTS: "app_image: 'example.com/web:{{ web_version }}'",
+        GROUP: "web_version: '1.2'",
+        APPS: container("{{ apps_image }}"),
+        "roles/apps/defaults/main.yml": "apps_image: 'example.com/apps:1.2'",
+    }
+    [run] = plan(changes, baseline)
+    assert run.policy == "auto"
 
 
 @pytest.mark.parametrize(
