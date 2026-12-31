@@ -25,8 +25,9 @@ PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
 CONNECTION = "An Ansible setting changed."
-# What a move between groups can change without any setting being written differently
-MOVE_READS = re.compile(rf"group_names|vars|{OTHER_HOSTS.pattern}")
+# What can change a setting that's written the same: after a change elsewhere, or a move between groups
+FAR_READS = re.compile(rf"vars|inventory_hostnames|{OTHER_HOSTS.pattern}")
+MOVE_READS = re.compile(rf"group_names|{FAR_READS.pattern}")
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,10 @@ class _Changes:
             for name, book in self.books.items()
             for host in book.hosts
         }
+        self.far_connections = {
+            (name, host) for name, host in self.reads if self.reads_far_to_connect(self.books[name], host)
+        }
+        self.reconnects = set()  # (playbook, path, host) where the path may change such a connection
         self.reached = defaultdict(set)
         self.untied = set()
 
@@ -144,6 +149,12 @@ class _Changes:
                 self.note(path, "Ansible settings can affect any run.")
             else:
                 self.note(path, "Novare can't tell what reads this file.")
+        # Only a run that's planned anyway asks: a connection by itself calls for no run
+        for name, path, host in self.reconnects:
+            asks = {reason for member, _, reason in self.reached.get(name, ()) if member == host}
+            if asks:
+                far = "A connection setting may read the inventory or another host."
+                self.add(name, path, {host}, CONNECTION if CONNECTION in asks else far)  # One line is enough
         runs = tuple(
             PlaybookChange(
                 name,
@@ -247,8 +258,7 @@ class _Changes:
 
     def connection_names(self, host: str) -> set[str]:
         """A host's connection settings, and the names their values use."""
-        aliases = self.aliases.get(host, [])
-        return follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
+        return connection_reads(self.aliases.get(host, []))
 
     def changed_connection(self, host: str) -> bool:
         """Whether a merge can change how Ansible connects to a host, going by its inventory settings."""
@@ -264,10 +274,7 @@ class _Changes:
             if list(old_locked) != list(new_locked):  # A file it can't read came, went or changed places
                 return True
             used = self.connection_names(host)
-            expressions = find_expressions([new.get(key) for key in used])
-            # This lookup reads the groups, and its name is in quotes, so it isn't one of the names
-            lookup = any("inventory_hostnames" in text for text in expressions)
-            if lookup or used & self.role_names or any(map(MOVE_READS.fullmatch, used)):
+            if used & self.role_names or any(map(MOVE_READS.fullmatch, used)):
                 return True
             installed = any(
                 host in book.hosts and book.roles - self.roles.keys() for book in self.books.values()
@@ -286,15 +293,28 @@ class _Changes:
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
         found = False
         for (name, host), reads in self.reads.items():
-            if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
+            if not (inventory or changed - {host}):
+                continue
+            if (name, host) in self.far_connections:
+                self.reconnects.add((name, path, host))
+            if any(map(OTHER_HOSTS.fullmatch, reads)):
                 self.add(name, path, {host}, "It reads settings from the inventory or another host.")
                 found = True
         return found
 
+    def book_roles(self, book: _Book) -> list[_Role]:
+        return [self.roles[role] for role in book.roles & self.roles.keys()]
+
+    def book_aliases(self, book: _Book, host: str) -> list[tuple[str, set[str]]]:
+        defaults = (item for role in self.book_roles(book) for item in role.defaults)
+        return [*self.aliases.get(host, []), *defaults]
+
     def book_reads(self, book: _Book, host: str) -> set[str]:
-        roles = [self.roles[role] for role in book.roles & self.roles.keys()]
-        aliases = [*self.aliases.get(host, []), *(item for role in roles for item in role.defaults)]
-        return follow_aliases(book.reads.union(*(role.reads for role in roles)), aliases)
+        reads = book.reads.union(*(role.reads for role in self.book_roles(book)))
+        return follow_aliases(reads, self.book_aliases(book, host))
+
+    def reads_far_to_connect(self, book: _Book, host: str) -> bool:
+        return any(map(FAR_READS.fullmatch, connection_reads(self.book_aliases(book, host))))
 
     def source(self, path: str) -> None:
         if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
@@ -460,11 +480,13 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
 
 
 def read_expressions(expressions: Iterable[str]) -> set[str]:
-    """The names they use. A lookup that finds a variable by its name counts as `vars`."""
+    """The names they use, and `vars` or `inventory_hostnames` for those lookups."""
     names = set()
     for expression in expressions:
         if VARS_LOOKUP.search(expression):
             names.add("vars")
+        if "inventory_hostnames" in expression:  # A lookup that reads the groups, named in quotes
+            names.add("inventory_hostnames")
         unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
     return names
@@ -483,6 +505,11 @@ def follow_aliases(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[
         if found == names:
             return names
         names = found
+
+
+def connection_reads(aliases: list[tuple[str, set[str]]]) -> set[str]:
+    """The connection settings, and the names their values use."""
+    return follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
 
 
 def _vars(repo: Repo, path: str) -> dict:

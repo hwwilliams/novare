@@ -583,3 +583,44 @@ def test_a_play_for_localhost_outlives_its_inventory_entry(plan):
     listed = f"{INVENTORY}\nlocal: {{hosts: {{localhost: }}}}"
     [run] = plan({SOURCE: INVENTORY}, {SOURCE: listed, BOOK: "- {hosts: localhost, roles: [web]}"}).playbooks
     assert (run.hosts, run.reasons) == ({"localhost"}, ASKS)
+
+
+JUMP = f"{INVENTORY}\njump: {{hosts: {{jump-02.example.com: }}}}"
+JUMP_HOST = "inventory/host_vars/jump-02.example.com.yml"
+FAR = "A connection setting may read the inventory or another host."
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [(SOURCE, JUMP, JUMP.replace("jump-02", "jump-03")), (JUMP_HOST, "address: a", "address: b")],
+    ids=["inventory", "host variables"],
+)
+@pytest.mark.parametrize(
+    "files",
+    [
+        {GROUP: "ansible_host: \"{{ hostvars[groups['jump'] | first].address }}\""},
+        {
+            GROUP: "ansible_host: '{{ jump }}'",
+            "roles/web/defaults/main.yml": "jump: \"{{ groups['jump'] | first }}\"",
+        },
+        {"roles/web/defaults/main.yml": "ansible_host: \"{{ groups['jump'] | first }}\""},
+        {GROUP: '''ansible_host: "{{ query('inventory_hostnames', 'jump') | first }}"'''},
+        {GROUP: "ansible_host: \"{{ lookup('vars', 'jump_' ~ site) }}\""},
+    ],
+    ids=["groups", "through a role default", "role default", "inventory lookup", "name built at run time"],
+)
+def test_a_connection_setting_that_reads_another_host_is_unsure(plan, files, path, old, new):
+    baseline = {SOURCE: JUMP, **files, path: old}
+    [run] = plan({path: new, TASKS: "[]"}, baseline).playbooks
+    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, {FAR})
+    assert run.paths == {path, TASKS}
+    # The other change alone still plans no run for the web hosts
+    assert BOOK not in {run.playbook for run in plan({path: new}, baseline).playbooks}
+
+
+def test_a_run_that_asks_about_its_connection_keeps_each_cause(plan):
+    baseline = {SOURCE: JUMP, GROUP: "ansible_host: \"{{ groups['jump'] | first }}\""}
+    [run] = plan(
+        {SOURCE: JUMP.replace("jump-02", "jump-03"), HOST: "ansible_user: deploy"}, baseline
+    ).playbooks
+    assert {path for host, path, _ in run.impacts if host == WEB} == {SOURCE, HOST}
