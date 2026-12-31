@@ -1,5 +1,6 @@
 import subprocess
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -35,6 +36,15 @@ FILES = {
 }
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--keep",
+        type=Path,
+        metavar="DIR",
+        help="build the end-to-end test in this new folder, and leave it there",
+    )
+
+
 def put(root, files):
     """Write files in a folder. A file that's None is left out, and deleted if it's there."""
     for name, text in files.items():
@@ -66,22 +76,27 @@ def git(root, *args):
     ).stdout.strip()
 
 
-@pytest.fixture
-def history(tmp_path):
-    git(tmp_path, "init", "-b", "main")
-    git(tmp_path, "config", "user.name", "Example")
-    git(tmp_path, "config", "user.email", "dev@example.com")
+def start_history(root):
+    """Make a folder a Git repo, and return a function that commits its files."""
+    git(root, "init", "-b", "main")
+    git(root, "config", "user.name", "Example")
+    git(root, "config", "user.email", "dev@example.com")
 
     def save(parent=None):
-        git(tmp_path, "add", "--all")
-        tree = git(tmp_path, "write-tree")
+        git(root, "add", "--all")
+        tree = git(root, "write-tree")
         commit = git(
-            tmp_path, "commit-tree", tree, "-m", "Save files", *([] if parent is None else ["-p", parent])
+            root, "commit-tree", tree, "-m", "Save files", *([] if parent is None else ["-p", parent])
         )
-        git(tmp_path, "update-ref", "HEAD", commit)
+        git(root, "update-ref", "HEAD", commit)
         return commit
 
-    return tmp_path, save
+    return save
+
+
+@pytest.fixture
+def history(tmp_path):
+    return tmp_path, start_history(tmp_path)
 
 
 @pytest.fixture
