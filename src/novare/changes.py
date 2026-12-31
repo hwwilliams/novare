@@ -214,16 +214,11 @@ class _Changes:
             if host not in hosts:
                 continue
             book = self.books[name]
-            used = keys & reads
-            reasons = []
-            if book.roles - self.roles.keys():
-                reasons.extend(f"An installed role might use {key}." for key in keys - used)
-            if "vars" in reads:
-                reasons.append("It can look up a variable by a name built at run time.")
-            if reasons or book.doubts:
-                used = keys  # It may use any of them
+            # An installed role, or a lookup of a name built at run time, may use any of them
+            unsure = book.doubts or "vars" in reads or book.roles - self.roles.keys()
+            used = keys if unsure else keys & reads
             if used:
-                self.add(name, path, {host}, *reasons)
+                self.add(name, path, {host})
                 found |= used
         if not cross_host:
             for key in keys - found:

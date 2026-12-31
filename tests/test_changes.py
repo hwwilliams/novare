@@ -230,26 +230,29 @@ def test_role_templates_use_inventory_variables(plan):
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
-def test_an_installed_role_might_use_a_variable_that_local_roles_do_not(plan):
+def test_an_installed_role_is_reached_by_a_variable_that_local_roles_do_not_use(plan):
     result = plan({GROUP: "external_port: 81"}, {BOOK: "- {hosts: web, roles: [web, example.external]}"})
     [run] = result.playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (
-        BOOK,
-        {WEB, PEER},
-        {"An installed role might use external_port."},
-    )
+    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, set())
     assert result.untied == ()
 
 
-def test_an_installed_role_might_use_what_another_playbook_reads(plan):
+def test_an_installed_role_is_reached_by_what_another_playbook_reads(plan):
     result = plan(
         {"inventory/group_vars/all.yml": "web_port: 81"},
         {OTHER: "- {hosts: worker, roles: [example.external]}"},
     )
-    assert [(run.playbook, run.reasons) for run in result.playbooks] == [
-        (BOOK, set()),
-        (OTHER, {"An installed role might use web_port."}),
-    ]
+    assert [(run.playbook, run.reasons) for run in result.playbooks] == [(BOOK, set()), (OTHER, set())]
+
+
+@pytest.mark.parametrize(
+    "role",
+    [{TASKS: "- include_role: {name: ./helper}"}, {"roles/web/tasks/extra.yml": VAULT}],
+    ids=["used by path", "unreadable"],
+)
+def test_a_role_novare_cannot_follow_is_reached_by_any_group_variable(plan, role):
+    [run] = plan({GROUP: "unused_value: 1"}, role).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
 def test_an_encrypted_role_name_is_never_decrypted(plan):
@@ -339,13 +342,12 @@ def test_an_unused_value_is_reported_even_when_another_value_reaches_a_host(plan
         (BOOK, "\"'{{ vars[key] }}' == '81'\""),
     ],
 )
-def test_names_built_at_run_time_make_variable_changes_unsure(plan, where, expression):
+def test_a_name_built_at_run_time_is_reached_by_any_group_variable(plan, where, expression):
     task = '- debug: {msg: "{{ ' + expression + ' }}"}'
     if where == BOOK:
         task = "- hosts: web\n  roles: [web]\n  when: " + expression
     [run] = plan({GROUP: "unknown_name: 81"}, {where: task}).playbooks
-    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
-    assert "built at run time" in next(iter(run.reasons))
+    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, set())
 
 
 @pytest.mark.parametrize("path", [HOST, f"inventory/host_vars/{WEB}.yml"])
