@@ -236,10 +236,13 @@ class _Changes:
                 self.note(path, f"No task, template or play on the group's hosts uses {key}.")
 
     def ansible_keys(self, changed: set[str], hosts: set[str]) -> set[str]:
-        """The changed `ansible_*` settings, and the changed names that the hosts' own ones use."""
+        """The changed `ansible_*` settings, and the changed names that the hosts' and roles' ones use."""
         used = set()
         for host in hosts:
-            aliases = self.aliases.get(host, [])
+            aliases = list(self.aliases.get(host, []))
+            for book in self.books.values():
+                if host in book.hosts:
+                    aliases += self.role_defaults(book)
             used |= follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
@@ -259,10 +262,13 @@ class _Changes:
         return found
 
     def book_reads(self, book: _Book, host: str) -> set[str]:
-        roles = [self.roles[role] for role in book.roles & self.roles.keys()]
-        defaults = (item for role in roles for item in role.defaults)
-        reads = book.reads.union(*(role.reads for role in roles))
-        return follow_aliases(reads, [*self.aliases.get(host, []), *defaults])
+        reads = book.reads.union(*(self.roles[role].reads for role in book.roles & self.roles.keys()))
+        return follow_aliases(reads, [*self.aliases.get(host, []), *self.role_defaults(book)])
+
+    def role_defaults(self, book: _Book) -> Iterator[tuple[str, set[str]]]:
+        """What the values in its roles' defaults and vars use."""
+        for role in book.roles & self.roles.keys():
+            yield from self.roles[role].defaults
 
     def source(self, path: str) -> None:
         if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:

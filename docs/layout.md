@@ -102,7 +102,7 @@ Keep only one of the two for each name, because Ansible reads just one. A `group
 
 When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to a wholly encrypted group variables file needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change.
 
-A change to an `ansible_*` setting in a variables file reaches every host the file covers. So does a change to a variable that one of those settings uses. A variable that only a role's own `ansible_*` setting uses is different: changing it in a group variables file calls for no run by itself.
+A change to an `ansible_*` setting in a variables file reaches every host the file covers. So does a change to a variable that one of those settings uses, whether the setting is in the inventory or in a role's defaults or variables.
 
 Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. When `novare serve` plans a merge, it prints one line for each of these changes, even when the merge calls for no run. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
 
