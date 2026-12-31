@@ -142,8 +142,9 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
             return True
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
-        failed = state.failed_paths
-        plan = _plan(root, repo, planned, tip, bases, opened, skipped.keys(), dropped, failed, rewritten)
+        plan = _plan(
+            root, repo, planned, tip, bases, opened, skipped.keys(), dropped, state.failed_paths, rewritten
+        )
         saved = queue.add_merge(
             tip,
             critical_hosts=_critical(repo),

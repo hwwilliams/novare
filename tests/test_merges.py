@@ -347,6 +347,29 @@ def test_a_failed_serial_run_stays_failed_until_a_merge_reaches_its_host(queue, 
     assert (run.commit, run.status, run.failure) == (failed.commit, "failed", failed.failure)
 
 
+def test_a_failed_serial_run_gives_way_to_a_plan_with_a_new_reason(queue, merge):
+    first = hold_for_serial(queue, merge)
+    queue.approve(first.id, "me")
+    queue.finish(queue.start_next().id, 0)
+    queue.approve(runs(queue)[0].id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge({WIKI2_VARS: "value: second\nnovare_policy: ask"})  # A policy alone reaches no host
+    [run] = runs(queue)
+    assert (run.follows, run.status) == (failed.id, "waiting")
+
+
+def test_a_failed_run_that_did_not_ask_for_serial_follows_its_hosts_policy(queue, merge):
+    merge({DNS_VARS: "novare_policy: ask"})
+    merge({DNS_VARS: "novare_policy: ask\nvalue: second"})
+    queue.approve(runs(queue)[0].id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge({DNS_VARS: "novare_policy: auto\nvalue: second"})
+    [run] = runs(queue)
+    assert (run.follows, run.status, run.reasons) == (failed.id, "ready", ())
+
+
 @pytest.mark.parametrize("other", ["done", "skipped"])
 def test_a_host_waiting_for_serial_still_waits_after_leaving_the_inventory(queue, merge, other):
     first = hold_for_serial(queue, merge)
