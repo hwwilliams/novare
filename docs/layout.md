@@ -28,6 +28,14 @@ operations/             jobs you start on purpose
 roles/                  your own roles
 ```
 
+`novare check` refuses these host and group names:
+
+- `.` and `..`
+- a name with a slash
+- a name with a character that can't be printed, such as a non-breaking space
+- a name with an environment variable that's set, such as `$HOME`
+- a name that starts or ends with a space, for a host that a playbook targets
+
 ## The four rules
 
 Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:

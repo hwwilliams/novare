@@ -178,6 +178,22 @@ def test_a_file_named_like_a_set_variable_is_refused(write_repo, monkeypatch, pa
     assert problem.what == f"{problem.where} has a name that holds an environment variable."
 
 
+@pytest.mark.parametrize("kind", ["host", "group"])
+@pytest.mark.parametrize("name", [".", "..", "web/01", "web\x0001", "web\xa001"])
+def test_a_name_novare_cant_use_is_refused(write_repo, kind, name):
+    inventory = {"wiki": {"hosts": {name: None}}} if kind == "host" else {name: {}}
+    [problem] = check(Repo(write_repo({"inventory/web.yml": json.dumps(inventory)})))
+    assert problem.where == "inventory/"
+    assert problem.what.startswith(f"The {kind} name {name!r} ")
+
+
+@pytest.mark.parametrize("name", ["dns\n01", "dns-01\xa0"])
+def test_a_targeted_hosts_unprintable_name_is_one_problem(write_repo, name):
+    inventory = json.dumps({"dns": {"hosts": {name: None}}})
+    [problem] = check(Repo(write_repo({"inventory/web.yml": inventory})))
+    assert "can't be printed" in problem.what
+
+
 @pytest.mark.parametrize("name", [".", "..", "../../playbooks/wiki"])
 def test_a_host_name_never_finds_files_outside_its_own(write_repo, name):
     repo = Repo(write_repo({"inventory/host_vars/wiki-01.example.com.yml": "a: 1"}))
