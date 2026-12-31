@@ -108,6 +108,7 @@ def test_reads_literal_blobs_without_hooks_filters_or_diff_drivers(history, monk
     git(root, "config", "core.hooksPath", str(hook_dir))
     for key in ("diff.external", "diff.example.command", "diff.example.textconv", "filter.example.smudge"):
         git(root, "config", key, command)
+    git(root, "config", "core.fsmonitor", f"{command} #")  # Git adds arguments
     monkeypatch.setenv("NOVARE_TEST_SETTINGS", "../../../../outside")
     with read_commits(root, first, second) as change:
         assert change.paths == (unusual,)
