@@ -169,7 +169,7 @@ def _plan(
     unknown = {host for item in opened for failed, host in item.failures if failed.failure == INTERRUPTED}
     candidates = _ask(candidates, unknown, UNKNOWN_END)
 
-    # A skipped change comes back only when a later one reaches the same host.
+    # A skipped change or revert comes back only when a later merge reaches the same host.
     again = skipped & latest.hosts
     again |= {host for item in opened if SKIPPED in item.run.plan_reasons for host in item.run.hosts}
     left = skipped & (reached | failed_paths.keys()) - again

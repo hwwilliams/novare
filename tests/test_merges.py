@@ -72,6 +72,14 @@ def runs(queue):
     return [item.run for item in queue.snapshot().opened]
 
 
+def skip_a_failed_change(queue, merge):
+    """Returns the commit from before the change."""
+    first = merge({})
+    merge({DNS_VARS: "value: second"})
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    return first
+
+
 def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(repo, settings, queue, monkeypatch):
     root, save = repo
     first = save()
@@ -718,9 +726,7 @@ def test_partial_revert_of_a_failure_asks_alongside_other_changes(queue, merge):
 
 @pytest.mark.parametrize("between", [None, {WIKI_TASKS: "- debug: {msg: unrelated}"}])
 def test_a_revert_asks_after_its_failed_run_was_skipped(queue, merge, between):
-    first = merge({})
-    merge({DNS_VARS: "value: second"})
-    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    first = skip_a_failed_change(queue, merge)
     if between:
         merge(between)
 
@@ -732,9 +738,7 @@ def test_a_revert_asks_after_its_failed_run_was_skipped(queue, merge, between):
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])
 def test_a_revert_after_a_skip_still_asks_once_its_host_comes_back(queue, merge, removed):
-    first = merge({})
-    merge({DNS_VARS: "value: second"})
-    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    first = skip_a_failed_change(queue, merge)
 
     merge({**LEFT_REPO[removed], DNS_VARS: None})
     merge({path: FILES[path] for path in (HOSTS, DNS_BOOK)})
@@ -744,9 +748,7 @@ def test_a_revert_after_a_skip_still_asks_once_its_host_comes_back(queue, merge,
 
 
 def test_a_skipped_revert_stays_skipped_until_a_merge_reaches_its_host(queue, merge):
-    first = merge({})
-    merge({DNS_VARS: "value: second"})
-    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    first = skip_a_failed_change(queue, merge)
     merge({DNS_VARS: None})
     queue.skip(next(run for run in runs(queue) if DNS in run.hosts).id)
 
