@@ -154,6 +154,83 @@ def test_compose_fallback_asks_when_a_yaml_alias_may_pick_the_image(plan, servic
     assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
 
 
+ANCHORS = "x-16: &db16\n  image: postgres:16\nx-17: &db17\n  image: postgres:17\n"
+IF_LINES = "{% if true %}\n{% endif %}\n"
+
+
+@pytest.mark.parametrize(
+    "services",
+    [
+        IF_LINES + "services:\n  db: *db16\n",
+        "services:\n  db: *db16\n  web:\n    user: {{ uid }}:{{ gid }}\n",
+        IF_LINES + "services:\n  db:\n    <<: *db16\n",
+        IF_LINES + 'services: {"db":*db16}\n',
+        # Jinja that's part of the alias's name
+        "services:\n  db: *db{{ '16' }}\n",
+    ],
+    ids=["if lines", "expression elsewhere", "merge key", "compact", "filled-in name"],
+)
+def test_compose_fallback_asks_when_a_yaml_alias_is_switched(plan, services):
+    template = ANCHORS + services
+    new = ANCHORS + services.replace("*db16", "*db17").replace("'16'", "'17'")
+    [run] = plan({COMPOSE: new}, {COMPOSE: template})
+    [step] = run.steps
+    assert step.old != step.new
+    assert step.reasons == ("YAML alias changed",)
+    assert run.policy == "ask"
+
+
+@pytest.mark.parametrize(("old", "new"), [("", "  db: *db16\n"), ("  db: *db16\n", "")])
+def test_compose_fallback_asks_when_a_yaml_alias_is_added_or_removed(plan, old, new):
+    template = ANCHORS + IF_LINES + "services:\n  web:\n    image: example.com/web:1.2\n"
+    [run] = plan({COMPOSE: template + new}, {COMPOSE: template + old})
+    assert run.reasons == ("*db16: YAML alias changed",)
+
+
+def test_novare_allow_cannot_lift_a_switched_yaml_alias(plan):
+    template = ANCHORS + IF_LINES + "services:\n  db: *db16\n"
+    allow = "novare_allow: {all: [database, major version, another image, versions can't be compared]}"
+    [run] = plan({COMPOSE: template.replace("*db16", "*db17")}, {COMPOSE: template, GROUP: allow})
+    assert run.reasons == ("*db16: YAML alias changed",)
+
+
+def test_compose_fallback_asks_when_an_image_becomes_another_alias(plan):
+    template = ANCHORS + IF_LINES + "services:\n  db:\n    image: *db16\n"
+    [run] = plan({COMPOSE: template.replace("*db16", "*db17")}, {COMPOSE: template})
+    assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
+
+
+def test_compose_fallback_still_sees_an_anchors_image_change(plan):
+    template = ANCHORS + IF_LINES + "services:\n  db: *db16\n"
+    [run] = plan({COMPOSE: template.replace("postgres:16", "postgres:18")}, {COMPOSE: template})
+    assert run.steps == (
+        VersionStep("postgres", "postgres:16", "postgres:18", ("database", "major version")),
+    )
+
+
+LOGGING = "x-logs: &logs\n  driver: none\nx-more-logs: &more-logs\n  driver: local\n"
+LOGGED = "services:\n  web:\n    image: example.com/web:1.2\n    logging: *logs\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("1.2", "1.3"),  # The alias is unchanged in a template that changes elsewhere
+        ("    logging: *logs\n", "    logging: *more-logs\n"),
+    ],
+)
+def test_compose_fallback_stays_automatic_for_an_alias_that_changes_no_image(plan, old, new):
+    template = ANCHORS + LOGGING + IF_LINES + LOGGED + "  db: *db16\n"
+    [run] = plan({COMPOSE: template.replace(old, new)}, {COMPOSE: template})
+    assert run.policy == "auto"
+
+
+def test_compose_fallback_asks_about_a_service_named_like_a_harmless_key(plan):
+    template = ANCHORS + IF_LINES + "services:\n  logging: *db16\n"
+    [run] = plan({COMPOSE: template.replace("*db16", "*db17")}, {COMPOSE: template})
+    assert run.reasons == ("*db16: YAML alias changed",)
+
+
 @pytest.mark.parametrize(
     "template",
     [

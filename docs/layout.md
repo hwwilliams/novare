@@ -134,6 +134,8 @@ Novare compares the values each host would use before and after the merge. Inven
 
 Novare can't follow every image. Examples are a loop's `item`, a whole container passed as one variable, a variable that `set_fact`, `register` or a task's `vars` sets, `${TAG}` in a compose file, and a Jinja block that goes on below its `image:` line. A host with such an image asks when a merge changes a variable that Novare doesn't compare as a version, or one it compares only because a `_version` or `_tag` variable uses it. It also asks when a merge changes a file that does more than set variables, such as a task or a template, or when two of its roles disagree on a variable. Novare can't tell which database such an image holds, though. So a minor database update through a variable such as `pg_version` runs without approval when the image that uses it sits in a list or a container kept in a variable.
 
+A compose template with Jinja often isn't valid YAML until Ansible fills it in, so Novare reads its `image:` lines one by one. Switching a YAML alias such as `*pg16` to `*pg17` then changes the image that runs without changing any of those lines. So Novare asks when a merge changes, adds or removes an alias in such a template. It leaves out an alias under a service's `deploy`, `environment`, `healthcheck`, `labels`, `logging`, `networks`, `ports` or `volumes`, which can't pick the image. `novare_allow` can't lift this reason.
+
 Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. The plan names an image without its tag, such as `example.com/web`. Put quotes around a name that holds `{{ }}`. Use `all` to lift a reason for every step on that host.
 
 ```yaml

@@ -33,6 +33,7 @@ DATABASE = "database"
 REMOVED = "container removed"
 UNKNOWN = "versions can't be compared"
 VERSION_REASONS = {MAJOR, OLDER, IMAGE, SOURCE, DATABASE, REMOVED, UNKNOWN}
+ALIAS = "YAML alias changed"  # Not one of those, so novare_allow can't lift it
 
 YAML = {"", ".yml", ".yaml", ".json"}
 DATABASES = re.compile(r"postgres|pgvector|timescale|mariadb|mysql|mssql|mongo|redis|valkey", re.I)
@@ -44,8 +45,10 @@ IMAGE_LINE = re.compile(r"""^\s*(?:-\s*)?image\s*:[ \t]*(['"]?)((?:[\w$]|{[{%]).
 IMAGE_KEY = re.compile(r"""(?<![\w-])(?:image|'image'|"image")\s*:""")
 # A mapping key that starts its line, after its indentation and any list dashes. A Jinja statement isn't one.
 KEY_LINE = re.compile(r"^([ \t]*(?:-[ \t]+)*)(?!{[%#])([^\s#].*?):(?=\s|$)", re.M)
-# Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
-YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
+# Also {"a":*b}, where an alias follows the ':' of a quoted key with no space. Jinja can be part of a name.
+YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*(?:{{.*?}}|[^\s,\[\]{}])+""")
+# An alias that's the value of one of these keys, directly in a service, can't pick the service's image
+NO_IMAGE_KEYS = {"deploy", "environment", "healthcheck", "labels", "logging", "networks", "ports", "volumes"}
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
 # The user part of a URL, which can be a password or a token. A path, query or fragment ends the host.
 ADDRESS_USER = re.compile(r"^([a-z][a-z0-9+.-]*://)[^/?#]*@", re.I)
@@ -125,12 +128,11 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
     return VersionStep(name, old, new, tuple(reasons))
 
 
-def _by_service(content: str, found: list[re.Match]) -> dict[tuple, str]:
-    """Each image line's value, placed by the chain of less-indented keys above it, such as its service."""
+def _by_service(content: str, found: list[tuple[int, str]]) -> dict[tuple, str]:
+    """Each value, placed by the chain of less-indented keys above its position, such as its service."""
     keys = list(KEY_LINE.finditer(content))
-    images, seen = {}, Counter()
-    for match in found:
-        at = content.index("image", match.start())
+    values, seen = {}, Counter()
+    for at, value in found:
         column = at - content.rfind("\n", 0, at) - 1
         above = []
         for key in reversed(keys):
@@ -138,9 +140,9 @@ def _by_service(content: str, found: list[re.Match]) -> dict[tuple, str]:
                 above.append(key[2].strip(" '\""))
                 column = len(key[1])
         place = tuple(above)
-        images[place, seen[place]] = match[2].strip()
+        values[place, seen[place]] = value
         seen[place] += 1
-    return images
+    return values
 
 
 def _images(repo: Repo, path: str) -> dict[tuple, str]:
@@ -160,7 +162,13 @@ def _images(repo: Repo, path: str) -> dict[tuple, str]:
         alias = found and YAML_ALIAS.search(content) and not TEMPLATE.search(content)
         if task or alias or len(IMAGE_KEY.findall(content)) != len(found):
             raise
-        return _by_service(content, found)
+        images = _by_service(content, [(content.index("image", m.start()), m[2].strip()) for m in found])
+        if found:  # Switching a YAML alias changes an image and no image line
+            aliases = _by_service(content, [(m.start(), m[0]) for m in YAML_ALIAS.finditer(content)])
+            for (place, number), alias in aliases.items():
+                if not (len(place) == 3 and place[0] in NO_IMAGE_KEYS and place[2] == "services"):
+                    images[place, number, ALIAS] = alias
+        return images
     images = {}
     for place, item in mappings(value):
         if "image" in item:
@@ -283,6 +291,9 @@ def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
     changed.update((image, "") for _, image in gone - added)
     changed.update(("", image) for _, image in added - gone)
     for first, last in changed - {("", "")}:
+        if (first or last).startswith("*"):  # A YAML alias, which no image's name can start with
+            yield VersionStep(first or last, first, last, (ALIAS,))
+            continue
         step = _step(_image(first or last)[0], first, last, image=True, removed=not last)
         # A tag says nothing about the rest of an image that Novare can't follow, such as its digest
         if last in unfollowed and UNKNOWN not in step.reasons:
