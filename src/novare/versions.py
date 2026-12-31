@@ -195,12 +195,11 @@ def _unfollowed(image: str, values: dict) -> bool:
                 used = {node.name for node in JINJA.parse(value).find_all(nodes.Name)}
             except TemplateSyntaxError:  # Such as a block that goes on below an `image:` line
                 return True
-            for name in used - seen:
-                if not name.startswith("ansible_"):  # A fact about the host
-                    if name not in values:
-                        return True
-                    seen.add(name)
-                    todo.append(values[name])
+            used = {name for name in used - seen if not name.startswith("ansible_")}  # Not a fact
+            if used - values.keys():
+                return True
+            seen |= used
+            todo += (values[name] for name in used)
     return False
 
 
