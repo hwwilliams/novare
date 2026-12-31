@@ -29,25 +29,25 @@ class Run:
     def policy(self) -> str:
         return "ask" if self.plan_reasons else "auto"
 
+    def _asks(self, step: VersionStep) -> bool:
+        return any(f"{step.name}: {reason}" in self.reasons for reason in step.reasons)
+
     @property
     def why(self) -> tuple[str, ...]:
         """The reasons to print, where each version change that asks is one line with its versions.
 
         `reasons` keeps a "name: reason" line for each, which is what a merge compares.
         """
-        covered, versions = set(), []
-        for step in self.steps:
-            lines = {f"{step.name}: {reason}" for reason in step.reasons} & set(self.reasons)
-            if lines:
-                covered |= lines
-                versions.append(str(step))
-        return (*(reason for reason in self.reasons if reason not in covered), *versions)
+        covered = {f"{step.name}: {reason}" for step in self.steps for reason in step.reasons}
+        return (
+            *(reason for reason in self.reasons if reason not in covered),
+            *(str(step) for step in self.steps if self._asks(step)),
+        )
 
     @property
     def other_versions(self) -> tuple[str, ...]:
         """The version changes that `why` leaves out."""
-        why = self.why
-        return tuple(line for line in map(str, self.steps) if line not in why)
+        return tuple(str(step) for step in self.steps if not self._asks(step))
 
 
 def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
