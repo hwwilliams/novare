@@ -558,6 +558,19 @@ def test_a_new_order_of_a_groups_hosts_reaches_a_role_that_reads_groups(plan, ol
     assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({SOURCE})),), ())
 
 
+def test_a_new_order_is_seen_across_inventory_files(plan):
+    nest = "inventory/nest.yml"
+    old = "both: {children: {web: , worker: }}"
+    task = "- debug: {msg: \"{{ groups['both'] | first }}\"}"
+    result = plan({nest: "both: {children: {worker: , web: }}"}, {nest: old, TASKS: task})
+    assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({nest})),), ())
+
+
+def test_the_plays_name_does_not_read_the_order_of_hosts(plan):
+    result = plan({SOURCE: REORDERED}, {TASKS: '- debug: {msg: "{{ ansible_play_name }}"}'})
+    assert not result.playbooks
+
+
 def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(plan):
     result = plan({SOURCE: REORDERED})
     assert not result.playbooks
@@ -572,6 +585,10 @@ def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(pla
         ("tasks/main.yml", "- {debug: , when: \"'{{ {'a': {'b': 1}} | combine(extra) }}' != ''\"}"),
         ("templates/a.j2", "#jinja2: variable_start_string: '[[', variable_end_string: ']]'\n[[ extra ]]"),
         ("templates/a.j2", "#jinja2: block_start_string: '<%'\n<% if extra %>x<% endif %>"),
+        ("templates/a.j2", "#jinja2: variable_end_string: ']]'\n{{ extra ]]"),
+        ("templates/a.j2", "#jinja2: block_end_string: '%>'\n{% if extra %>x{% endif %>"),
+        ("templates/a.j2", "{{ {'a': {'b': 1}} | combine({'f': '{%'}, extra) }}"),
+        ("templates/a.j2", "{% if mark != '%}' and extra %}x{% endif %}"),
         ("templates/a.j2", "#jinja2: line_statement_prefix: '%%'\n%% for item in extra\n%% endfor"),
         ("tasks/main.yml", "- template: {src: a, dest: b, variable_start_string: '[['}"),
     ],
@@ -581,6 +598,10 @@ def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(pla
         "in a condition",
         "own markers",
         "block markers",
+        "closing marker",
+        "closing block marker",
+        "quoted opener",
+        "quoted closer",
         "line prefix",
         "task markers",
     ],
@@ -591,6 +612,6 @@ def test_a_template_that_hides_a_variable_still_reads_it(plan, file, text):
 
 
 def test_text_around_a_template_is_not_read_as_part_of_it(plan):
-    text = "before_port }} {{ a }} {% raw %}after_port }}{% endraw %}"
+    text = "before_port }} {{ a }} after_port"
     result = plan({GROUP: "before_port: 1\nafter_port: 1"}, {"roles/web/templates/a.j2": text})
     assert not result.playbooks

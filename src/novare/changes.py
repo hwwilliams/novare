@@ -16,13 +16,12 @@ from novare.check import block_tasks, module_name, role_entries, role_name, task
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
-OPENERS = re.compile(r"(?={{|{%)")  # Splits a text where each template starts
 # A template that sets its own markers hides its expressions from the patterns above
-OWN_MARKERS = re.compile(r"(?:variable|block)_start_string|line_statement_prefix")
+OWN_MARKERS = re.compile(r"(?:variable|block)_(?:start|end)_string|line_statement_prefix")
 VARS_LOOKUP = re.compile(
     r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)"""
 )
-OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_\w+")
+OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_(?:hosts(?:_all)?|batch)")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
@@ -81,6 +80,7 @@ class _Changes:
         self.before, self.after = before, after
         self.roles = {name: read_role(after, name) for name in sorted(after.own_roles)}
         self.old_inventory, self.inventory = before.inventory, after.inventory
+        self.reordered = _new_order(self.old_inventory, self.inventory)
         # The hosts whose groups or settings changed
         self.moved = changed_keys(
             _inventory_state(self.old_inventory)[0], _inventory_state(self.inventory)[0]
@@ -264,11 +264,11 @@ class _Changes:
         new_hosts, new_groups = _source(self.after, path)
         changed_hosts = changed_keys(old_hosts, new_hosts)
         changed_groups = changed_keys(old_groups, new_groups)
-        if not changed_hosts and not changed_groups:
+        if not changed_hosts and not changed_groups and not self.reordered:
             return
         for group in changed_groups:
-            old_vars, old_children, _ = old_groups.get(group, ({}, [], []))
-            new_vars, new_children, _ = new_groups.get(group, ({}, [], []))
+            old_vars, old_children = old_groups.get(group, ({}, []))
+            new_vars, new_children = new_groups.get(group, ({}, []))
             scope = set(old_children) ^ set(new_children)
             if changed_keys(old_vars, new_vars):
                 scope.add(group)
@@ -413,11 +413,12 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
         for template in TEMPLATE.findall(value):
             yield template
             yield from TEMPLATE.findall(template[2:])
-        # A nested mapping can hold a `}}`, so also take up to the last one before the next template
-        for part in OPENERS.split(value):
-            end = part.rfind("}}")
-            if part.startswith("{{") and end >= 0:
-                yield part[: end + 2]
+        # A nested mapping or a quoted marker can end a match early, so also read from each opener to the
+        # last closer before the next one
+        for opener, closer in (("{{", "}}"), ("{%", "%}")):
+            for part in value.split(opener)[1:]:
+                if (end := part.rfind(closer)) >= 0:
+                    yield opener + part[: end + 2]
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from find_expressions(key)
@@ -517,17 +518,27 @@ def comparable_variables(values: dict) -> dict:
     }
 
 
+def _new_order(old: InventoryManager, new: InventoryManager) -> bool:
+    """Whether a group's hosts come in another order, which a role that picks one by its place can see.
+
+    `all` is left out, because its order only follows how the groups are written.
+    """
+    for name, group in new.groups.items():
+        if name != "all" and name in old.groups:
+            before, after = ([host.name for host in each.get_hosts()] for each in (old.groups[name], group))
+            kept = set(before) & set(after)
+            if [host for host in before if host in kept] != [host for host in after if host in kept]:
+                return True
+    return False
+
+
 def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
-    """Each host's settings and groups, and each group's settings, child groups and hosts in order."""
     groups = {}
     for name, group in inventory.groups.items():
         values = comparable_variables(group.vars)
         if group.priority != 1:
             values["ansible_group_priority"] = group.priority
-        # A role can pick a host from `groups` by its place. The order in `all` only follows how the
-        # groups are written.
-        members = [] if name == "all" else [host.name for host in group.get_hosts()]
-        groups[name] = values, sorted(child.name for child in group.child_groups), members
+        groups[name] = values, sorted(child.name for child in group.child_groups)
     hosts = {}
     for name, host in inventory.hosts.items():
         # The order says which group wins when two of them set the same variable
