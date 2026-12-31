@@ -1,7 +1,6 @@
 """Reads an Ansible repo that follows docs/layout.md. It only reads files, and never connects to a host."""
 
 import os
-from collections import Counter
 from collections.abc import Iterator
 from functools import cached_property
 from pathlib import Path
@@ -56,14 +55,14 @@ class Repo:
         """A YAML file's content, which callers share and must not change. Encrypted values stay encrypted."""
         if path not in self._loaded:
             # Trusting it only marks which values are templates, and nothing here fills one in
-            text = trust_as_template(self.text(path))
+            text = trust_as_template(self._text(path))
             try:
                 self._loaded[path] = self._loader.load(text, str(self.root / path))
             except AnsibleError as err:
                 raise CannotRead(path, f"can't be read: {_reason(err)}") from err
         return self._loaded[path]
 
-    def text(self, path: str) -> str:
+    def _text(self, path: str) -> str:
         file = self.root / path
         if not file.is_file():
             raise CannotRead(path, "doesn't exist")
@@ -225,21 +224,14 @@ class Repo:
         return [p for p in found if hidden or not p.name.startswith(".")]
 
 
-def mappings(value: Any, path: tuple = ()) -> Iterator[tuple[tuple, dict]]:
-    """Mappings with their place in the file, using a list item's name when available."""
+def mappings(value: Any) -> Iterator[dict]:
+    """Every mapping in a YAML value, however deep."""
     if isinstance(value, dict):
-        yield path, value
-        for key, item in value.items():
-            yield from mappings(item, (*path, key))
-    elif isinstance(value, list):
-        counts = Counter()
-        for index, item in enumerate(value):
-            name = item.get("name") if isinstance(item, dict) else None
-            if isinstance(name, str):
-                yield from mappings(item, (*path, (name, counts[name])))
-                counts[name] += 1
-            else:
-                yield from mappings(item, (*path, index))
+        yield value
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from mappings(item)
 
 
 def is_list_of(kind: type | tuple[type, ...], value: Any) -> bool:

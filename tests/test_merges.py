@@ -706,7 +706,7 @@ def test_a_queued_fix_for_a_removed_host_asks_again(repo, settings, queue, merge
 )
 def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, merge, left, back):
     first = merge({WIKI_VERSION: "wiki_version: 1.0.0"})
-    merge({WIKI_VERSION: "wiki_version: 2.0.0"})
+    merge({WIKI_VERSION: "wiki_version: 2.0.0", "inventory/group_vars/wiki/novare.yml": "novare_policy: ask"})
     [waiting] = runs(queue)
     assert waiting.status == "waiting"
 
@@ -721,7 +721,10 @@ def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, me
 
 
 def test_a_new_host_keeps_where_its_change_started_when_it_leaves_and_comes_back(queue, merge):
-    added = {HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , {WIKI3}: ")}
+    added = {
+        HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , {WIKI3}: "),
+        f"inventory/host_vars/{WIKI3}.yml": "novare_policy: ask",
+    }
     first = merge({})
     merge({**added, "requirements.yml": FILES["requirements.yml"].replace("1.0.0", "2.0.0")})
     merge({HOSTS: FILES[HOSTS]})

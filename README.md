@@ -51,7 +51,7 @@ Run these as the same user as `novare serve`, with the same [settings file](#run
 | Command | What it does |
 |---|---|
 | `novare status` | Lists the runs that haven't finished, and why any of them waits |
-| `novare show RUN` | Shows one run's hosts, commit, reasons, version changes and changed files, and what else its merge changed that no run covers |
+| `novare show RUN` | Shows one run's hosts, commit, reasons and changed files, and what else its merge changed that no run covers |
 | `novare log RUN` | Prints the output of a run |
 | `novare history` | Lists the last 20 runs, or as many as `--limit` says |
 | `novare approve RUN` | Lets a waiting run start. The approval covers that run's commit |

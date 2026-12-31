@@ -360,7 +360,7 @@ def test_host_vars_reach_just_that_host(plan, path):
     ("path", "old", "new"),
     [
         (GROUP, "novare_policy: ask", "novare_policy: auto"),
-        (HOST, "novare_allow: {}", "novare_allow: {all: [major version]}"),
+        (HOST, "novare_allow: {}", "novare_allow: {all: [another host]}"),
         (GROUP, "web_port: {a: 1, b: 2}", "web_port: {b: 2, a: 1} # Changed"),
         (SOURCE, INVENTORY, "# changed\n" + "\n".join(reversed(INVENTORY.splitlines()))),
         (SOURCE, INVENTORY, INVENTORY.replace(f"{WEB}: ", f"{WEB}: {{novare_policy: auto}}")),
