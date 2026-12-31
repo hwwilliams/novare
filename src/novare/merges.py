@@ -101,6 +101,8 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
         else:
             trouble = "\n".join(f"{p.where}\n{p.what}\n{p.fix}" for p in problems)
         if trouble:
+            # A file name's bytes that aren't UTF-8 can't be saved, so write them out, such as \udce9
+            trouble = trouble.encode(errors="backslashreplace").decode()
             return not queue.set_problem(tip, trouble, revision=state.revision)
         if planned is None:
             queue.set_first_commit(tip, repo.inventory.hosts)

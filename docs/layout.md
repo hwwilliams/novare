@@ -64,7 +64,7 @@ A role keeps its own templates and files. A file shared from outside the role hi
 
 ### 3. Everything in `playbooks/` can be deployed
 
-Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it.
+Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it. A playbook's file name has to be UTF-8.
 
 ### 4. Deploying and one-off jobs are kept apart
 

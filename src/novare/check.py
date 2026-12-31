@@ -55,6 +55,9 @@ def reads_as_pattern(host: str) -> bool:
 def _folders(repo: Repo) -> Iterator[Problem]:
     if not repo.playbook_paths():
         yield Problem("playbooks/", "There are no playbooks here.", "Add a playbook for each kind of host.")
+    for path in repo.playbook_paths():
+        if path.encode(errors="replace").decode() != path:  # A run is saved with its playbook's name
+            yield Problem(path, "Its name isn't UTF-8.", "Rename the playbook.")
     for path in repo.missed_in_playbooks():
         yield Problem(
             path,

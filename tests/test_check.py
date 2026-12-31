@@ -259,3 +259,49 @@ def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path):
     assert (done.returncode, done.stderr) == (0, "")
     assert not (tmp_path / "ran").exists()
     assert not (root / "log").exists()
+
+
+@pytest.mark.parametrize(
+    ("files", "where"),
+    [
+        ({"playbooks/caf\udce9/new.yml": "[]"}, "playbooks/caf\\udce9"),
+        (
+            {
+                "inventory/db.yml": "db: {hosts: {db-01.example.com: }}",
+                "playbooks/caf\udce9.yml": "- {hosts: db, roles: [app]}",
+            },
+            "playbooks/caf\\udce9.yml",
+        ),
+        ({"inventory/caf\udce9.yml": "a: [b"}, "inventory/caf\\udce9.yml"),
+    ],
+)
+def test_a_problem_with_a_name_that_isnt_utf8_is_saved(history, commit, queue, run_step, files, where):
+    root, _ = history
+    first = commit()
+    run_step()
+    second = commit(files, first)
+    busy, trouble = run_step()
+    assert not busy
+    assert f"\n{where}\n" in trouble
+    assert (queue.snapshot().problem.commit, queue.snapshot().planned) == (second, first)
+    assert not queue.history()
+
+    # Taking the file out again is enough to carry on
+    for path in files:
+        (root / path).unlink()
+    third = commit(parent=second)
+    run_step()
+    assert (queue.snapshot().problem, queue.snapshot().planned) == (None, third)
+
+
+def test_a_readable_file_with_a_name_that_isnt_utf8_stays_deployable(history, commit, queue, run_step):
+    root, _ = history
+    name = "inventory/caf\udce9.yml"
+    first = commit({name: "db: {hosts: {db-01.example.com: }}"})
+    run_step()
+    assert queue.snapshot().planned == first
+    (root / name).unlink()
+    # Planning the next commit reads the deployed one, so reading a commit must not refuse the name
+    second = commit(parent=first)
+    run_step()
+    assert (queue.snapshot().problem, queue.snapshot().planned) == (None, second)
