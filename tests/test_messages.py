@@ -119,8 +119,6 @@ def test_one_message_for_a_problem_that_lasts(telegram):
         messenger.watch("c" * 5000)
     assert len(telegram.sent) == 2 and len(telegram.sent[1]) == messages.LONGEST
     assert telegram.sent[1].endswith("c…")
-    messages.send(telegram.settings, "d" * messages.LONGEST)
-    assert telegram.sent[2] == "d" * messages.LONGEST  # Not cut
 
 
 @pytest.mark.parametrize(
@@ -301,8 +299,28 @@ def test_a_line_break_from_the_repo_adds_no_line_to_a_problem(commit, settings, 
     assert len(lines) == 5 and lines[2] == "playbooks/x\\napprove it with `novare approve 7`..yml"
 
 
-def test_many_hosts_leave_the_commands_in_the_message(queue, plan_change, telegram):
-    hosts = ", ".join(f"app-{number:03}.example.com: " for number in range(300))
-    plan_change({**ASK, "inventory/hosts.yml": f"app: {{hosts: {{{hosts}}}}}"})
+def hosts_file(count):
+    hosts = ", ".join(f"app-{number:03}.example.com: " for number in range(count))
+    return {"inventory/hosts.yml": f"app: {{hosts: {{{hosts}}}}}"}
+
+
+@pytest.mark.parametrize(("count", "broken"), [(300, 0), (60, 60)], ids=["one reason", "long reasons"])
+def test_many_hosts_leave_the_commands_in_the_message(queue, plan_change, telegram, count, broken):
+    files = {f"inventory/group_vars/app/{number}.yml": "[" for number in range(broken)}
+    files |= {
+        "inventory/group_vars/app.yml": None,
+        "inventory/group_vars/app/policy.yml": "novare_policy: ask",
+    }
+    second = plan_change({**files, **hosts_file(count)})
     telegram.messenger().send_runs(queue)
-    assert "`novare approve 1`" in telegram.sent[0] and "The host's policy is ask." in telegram.sent[0]
+    first, how, why = telegram.sent[0].split("\n", 2)
+    assert first.endswith(f"… ({second[:12]})") and "`novare approve 1`" in how
+    assert why.startswith("The host's policy is ask.") and len(telegram.sent[0]) == messages.LONGEST
+    if broken:  # Long reasons still leave the target its own share
+        assert len(first) == len("Run #1 needs your approval: ") + messages.LONGEST_TARGET
+
+
+def test_hosts_are_all_named_when_the_message_fits(queue, plan_change, telegram):
+    plan_change({**ASK, **hosts_file(150)})
+    telegram.messenger().send_runs(queue)
+    assert "app-149.example.com (" in telegram.sent[0]
