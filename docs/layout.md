@@ -108,7 +108,7 @@ The `ansible_*` settings in your own roles' defaults and vars count too. A plann
 
 The `remote_user`, `port` and `connection` keywords count too: on a play (also as `user`), on a role entry or a meta dependency, and on a task that brings in a role, including its `apply`. A role that another one brings in runs with that one's keywords. A planned run needs approval when a merge changes what a host or one of its roles runs with, or a variable these keywords use. The inventory may override a keyword, and Novare asks all the same. None of this adds a run either. Novare doesn't follow `become` settings written as keywords, or keywords on a role's other tasks.
 
-Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
+Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. When `novare serve` plans a merge, it prints one line for each of these changes, even when the merge calls for no run. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
 
 ## Which hosts deploy by themselves
 

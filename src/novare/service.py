@@ -45,7 +45,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         if interrupted := queue.recover():
             say(f"Run #{interrupted.id} failed. {interrupted.failure}")
             return True, None
-        if check_merges(settings, queue):
+        if check_merges(settings, queue, say):
             return True, None  # Check again before anything starts
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
         if problem := queue.snapshot().problem:
