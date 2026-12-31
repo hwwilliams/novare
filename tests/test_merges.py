@@ -411,6 +411,62 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(settings, queue
     assert queue.snapshot().planned == second
 
 
+NO_ACCESS = b"fatal: Could not read from remote repository.\n\nPlease make sure you have access.\n"
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        (
+            b"git@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
+            "git@example.com: Permission denied (publickey).",
+        ),
+        (
+            b"@@@@@@@@\r\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\r\n@@@@@@@@\r\n"
+            b"Host key verification failed.\r\n" + NO_ACCESS,
+            "Host key verification failed.",
+        ),
+        (
+            b"** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
+            b"fatal: couldn't find remote ref refs/heads/mian\n",
+            "fatal: couldn't find remote ref refs/heads/mian",
+        ),
+        (
+            b"error: unable to read askpass response from '/bin/false'\n"
+            b"fatal: could not read Password for 'https://fake-token@example.com': No prompts\n",
+            "fatal: could not read Password for 'https://example.com': No prompts",
+        ),
+        (
+            b"fatal: unable to access 'https://git:fake-pa/ss@word@example.com/a.git/': URL rejected\n",
+            "fatal: unable to access 'https://example.com/a.git/': URL rejected",
+        ),
+        (
+            b"fatal: unable to access 'https://example.com/a.git?token=fake-token/': Could not connect\n",
+            "fatal: unable to access 'https://example.com/a.git': Could not connect",
+        ),
+        (
+            b"git:fake-pa/ss@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
+            "example.com: Permission denied (publickey).",
+        ),
+        (b"fatal: '/srv/caf\xe9' is not there\n", r"fatal: '/srv/caf\xe9' is not there"),
+        (b"", "Git stopped with code 128."),
+    ],
+)
+def test_a_failed_fetch_says_why_without_a_login(settings, queue, merge, monkeypatch, output, reason):
+    merge({})
+    real_run = subprocess.run
+
+    def fail(command, **options):
+        if "fetch" in command:
+            return subprocess.CompletedProcess(command, 128, b"", output)
+        return real_run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(NovareError) as error:
+        check_merges(settings, queue)
+    assert str(error.value) == f"Can't fetch the branch. {reason}"
+
+
 def test_cancelled_run_for_a_removed_host_cannot_start(queue, merge):
     merge({})
     merge({WIKI_TASKS: "- debug: {msg: changed}"})

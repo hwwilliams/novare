@@ -1,6 +1,7 @@
 """Fetches the branch and saves its newest deploy plan."""
 
 import os
+import re
 from collections import defaultdict
 from collections.abc import Collection
 from contextlib import ExitStack
@@ -22,6 +23,12 @@ REWRITTEN = "The branch history was rewritten."
 REVERTED = "A failed run may have changed this host before its change was reverted."
 SKIPPED = "It includes a change you skipped."
 UNKNOWN_END = "Novare doesn't know how an earlier run on this host ended."
+# Git's general line after a failure over SSH or a local path
+NO_ACCESS = "fatal: Could not read from remote repository."
+# The login in an address, even one with an unescaped slash. SSH names its own without the "//".
+LOGIN = re.compile(r"(?<=//)\S*@|(?<![^\s'])[^\s'/]*:(?!//)[^\s']*@")
+# The query of an address, which can hold a token
+QUERY = re.compile(r"(//[^\s'?#]*)[?#][^\s']*")
 
 
 def _fetch(settings: Settings) -> tuple[Path, str]:
@@ -45,7 +52,9 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
         settings.repo,
         f"refs/heads/{settings.branch}:{BRANCH_REF}",
         error="Can't fetch the branch.",
+        explain=_why,
         env={
+            "LC_ALL": "C",  # So Git's messages are the ones _why knows
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
             "GIT_SSH_COMMAND": ssh,
             "GIT_TERMINAL_PROMPT": "0",
@@ -55,6 +64,16 @@ def _fetch(settings: Settings) -> tuple[Path, str]:
     )
     tip = run_git(root, "rev-parse", "--verify", BRANCH_REF, error="Can't read the branch tip.")
     return root, tip.decode().strip()
+
+
+def _why(output: str) -> str:
+    """The line of a failed fetch's output that says why, without a login or a token."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if NO_ACCESS in lines[1:]:
+        reason = lines[lines.index(NO_ACCESS) - 1]  # Such as SSH's "Permission denied"
+    else:  # Warnings can come before the error
+        reason = next((line for line in lines if line.startswith("fatal:")), "".join(lines[:1]))
+    return QUERY.sub(r"\1", LOGIN.sub("", reason))
 
 
 def _rewritten(root: Path, commit: str) -> bool:

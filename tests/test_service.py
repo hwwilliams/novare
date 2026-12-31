@@ -91,8 +91,10 @@ def test_a_failed_fetch_starts_nothing(plan_change, settings, queue, monkeypatch
     plan_change()
     with queue.service() as lock:
         monkeypatch.setattr(service, "run_playbook", lambda *args: pytest.fail("A run started"))
-        busy, trouble = step(replace(settings, repo=str(settings.data / "none")), queue, lock, str)
-    assert not busy and trouble == "Can't fetch the branch."
+        missing = settings.data / "none"
+        busy, trouble = step(replace(settings, repo=str(missing)), queue, lock, str)
+    reason = f"fatal: '{missing}' does not appear to be a git repository"
+    assert not busy and trouble == f"Can't fetch the branch. {reason}"
 
 
 def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(
