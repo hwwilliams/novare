@@ -218,6 +218,7 @@ def test_a_setting_whose_name_isnt_text_is_refused(write_repo, kind, name, read)
     assert problem.where == "inventory/"
     owner = "web" if kind == "host" else "web_servers"
     assert problem.what == f"The {kind} {owner!r} has a setting whose name isn't text: {read}."
+    assert problem.fix == "Rename the setting, or remove it."
 
 
 def test_a_number_may_name_something_inside_a_setting(write_repo):
