@@ -306,7 +306,14 @@ class Versions:
                 if _unfollowed(image, known if image in old_images else values[1])
             }
 
-        steps = set(_image_steps(paths, *images, unfollowed))
+        # A role the host gains or loses brings or takes its images, though its own files didn't change.
+        # A host that's new to the playbook had nothing here to lose.
+        had, has = used
+        switched = had ^ has if had else set()
+        moved = {
+            file for roles in self.roles for name in switched & roles.keys() for file in roles[name].files
+        }
+        steps = set(_image_steps(paths | moved, *images, unfollowed))
         for name in (names & changed_keys(*values)) - default_conflicts - role_conflicts:
             first, last = (_literal(side[name]) if name in side else "" for side in values)
             # A boolean rewritten as text reads the same here, but a template can tell them apart.
