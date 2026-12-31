@@ -44,6 +44,8 @@ KEY_LINE = re.compile(r"^([ \t]*(?:-[ \t]+)*)(?!{[%#])([^\s#].*?):(?=\s|$)", re.
 # Also {"a":*b}, where an alias follows the ':' of a quoted key with no space.
 YAML_ALIAS = re.compile(r"""(?:(?<![^\s\[{,])|(?<=[\s"']:))\*[^\s,\[\]{}]""")
 IMAGE_ALIAS = re.compile(r"{{\s*([^\W\d]\w*)\s*}}")
+# The user part of a URL, which can be a password or a token. A path, query or fragment ends the host.
+ADDRESS_USER = re.compile(r"^([a-z][a-z0-9+.-]*://)[^/?#]*@", re.I)
 # What Docker Compose fills in, such as ${TAG:-release}. It can hold another one, so this finds the innermost.
 FILLED_IN = re.compile(r"\$\{[^{}]*\}")
 UNREADABLE = "<unreadable>"
@@ -261,8 +263,8 @@ def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
 
 
 def _address(requirement: dict, role: str) -> str:
-    """Where a role is installed from, without the password or token an HTTP address can hold."""
-    return re.sub(r"^(https?://)[^/]*@", r"\1", _literal(requirement.get("src") or role))
+    """Where a role is installed from, without a user name, password or token before the host."""
+    return ADDRESS_USER.sub(r"\1", _literal(requirement.get("src") or role))
 
 
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
@@ -273,9 +275,12 @@ def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
         if first != last:
             yield _step(role, first, last)
         sources = [_address(side[role], role) for side in (old, new) if role in side]
-        if len(set(sources)) > 1:
-            reasons = (DATABASE, SOURCE) if DATABASES.search(role) else (SOURCE,)
-            yield VersionStep(role, *sources, reasons)
+        # Novare can't tell whether two unreadable ones are the same
+        if len(sources) == 2 and (sources[0] != sources[1] or UNREADABLE in sources):
+            database = DATABASES.search(" ".join((role, *sources)))
+            reasons = (DATABASE, SOURCE) if database else (SOURCE,)
+            shown = (re.sub(r"\?.*", "?...", source) for source in sources)  # A query can hold a token
+            yield VersionStep(role, *shown, reasons)
 
 
 class Versions:

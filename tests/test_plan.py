@@ -688,20 +688,26 @@ def requirement(entry):
         ),
         # The plan doesn't repeat a password or a token
         (
-            "{name: web, src: 'git+http://user:p@ss@git.example.com/web.git', version: '1.2'}",
-            "{name: web, src: 'git+https://token@other.example.com/web.git', version: '1.2'}",
-            ("http://git.example.com/web.git", "https://other.example.com/web.git"),
+            "{name: web, src: 'git+ssh://user:p@ss@git.example.com/web.git', version: '1.2'}",
+            "{role: web, src: 'git+HTTPS://token@other.example.com/web.git', version: '1.2'}",
+            ("ssh://git.example.com/web.git", "git+HTTPS://other.example.com/web.git"),
         ),
-        # A source that isn't text doesn't stop the plan
+        # An `@` in a query doesn't hide the host
         (
-            "{name: web, version: '1.2'}",
+            "{name: web, src: 'https://git.example.com?by=a@example.com', version: '1.2'}",
+            "{name: web, src: 'https://other.example.com?by=a@example.com', version: '1.2'}",
+            ("https://git.example.com?...", "https://other.example.com?..."),
+        ),
+        # Sources that aren't text
+        (
             "{name: web, src: [web], version: '1.2'}",
-            ("web", "<unreadable>"),
+            "{name: web, src: [other], version: '1.2'}",
+            ("<unreadable>", "<unreadable>"),
         ),
     ],
 )
 def test_a_role_from_another_source_asks(plan, old, new, shown):
-    [run] = plan(requirement(new), requirement(old))
+    [run] = plan(requirement(new), {**requirement(old), TASK: None})
     assert run.steps == (VersionStep("web", *shown, ("another source",)),)
     assert run.reasons == ("web: another source",)
 
@@ -723,24 +729,26 @@ def test_a_role_from_another_source_asks(plan, old, new, shown):
     ],
 )
 def test_the_same_role_source_written_another_way_stays_automatic(plan, old, new):
-    [run] = plan(requirement(new), requirement(old))
+    [run] = plan(requirement(new), {**requirement(old), TASK: None})
     assert run.steps == ()
     assert run.policy == "auto"
 
 
 @pytest.mark.parametrize(
-    ("name", "version", "allowed", "reasons"),
+    ("name", "src", "version", "allowed", "reasons"),
     [
-        ("web", "2.0", "[another source]", ("web: major version",)),
-        ("web", "2.0", "[another source, major version]", ()),
-        ("postgresql", "1.2", "[another source]", ("postgresql: database",)),
+        ("web", "new.web", "2.0", "[another source]", ("web: major version",)),
+        ("web", "new.web", "2.0", "[another source, major version]", ()),
+        ("postgresql", "new.role", "1.2", "[another source]", ("postgresql: database",)),
+        ("db", "new.postgresql", "1.2", "[another source]", ("db: database",)),
     ],
 )
-def test_allowing_another_source_still_asks_for_the_other_reasons(plan, name, version, allowed, reasons):
+def test_allowing_another_source_still_asks_for_the_other_reasons(plan, name, src, version, allowed, reasons):
     [run] = plan(
-        requirement(f"{{name: {name}, src: new.role, version: '{version}'}}"),
+        requirement(f"{{name: {name}, src: {src}, version: '{version}'}}"),
         {
             **requirement(f"{{name: {name}, src: old.role, version: '1.2'}}"),
+            TASK: None,
             BOOK: book(name),
             GROUP: f"novare_allow: {{{name}: {allowed}}}",
         },
