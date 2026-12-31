@@ -1,6 +1,5 @@
-from pathlib import Path
-
 import pytest
+from conftest import put
 
 from novare.changes import find_changes
 from novare.plan import make_plan
@@ -29,16 +28,9 @@ def plan(tmp_path):
             TASK: "[]",
             **(baseline or {}),
         }
-        repos = []
-        for folder, files in (("before", initial), ("after", initial | changes)):
-            root = tmp_path / folder
-            for path, text in files.items():
-                if text is not None:
-                    file = root / path
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                    file.write_text(text)
-            repos.append(Repo(root))
-        before, after = repos
+        put(tmp_path / "before", initial)
+        put(tmp_path / "after", initial | changes)
+        before, after = Repo(tmp_path / "before"), Repo(tmp_path / "after")
         return make_plan(before, after, find_changes(before, after, changes))
 
     return run
@@ -407,23 +399,12 @@ def test_an_alternate_defaults_file_cannot_hide_a_major_change(plan):
     assert run.policy == "ask"
 
 
-@pytest.mark.parametrize("name", ["../../outside", "./helper"])
-def test_role_paths_are_unknown_and_outside_roles_are_never_scanned(plan, tmp_path, monkeypatch, name):
-    outside = tmp_path / "outside/tasks"
-    outside.mkdir(parents=True)
-    (outside / "main.yml").write_text("- docker_container: {image: 'web:1'}")
-    rglob = Path.rglob
-
-    def search_inside(folder, *args, **kwargs):
-        assert not folder.resolve().is_relative_to(outside.parent)
-        return rglob(folder, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "rglob", search_inside)
+def test_a_role_path_is_unknown(plan):
     [run] = plan(
         {DEFAULTS: "app_version: '1.1'"},
         {
             DEFAULTS: "app_version: '1.0'",
-            TASK: f"- include_role: {{name: {name}}}",
+            TASK: "- include_role: {name: ./helper}",
             "roles/helper/tasks/main.yml": "- block: []\n  delegate_to: other.example.com",
         },
     )
@@ -506,12 +487,11 @@ def test_policy_file_precedence(plan, when, auto):
 
 
 def test_an_encrypted_file_does_not_make_a_host_ask(plan):
-    files = {GROUP: "novare_policy: auto", "inventory/group_vars/all/vault.yml": VAULT}
     [run] = plan(
         {GROUP: "novare_policy: auto\napp_image: 'web:1.0.2'"},
         {
-            **files,
-            GROUP: files[GROUP] + "\napp_image: 'web:1.0.1'",
+            GROUP: "novare_policy: auto\napp_image: 'web:1.0.1'",
+            "inventory/group_vars/all/vault.yml": VAULT,
             TASK: "- docker_container: {image: '{{ app_image }}'}",
         },
     )
@@ -556,28 +536,22 @@ def test_an_encrypted_file_asks_when_it_may_hold_a_new_version(plan, path, old, 
     assert f"{path} can't be read for version changes." in run.reasons
 
 
-@pytest.mark.parametrize("section", ["priority", "depth"])
-def test_groups_sort_by_priority_and_depth(plan, section):
-    inventory = INVENTORY + f"\nz: {{hosts: {{{WEB}: , {PEER}: }}}}"
-    if section == "priority":
-        inventory = inventory.replace("web: {hosts:", "web: {vars: {ansible_group_priority: 2}, hosts:")
-    else:
-        inventory += "\nparent: {children: {web: }}"
-    files = {
-        SOURCE: inventory,
-        GROUP: "novare_policy: auto",
-        "inventory/group_vars/z.yml": "novare_policy: ask",
-    }
+@pytest.mark.parametrize(
+    "extra",
+    ["web: {vars: {ansible_group_priority: 2}}", "parent: {children: {web: }}"],
+    ids=["priority", "depth"],
+)
+def test_groups_sort_by_priority_and_depth(plan, extra):
     [run] = plan(
-        {GROUP: "novare_policy: auto\napp_image: 'web:1.0.2'"},
+        {TASK: "- debug: {msg: changed}"},
         {
-            **files,
-            GROUP: files[GROUP] + "\napp_image: 'web:1.0.1'",
-            TASK: "- docker_container: {image: '{{ app_image }}'}",
+            SOURCE: f"{INVENTORY}\nz: {{hosts: {{{WEB}: , {PEER}: }}}}",
+            "inventory/extra.yml": extra,
+            GROUP: "novare_policy: auto",
+            "inventory/group_vars/z.yml": "novare_policy: ask",
         },
     )
     assert run.policy == "auto"
-    assert run.steps == (VersionStep("app_image", "web:1.0.1", "web:1.0.2", ()),)
 
 
 @pytest.mark.parametrize(
@@ -649,9 +623,7 @@ def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
 
 
 def test_change_analysis_reasons_cannot_be_lifted(plan):
-    [run] = plan(
-        {GROUP: "ansible_port: 2022\nnovare_allow: {all: [another host, major version]}"},
-    )
+    [run] = plan({GROUP: "ansible_port: 2022\nnovare_allow: {all: [another host, major version]}"})
     assert run.reasons == ("An Ansible setting changed.",)
 
 

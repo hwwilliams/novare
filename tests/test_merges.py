@@ -1,19 +1,17 @@
 import subprocess
 import tempfile
-import textwrap
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from shlex import split
 
 import pytest
-from conftest import FILES, git
+from conftest import FILES, git, put
 
 from novare import NovareError, merges
 from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
 from novare.queue import LEFT, Queue
 from novare.repo import CannotRead
-from novare.settings import Settings
 
 WIKI, WIKI2, DNS, DNS2 = (
     "wiki-01.example.com",
@@ -37,17 +35,8 @@ LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can l
 @pytest.fixture
 def repo(write_repo, history):
     root, save = history
-    git(root, "symbolic-ref", "HEAD", "refs/heads/main")
     write_repo({POLICY: "novare_policy: auto"})
     return root, save
-
-
-@pytest.fixture
-def settings(repo):
-    root, _ = repo
-    data = root / ".git" / "novare"
-    data.mkdir()
-    return Settings(str(root), data)
 
 
 @pytest.fixture
@@ -70,17 +59,6 @@ def merge(repo, settings, queue):
         return commit
 
     return run
-
-
-def put(root, files):
-    """Write files in a folder. A file that's None is deleted."""
-    for name, text in files.items():
-        path = root / name
-        if text is None:
-            path.unlink()
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(textwrap.dedent(text))
 
 
 def runs(queue):

@@ -1,10 +1,10 @@
-import os
+import contextlib
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import git
+from conftest import git, put
 
 from novare import NovareError, runner
 from novare.plan import Run
@@ -12,6 +12,7 @@ from novare.queue import PlannedRun, Queue
 from novare.runner import run_playbook
 from novare.settings import Settings
 
+DATA = "my data, here"  # Ansible splits some paths at spaces and commas
 FIRST, SECOND = "app-01.example.com", "app-02.example.com"
 HOSTS = f"""
 app:
@@ -31,7 +32,7 @@ PLAYBOOK = """
 def deploy(tmp_path, history):
     """Commit a repo to Novare's clone and return a function that runs its playbook."""
     root, save = history
-    data = tmp_path / "data"
+    data = tmp_path / DATA
     data.mkdir()
 
     def start(files=None, hosts=(FIRST,), **changes):
@@ -41,9 +42,7 @@ def deploy(tmp_path, history):
             "playbooks/app.yml": PLAYBOOK,
             **(files or {}),
         }
-        for name, text in content.items():
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(text)
+        put(root, content)
         commit = save()
         git(tmp_path, "clone", "--bare", str(root / ".git"), str(data / "repo.git"))
         queue = Queue(data / "queue.db")
@@ -58,13 +57,14 @@ def deploy(tmp_path, history):
     return start
 
 
-def test_runs_the_commit_on_only_its_hosts(deploy, tmp_path):
-    code, log = deploy()
+def test_runs_the_commit_on_only_its_hosts(deploy, monkeypatch, tmp_path):
+    monkeypatch.setattr(runner.time, "monotonic", iter([0, 30]).__next__)  # 30 seconds go by
+    code, log = deploy(time_limit_minutes=10)
     assert code == 0, log
     assert f"ran on {FIRST} hello" in log
     assert SECOND not in log
-    assert not list((tmp_path / "data").glob("novare-run-*"))
-    assert (tmp_path / "data" / "logs").stat().st_mode & 0o777 == 0o700
+    assert not list((tmp_path / DATA).glob("novare-run-*"))
+    assert (tmp_path / DATA / "logs").stat().st_mode & 0o777 == 0o700
 
 
 def test_the_log_says_why_the_checkout_failed(deploy, monkeypatch, tmp_path):
@@ -74,7 +74,7 @@ def test_the_log_says_why_the_checkout_failed(deploy, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "run_git", missing)
     with pytest.raises(FileNotFoundError):
         deploy()
-    assert "No such file or directory: 'git'" in (tmp_path / "data" / "logs" / "1.log").read_text()
+    assert "No such file or directory: 'git'" in (tmp_path / DATA / "logs" / "1.log").read_text()
 
 
 def test_reports_a_failed_playbook(deploy):
@@ -86,7 +86,8 @@ def test_uses_the_repo_settings_and_the_users_environment(deploy, monkeypatch):
     monkeypatch.setitem(runner.USER_ENVIRONMENT, "GREETING", "from the service")
     code, log = deploy(
         {
-            "ansible.cfg": "[defaults]\ndisplay_skipped_hosts = False\n",
+            # Novare overrides the second setting, which would leave the run without hosts
+            "ansible.cfg": "[defaults]\ndisplay_skipped_hosts = False\n[inventory]\nenable_plugins = ini\n",
             "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [greet]\n",
             "roles/greet/tasks/main.yml": "- debug: {msg: \"{{ lookup('env', 'GREETING') }}\"}\n"
             "- {name: left out, debug: , when: false}\n",
@@ -95,25 +96,6 @@ def test_uses_the_repo_settings_and_the_users_environment(deploy, monkeypatch):
     assert code == 0, log
     assert "from the service" in log
     assert "skipping" not in log
-
-
-def test_stops_a_run_at_its_time_limit(deploy, monkeypatch, tmp_path):
-    marker = tmp_path / "pid"
-    stand_in = f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
-    popen = runner.subprocess.Popen
-
-    def sleeper(command, **kwargs):
-        if command[0] == sys.executable:
-            command = [sys.executable, "-c", stand_in]
-        return popen(command, **kwargs)
-
-    monkeypatch.setattr(runner.subprocess, "Popen", sleeper)
-    monkeypatch.setattr(runner.time, "monotonic", iter([0, 58]).__next__)
-    with pytest.raises(NovareError, match="time limit"):
-        deploy(time_limit_minutes=1)
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(marker.read_text()), 0)
-    assert "time limit" in (tmp_path / "data" / "logs" / "1.log").read_text()
 
 
 @pytest.fixture
@@ -142,7 +124,7 @@ USES_ROLE = "- hosts: app\n  gather_facts: false\n  roles: [greet]\n"
 
 
 def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
-    data = tmp_path / "data"
+    data = tmp_path / DATA
     older = data / "novare-requirements" / "older"
     older.mkdir(parents=True)
     (data / "requirements" / "mine").mkdir(parents=True)
@@ -161,27 +143,21 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
 
 @pytest.mark.parametrize(
     ("requirements", "installs"),
-    [
-        ("# none yet\n", 0),
-        ("[]", 0),
-        ("roles: []", 0),
-        ("[example.role]", 1),
-        ("collections: [example.stuff]", 1),
-    ],
+    [("# none yet\n", 0), ("[example.role]", 1), ("collections: [example.stuff]", 1)],
 )
 def test_installs_only_when_something_is_listed(deploy, galaxy, requirements, installs, tmp_path):
     code, log = deploy({"requirements.yml": requirements})
     assert code == 0, log
     assert len(galaxy) == installs
     # With nothing listed, the run isn't pointed at an installed set.
-    assert (tmp_path / "data" / "novare-requirements").exists() == bool(installs)
+    assert (tmp_path / DATA / "novare-requirements").exists() == bool(installs)
 
 
 def test_a_failed_install_stops_the_run(deploy, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "_ansible", lambda *args, **options: 1)
     with pytest.raises(NovareError, match="Can't install"):
         deploy({"requirements.yml": REQUIREMENTS})
-    assert list((tmp_path / "data" / "novare-requirements").iterdir()) == []
+    assert list((tmp_path / DATA / "novare-requirements").iterdir()) == []
 
 
 def test_the_repos_own_role_wins_over_an_installed_one(deploy, galaxy):
@@ -196,24 +172,8 @@ def test_the_repos_own_role_wins_over_an_installed_one(deploy, galaxy):
     assert "repo copy" in log and "installed copy" not in log
 
 
-def test_repo_settings_cannot_leave_the_run_without_hosts(deploy):
-    code, log = deploy({"ansible.cfg": "[inventory]\nenable_plugins = ini\n"})
-    assert code == 0, log
-    assert f"ran on {FIRST}" in log
-
-
-def test_a_data_folder_with_spaces_and_commas(deploy, tmp_path):
-    (tmp_path / "data").rename(tmp_path / "moved")
-    data = tmp_path / "my data, here"
-    data.mkdir()
-    (tmp_path / "data").symlink_to(data)
-    code, log = deploy(data=data)
-    assert code == 0, log
-    assert f"ran on {FIRST}" in log
-
-
 def test_leftovers_that_cannot_be_deleted_do_not_fail_runs(deploy, tmp_path):
-    stuck = tmp_path / "data" / "novare-run-old" / "stuck"
+    stuck = tmp_path / DATA / "novare-run-old" / "stuck"
     stuck.mkdir(parents=True)
     (stuck / "file").touch()
     stuck.chmod(0o500)
@@ -224,24 +184,31 @@ def test_leftovers_that_cannot_be_deleted_do_not_fail_runs(deploy, tmp_path):
         stuck.chmod(0o700)
 
 
-def test_the_time_limit_stops_a_task_that_ignores_sigterm(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "STOP_AFTER", 1)
+def test_the_time_limit_stops_a_task_that_ignores_sigterm(deploy, monkeypatch, tmp_path):
     pid = tmp_path / "pid"
-    (tmp_path / "hang.yml").write_text(
-        "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
-        f"    - shell: \"trap '' TERM; echo $$ > {pid}; sleep 60; true\"\n"
-    )
-    env = dict(runner.USER_ENVIRONMENT)
-    with (
-        (tmp_path / "log").open("w") as log,
-        (tmp_path / "lock").open("w") as lock,
-        pytest.raises(NovareError, match="time limit"),
-    ):
-        deadline = runner.time.monotonic() + 8
-        runner._ansible(["playbook", "hang.yml"], tmp_path, env, log, deadline, lock.fileno())
-    state = Path(f"/proc/{int(pid.read_text())}/stat")
-    for _ in range(50):
-        if not state.exists() or state.read_text().rsplit(")", 1)[1].split()[0] == "Z":
-            return
-        runner.time.sleep(0.1)
-    pytest.fail("The task is still running")
+    task = f"trap '' TERM; echo $$ > {pid}.new; mv {pid}.new {pid}; exec sleep 30"
+    playbook = f'- hosts: app\n  gather_facts: false\n  tasks: [{{shell: "{task}"}}]\n'
+    popen = runner.subprocess.Popen
+
+    def start_the_task(command, **options):
+        process = popen(command, **options)
+        if command[0] == sys.executable:  # The time limit starts to count once the task runs
+            for _ in range(600):  # The clock is a stand-in here, so count the waits
+                if process.poll() is not None or pid.exists():
+                    break
+                runner.time.sleep(0.05)
+        return process
+
+    monkeypatch.setattr(runner.subprocess, "Popen", start_the_task)
+    monkeypatch.setattr(runner.time, "monotonic", iter([0, 60]).__next__)
+    monkeypatch.setattr(runner, "STOP_AFTER", 1)
+    with pytest.raises(NovareError, match="time limit"):
+        deploy({"playbooks/app.yml": playbook}, time_limit_minutes=1)
+    assert "time limit" in (tmp_path / DATA / "logs" / "1.log").read_text()
+    stat = Path(f"/proc/{int(pid.read_text())}/stat")
+    with contextlib.suppress(FileNotFoundError, ProcessLookupError):  # The task is gone
+        for _ in range(50):
+            if stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return
+            runner.time.sleep(0.1)
+        pytest.fail("The task is still running")

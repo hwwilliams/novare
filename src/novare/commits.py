@@ -61,7 +61,8 @@ def run_git(
     env: dict[str, str] | None = None,
 ) -> bytes:
     """Run Git and return its output. Without a message from the caller, the error shows Git's own."""
-    command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"]
+    # A repo's own settings can name programs for Git to run, such as a hook or a file system monitor.
+    command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
     settings = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     settings |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     # Only finding the user's repo needs their settings, which list the folders they trust.

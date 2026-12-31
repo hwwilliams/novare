@@ -3,6 +3,10 @@ import textwrap
 
 import pytest
 
+from novare import service
+from novare.queue import Queue
+from novare.settings import Settings
+
 FILES = {
     "requirements.yml": """
         roles:
@@ -31,16 +35,23 @@ FILES = {
 }
 
 
+def put(root, files):
+    """Write files in a folder. A file that's None is left out, and deleted if it's there."""
+    for name, text in files.items():
+        path = root / name
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(text))
+
+
 @pytest.fixture
 def write_repo(tmp_path):
     """Writes a repo that follows the layout, with some files changed. A file that's None is left out."""
 
     def write(changes=None):
-        for name, content in {**FILES, **(changes or {})}.items():
-            if content is not None:
-                path = tmp_path / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(textwrap.dedent(content))
+        put(tmp_path, {**FILES, **(changes or {})})
         return tmp_path
 
     return write
@@ -57,10 +68,9 @@ def git(root, *args):
 
 @pytest.fixture
 def history(tmp_path):
-    git(tmp_path, "init")
+    git(tmp_path, "init", "-b", "main")
     git(tmp_path, "config", "user.name", "Example")
     git(tmp_path, "config", "user.email", "dev@example.com")
-    git(tmp_path, "config", "commit.gpgsign", "false")
 
     def save(parent=None):
         git(tmp_path, "add", "--all")
@@ -72,3 +82,77 @@ def history(tmp_path):
         return commit
 
     return tmp_path, save
+
+
+@pytest.fixture
+def settings(history):
+    """Settings that watch the repo `history` saves to."""
+    root, _ = history
+    data = root / ".git" / "novare"
+    data.mkdir()
+    return Settings(str(root), data)
+
+
+@pytest.fixture
+def queue(settings):
+    """A queue that isn't paused."""
+    queue = Queue(settings.queue_file)
+    queue.set_paused(False)
+    return queue
+
+
+# Changes to the repo that `commit` saves
+CHANGE = {"roles/app/tasks/main.yml": "- debug: {msg: second}"}
+ASK = {"inventory/group_vars/app.yml": "novare_policy: ask"}
+
+
+@pytest.fixture
+def commit(history):
+    """Save a repo with one host, with some files changed, and return the commit."""
+    root, save = history
+    files = {
+        "inventory/hosts.yml": "app: {hosts: {app-01.example.com: {ansible_connection: local}}}",
+        "inventory/group_vars/app.yml": "novare_policy: auto",
+        "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [app]\n",
+        "roles/app/tasks/main.yml": "- debug: {msg: first}",
+    }
+
+    def commit(changes=None, parent=None):
+        put(root, {**files, **(changes or {})})
+        return save(parent)
+
+    return commit
+
+
+@pytest.fixture
+def plan_change(commit, settings, queue):
+    """Plan a first commit and then a change to it, without starting anything."""
+
+    def plan(files=None):
+        files = files or {}
+        first = commit(files)
+        with queue.service() as lock:
+            service.step(settings, queue, lock, str)
+            second = commit({**files, **CHANGE}, first)
+            service.step(settings, queue, lock, str)
+        return second
+
+    return plan
+
+
+@pytest.fixture
+def run_step(settings, queue, monkeypatch):
+    """Do one step of the service, with a stand-in for the playbook."""
+
+    def run(code=0):
+        def playbook(settings, run, lock):
+            settings.logs.mkdir(exist_ok=True)
+            # The tab and the escape code are for the test of `novare log`.
+            (settings.logs / run.log_file).write_text("one\ttab\n\x1b[2Jtwo\n")
+            return code
+
+        monkeypatch.setattr(service, "run_playbook", playbook)
+        with queue.service() as lock:
+            return service.step(settings, queue, lock, str)
+
+    return run
