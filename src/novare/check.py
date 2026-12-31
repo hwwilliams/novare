@@ -11,7 +11,7 @@ from ansible.parsing.splitter import parse_kv
 from ansible.playbook.role.include import RoleInclude
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.repo import CannotRead, Repo
+from novare.repo import CannotRead, Repo, is_list_of
 
 MODULE_PREFIXES = ("ansible.builtin.", "ansible.legacy.")
 # What a play can hold that belongs in a role or in the inventory
@@ -154,6 +154,10 @@ def _contents(repo: Repo, plays: Plays) -> Iterator[Problem]:
                 yield Problem(path, f"{_name(play)} has settings in `{key}`.", to_inventory)
         for key in ("pre_tasks", "post_tasks"):
             tasks = _tasks(play, key)
+            if not is_list_of(dict, tasks):  # Repo.plays doesn't test the keys of tasks in blocks
+                what = f"{_name(play)} has a task in `{key}` with a key that isn't text."
+                yield Problem(path, what, "Correct the key.")
+                continue
             if any(map(_has_settings, tasks)):
                 yield Problem(path, f"{_name(play)} gives a role in `{key}` settings.", to_inventory)
             if any(task_role(task) is None and not block_tasks(task) for task in tasks):
@@ -174,6 +178,7 @@ def _contents(repo: Repo, plays: Plays) -> Iterator[Problem]:
 
 
 def _roles(repo: Repo, plays: Plays) -> Iterator[Problem]:
+    known = repo.roles  # Reads requirements.yml, even when no play names a role
     for path, play in plays:
         names = [role_name(entry) for entry in role_entries(play)]
         if not all(isinstance(name, str) and name for name in names):
@@ -182,7 +187,7 @@ def _roles(repo: Repo, plays: Plays) -> Iterator[Problem]:
         names += [task_role(task) for key in ("pre_tasks", "post_tasks") for task in _tasks(play, key)]
         for name in dict.fromkeys(names):
             # Ansible finds a role in a collection by itself
-            if name and name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"):
+            if name and name not in known and not AnsibleCollectionRef.is_valid_fqcr(name, "role"):
                 yield Problem(
                     path,
                     f"{_name(play)} uses the role `{name}`, which isn't in roles/ or requirements.yml.",

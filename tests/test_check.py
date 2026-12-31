@@ -85,8 +85,15 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
         (play(hosts=[["wiki"]]), "`hosts` isn't"),
         ("- {hosts: wiki, roles: [{role: !vault abc}]}", "an encrypted value"),
         ("- {hosts: wiki, 1: 2}", "isn't a list of plays"),
-        ("- {hosts: wiki, pre_tasks: [{block: [{1: 2}]}]}", "task in `pre_tasks`"),
-        ("- {hosts: wiki, post_tasks: [{block: [], always: [{on: 2}]}]}", "task in `post_tasks`"),
+        ("- {hosts: wiki, pre_tasks: [{block: [{1: 2}]}]}", "in `pre_tasks` with a key that isn't text"),
+        (
+            "- {hosts: wiki, pre_tasks: [{block: [{import_role: {name: base}, 1: 2}]}]}",
+            "in `pre_tasks` with a key that isn't text",
+        ),
+        (
+            "- {hosts: wiki, post_tasks: [{block: [], always: [{on: 2}]}]}",
+            "in `post_tasks` with a key that isn't text",
+        ),
         (play(environment={"A": "1"}), "settings in `environment`"),
         (play(roles=[{"tags": "app"}]), "a role without a name"),
         (play(roles=[{"role": ["base"]}]), "a role without a name"),
@@ -120,10 +127,11 @@ def test_a_task_that_names_its_role_in_one_line(write_repo):
     assert check(Repo(write_repo({"playbooks/wiki.yml": play(pre_tasks=[task])}))) == []
 
 
-def test_a_broken_requirements_file_is_reported_when_every_role_is_from_a_collection(write_repo):
+@pytest.mark.parametrize("roles", [["example.tools.wiki"], []])
+def test_a_broken_requirements_file_is_reported_when_no_play_needs_it(write_repo, roles):
     changes = {
         "requirements.yml": "roles: 5",
-        "playbooks/wiki.yml": play(roles=["example.tools.wiki"]),
+        "playbooks/wiki.yml": play(roles=roles),
         "playbooks/dns.yml": None,
     }
     [problem] = check(Repo(write_repo(changes)))
@@ -131,6 +139,12 @@ def test_a_broken_requirements_file_is_reported_when_every_role_is_from_a_collec
         "requirements.yml",
         "requirements.yml doesn't hold a list of roles.",
     )
+
+
+def test_an_encrypted_value_that_novare_doesnt_read_is_accepted(write_repo):
+    # A planned commit may hold one, and refusing it now would stop every plan that reads that commit
+    requirements = "[{name: example.docker, version: !vault abc}, {name: firewall}]"
+    assert check(Repo(write_repo({"requirements.yml": requirements}))) == []
 
 
 def test_hosts_in_two_playbooks(write_repo):
