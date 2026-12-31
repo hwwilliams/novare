@@ -47,6 +47,7 @@ SUFFIXES = ("_version", "_tag", "_image")
 # Files that only set variables, so a change to one shows in the values themselves
 VALUE_FILES = re.compile(r"inventory/(?:group|host)_vars/|roles/[^/]+/(?:defaults|vars)/")
 JINJA = Environment()
+BUILT_IN = {"omit", *JINJA.globals}  # Names a template can use that no merge gives a value
 
 
 @dataclass(frozen=True, order=True)
@@ -92,6 +93,7 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
             or (old and not first)
             or (first and first[2] != last[2])
             or TEMPLATE.search(old_name + new_name)
+            or (image and "$" in old_name + new_name)  # A variable Docker Compose fills in
         ):
             reasons.append(UNKNOWN)
         elif first:
@@ -195,7 +197,12 @@ def _unfollowed(image: str, values: dict) -> bool:
                 used = {node.name for node in JINJA.parse(value).find_all(nodes.Name)}
             except TemplateSyntaxError:  # Such as a block that goes on below an `image:` line
                 return True
-            used = {name for name in used - seen if not name.startswith("ansible_")}  # Not a fact
+            used = {
+                name
+                for name in used - seen - BUILT_IN
+                # A merge can't change a fact, except the ones the repo writes to ansible_local
+                if name == "ansible_local" or not name.startswith("ansible_")
+            }
             if used - values.keys():
                 return True
             seen |= used
@@ -216,10 +223,13 @@ def _image_steps(paths, old, new, unfollowed) -> Iterator[VersionStep]:
     )
     changed.update((image, "") for _, image in gone - added)
     changed.update(("", image) for _, image in added - gone)
-    # Novare can't tell what these are now, though their text is the same
-    changed.update((image, UNREADABLE) for image in unfollowed)
     for first, last in changed - {("", "")}:
         yield _step(_image(first or last)[0], first, last, image=True, removed=not last)
+    # Novare can't tell what these are now, though their text is the same
+    for image in unfollowed - {last for _, last in changed}:
+        name = _image(image)[0]
+        reasons = (DATABASE, UNKNOWN) if DATABASES.search(name) else (UNKNOWN,)
+        yield VersionStep(name, image, image, reasons)
 
 
 def _requirement_steps(old, new, roles) -> Iterator[VersionStep]:
@@ -278,11 +288,18 @@ class Versions:
 
         unfollowed = set()
         changed = changed_keys(*map(host_settings, values))
+        # A name two roles disagree on can change in one of them and keep its value here
+        hidden = (changed | default_conflicts | role_conflicts) - names
         # A change to anything else can't reach an image without showing in its text or in a version
-        if changed - names or not all(map(VALUE_FILES.match, paths)):
+        if hidden or not all(map(VALUE_FILES.match, paths)):
             known = {name: values[1][name] for name in values[0].keys() & values[1].keys()}
-            old_images, new_images = (set(side.values()) for side in images)
-            unfollowed = {image for image in old_images & new_images if _unfollowed(image, known)}
+            old_images = set(images[0].values())
+            unfollowed = {
+                image
+                for image in images[1].values()
+                # An image that's new to the host had no earlier value to lose
+                if _unfollowed(image, known if image in old_images else values[1])
+            }
 
         steps = set(_image_steps(paths, *images, unfollowed))
         for name in (names & changed_keys(*values)) - default_conflicts - role_conflicts:

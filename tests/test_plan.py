@@ -250,6 +250,10 @@ TASK_VARS = container("{{ app_image }}", "  vars: {app_image: 'postgres:16.4'}")
 ENV = "roles/web/templates/env.j2"
 BLOCK = "services:\n  web:\n    image: {% if true %}\n      postgres:16.4\n      {% endif %}\n"
 BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
+APPS = "roles/apps/tasks/main.yml"
+BASE_DEFAULTS = "roles/base/defaults/main.yml"
+FACT = "roles/web/templates/web.fact.j2"
+REGISTRY = "services: {web: {image: '${REGISTRY}/web:1.2'}}"
 
 
 @pytest.mark.parametrize(
@@ -290,6 +294,27 @@ BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
             {TASK: container('postgres:{{ 17 if "beta" in group_names else 16 }}'), SOURCE: BETA},
             {SOURCE: BETA.replace(f"{{{PEER}: }}", f"{{{WEB}: , {PEER}: }}")},
         ),
+        # The repository comes from a variable that changes together with the tag
+        (
+            {COMPOSE: REGISTRY, ENV: "REGISTRY=example.com"},
+            {COMPOSE: REGISTRY.replace("1.2", "1.3"), ENV: "REGISTRY=other.example.com"},
+        ),
+        # The host gains a role
+        ({APPS: LOOP}, {BOOK: "- {hosts: web, roles: [web, apps]}"}),
+        # The other role's value wins here, so the change doesn't show in the values
+        (
+            {
+                TASK: LOOP,
+                BOOK: "- {hosts: web, roles: [base, web]}",
+                BASE_DEFAULTS: "apps: [{image: 'postgres:16.4'}]",
+                DEFAULTS: "apps: [{image: 'postgres:17.0'}]",
+            },
+            {BASE_DEFAULTS: "apps: [{image: 'postgres:15.0'}]"},
+        ),
+        (
+            {TASK: container("example.com/web:{{ ansible_local.web.tag }}"), FACT: "tag=1.0"},
+            {FACT: "tag=2.0"},
+        ),
     ],
     ids=[
         "loop",
@@ -301,12 +326,23 @@ BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
         "playbook",
         "installed",
         "group",
+        "registry",
+        "new role",
+        "role clash",
+        "local fact",
     ],
 )
 def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline, changes):
     [run] = plan(changes, baseline)
     assert run.policy == "ask"
     assert any("versions can't be compared" in step.reasons for step in run.steps)
+
+
+def test_an_unfollowed_image_asks_only_because_it_cannot_be_compared(plan):
+    task = container("postgres:{{ item }}", "  loop: ['16.4']\n")
+    [run] = plan({TASK: task + "- debug: {msg: new}"}, {TASK: task})
+    image = "postgres:{{ item }}"
+    assert run.steps == (VersionStep("postgres", image, image, ("database", "versions can't be compared")),)
 
 
 @pytest.mark.parametrize(
@@ -316,6 +352,13 @@ def test_an_image_it_cannot_follow_asks_when_it_may_have_changed(plan, baseline,
         (container("{{ app_image }}"), {TASK: container("{{ app_image }}", "- debug: {msg: new}")}),
         # Only a version that Novare compares changes
         (LOOP + "\n- debug: {msg: '{{ web_version }}'}", {GROUP: "web_version: '1.3'"}),
+        # Names that Ansible and Jinja define
+        (
+            container("{{ app_image if range(1) else omit }}"),
+            {TASK: container("{{ app_image if range(1) else omit }}", "- debug: {msg: new}")},
+        ),
+        # The host gains a role whose image is known
+        ("[]", {BOOK: "- {hosts: web, roles: [web, apps]}"}),
     ],
 )
 def test_images_do_not_ask_when_nothing_could_have_changed_them_unseen(plan, task, changes):
@@ -323,6 +366,8 @@ def test_images_do_not_ask_when_nothing_could_have_changed_them_unseen(plan, tas
         TASK: task,
         DEFAULTS: "app_image: 'example.com/web:{{ web_version }}'",
         GROUP: "web_version: '1.2'",
+        APPS: container("{{ apps_image }}"),
+        "roles/apps/defaults/main.yml": "apps_image: 'example.com/apps:1.2'",
     }
     [run] = plan(changes, baseline)
     assert run.policy == "auto"
