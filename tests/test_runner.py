@@ -148,6 +148,9 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     again = runner._install(Settings("unused", data), folder, {}, runner._ansible)
     assert len(galaxy) == 1
     assert (again / "roles" / "greet").is_dir()
+    (folder / "requirements.yml").write_text(REQUIREMENTS + "# changed\n")
+    assert runner._install(Settings("unused", data), folder, {}, runner._ansible) != again
+    assert len(galaxy) == 2
 
 
 @pytest.mark.parametrize(
