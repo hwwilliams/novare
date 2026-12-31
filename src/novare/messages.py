@@ -89,7 +89,7 @@ def _about(kind: str, run: QueuedRun) -> str:
         why = "\n".join(map(plain, run.reasons))
         how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
         return f"Run #{run.id} needs your approval: {target}\n{how}\n{why}"
-    why = plain(run.failure)
+    why = run.failure
     if run.failure == INTERRUPTED and run.status == "replaced":
         why += " It's queued again: see `novare status`."
     return f"Run #{run.id} failed: {target}\nRead its output with `novare log {run.id}`.\n{why}"

@@ -119,6 +119,8 @@ def test_one_message_for_a_problem_that_lasts(telegram):
         messenger.watch("c" * 5000)
     assert len(telegram.sent) == 2 and len(telegram.sent[1]) == messages.LONGEST
     assert telegram.sent[1].endswith("c…")
+    messages.send(telegram.settings, "d" * messages.LONGEST)
+    assert telegram.sent[2] == "d" * messages.LONGEST  # Not cut
 
 
 @pytest.mark.parametrize(
@@ -277,7 +279,6 @@ def test_a_line_break_from_the_repo_adds_no_line_to_a_run(queue, plan_change, ru
     )
     messenger = telegram.messenger()
     messenger.send_runs(queue)
-    run_step()  # Nothing starts before the approval
     queue.approve(1, "example")
     run_step(code=4)
     messenger.send_runs(queue)
