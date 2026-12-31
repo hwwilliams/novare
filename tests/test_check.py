@@ -292,3 +292,16 @@ def test_a_problem_with_a_name_that_isnt_utf8_is_saved(history, commit, queue, r
     third = commit(parent=second)
     run_step()
     assert (queue.snapshot().problem, queue.snapshot().planned) == (None, third)
+
+
+def test_a_readable_file_with_a_name_that_isnt_utf8_stays_deployable(history, commit, queue, run_step):
+    root, _ = history
+    name = "inventory/caf\udce9.yml"
+    first = commit({name: "db: {hosts: {db-01.example.com: }}"})
+    run_step()
+    assert queue.snapshot().planned == first
+    (root / name).unlink()
+    # Planning the next commit reads the deployed one, so reading a commit must not refuse the name
+    second = commit(parent=first)
+    run_step()
+    assert (queue.snapshot().problem, queue.snapshot().planned) == (None, second)
