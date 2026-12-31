@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 from typing import IO
 
 from novare import USER_ENVIRONMENT, NovareError
+from novare.check import reads_as_pattern
 from novare.commits import run_git
 from novare.queue import QueuedRun
 from novare.repo import Repo
@@ -43,6 +44,12 @@ def run_playbook(settings: Settings, run: QueuedRun, lock: int) -> int:
         folder = work / "repo"
         ansible = partial(_ansible, folder=folder, log=log, deadline=deadline, lock=lock)
         try:
+            # `check` refuses such a name, but a run queued before it did can still hold one.
+            if any(map(reads_as_pattern, run.hosts)):
+                raise NovareError(
+                    "A host name starts with `!` or `&`, so this run could reach other hosts. "
+                    "Skip the run and rename the host."
+                )
             _checkout(settings.data / "repo.git", run.commit, folder)
             env = _environment(settings, folder, ansible)
             (work / "limit").write_text("".join(f"{host}\n" for host in run.hosts))
