@@ -10,6 +10,8 @@ The main commands:
 
 The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. See [Control the queue](#control-the-queue).
 
+To try Novare on your own hosts, follow the [quick start](docs/quick-start.md). It runs Novare from a copy of its source and deploys one change after you approve it.
+
 ## Run the service
 
 Write a settings file in TOML. Only `repo` and `data` are required. Relative paths start from the file's folder. `novare serve` and the commands that control the queue read `novare.toml` in the current folder, or the file that `--settings` or the `NOVARE_SETTINGS` environment variable names. The commands Novare prints and sends leave `--settings` out, so set `NOVARE_SETTINGS` when your file is elsewhere.
