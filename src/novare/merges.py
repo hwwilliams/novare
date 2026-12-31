@@ -13,7 +13,7 @@ from novare.changes import Changes, _hosts, _inventory_variables, find_changes
 from novare.check import check
 from novare.commits import _changed_paths, read_commit, run_git
 from novare.plan import Run, make_plan
-from novare.queue import INTERRUPTED, OpenRun, PlannedRun, Queue
+from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
@@ -202,9 +202,12 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             # A merge that reaches a host replaces its run, so only the newest one is left to check.
             for host in set(old.hosts) & planned_for.keys() - latest.hosts:
                 run = planned_for[host]
+                new, queued = set(run.reasons), set(old.plan_reasons)
                 # Not knowing how it ended is no reason to replace the repeat of an interrupted run.
-                differ = set(run.reasons) ^ set(old.plan_reasons)
-                if (run.playbook, run.steps) == (old.playbook, old.steps) and differ <= {UNKNOWN_END}:
+                # While the new plan asks anyway, nor is a SERIAL or LEFT that only the queued run has.
+                spare = {UNKNOWN_END, SERIAL, LEFT} if new else {UNKNOWN_END}
+                same = (run.playbook, run.steps) == (old.playbook, old.steps)
+                if same and new - queued <= {UNKNOWN_END} and queued - new <= spare:
                     keep.add(host)
 
     runs = []

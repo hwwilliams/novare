@@ -23,6 +23,9 @@ WIKI, WIKI2, DNS, DNS2 = (
     "dns-02.example.com",
 )
 WIKI_TASKS = "roles/wiki/tasks/main.yml"
+WIKI_VARS = f"inventory/host_vars/{WIKI}.yml"
+WIKI2_VARS = f"inventory/host_vars/{WIKI2}.yml"
+SERIAL_WIKI = "- {hosts: wiki, serial: 1, roles: [wiki]}"
 DNS_VARS = f"inventory/host_vars/{DNS}.yml"
 DNS2_VARS = f"inventory/host_vars/{DNS2}.yml"
 POLICY = "inventory/group_vars/all.yml"
@@ -299,6 +302,77 @@ def test_serial_propagates_approval_across_bases(remote):
     assert queue.find_run(approved.id) == approved
     other = next(run for run in runs(queue) if run.hosts == (DNS,))
     assert (other.base, other.status, other.reasons) == (second, "waiting", (SERIAL,))
+
+
+def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(remote):
+    root, save, settings, queue = remote
+    put(root, **{"playbooks/wiki.yml": SERIAL_WIKI})
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{WIKI_VARS: "novare_policy: ask\nvalue: second"})
+        second = save(first)
+        check_merges(settings, queue)
+        put(root, **{WIKI2_VARS: "value: second"})
+        third = save(second)
+        check_merges(settings, queue)
+        [run] = [run for run in runs(queue) if run.hosts == (WIKI2,)]
+        assert run.reasons == (SERIAL,)
+        queue.approve(run.id, "me")
+        queue.start_next()
+        queue.recover()
+        [repeat] = [run for run in runs(queue) if run.hosts == (WIKI2,)]
+        put(root, **{"README.md": "An unrelated change"})
+        save(third)
+        check_merges(settings, queue)
+    assert queue.find_run(repeat.id) == repeat
+    assert repeat.status == "ready"
+
+
+def test_an_unrelated_merge_keeps_an_approved_run_that_holds_a_removed_host(remote):
+    root, save, settings, queue = remote
+    first = save()
+    inventory = root / "inventory/hosts.yml"
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{WIKI_TASKS: "- debug: {msg: change}"})
+        second = save(first)
+        check_merges(settings, queue)
+        queue.start_next()
+        queue.recover()
+        put(root, **{"inventory/hosts.yml": inventory.read_text().replace(f"{WIKI}: , ", "")})
+        third = save(second)
+        check_merges(settings, queue)
+        [run] = runs(queue)
+        assert (run.hosts, run.status, run.reasons) == ((WIKI, WIKI2), "waiting", (LEFT,))
+        queue.approve(run.id, "me")
+        put(root, **{"README.md": "An unrelated change"})
+        save(third)
+        check_merges(settings, queue)
+    assert queue.find_run(run.id).status == "ready"
+
+
+def test_serial_starts_and_stops_applying_to_a_queued_run(remote):
+    root, save, settings, queue = remote
+    put(root, **{"playbooks/wiki.yml": SERIAL_WIKI})
+    tip = save()
+
+    def merge(**files):
+        nonlocal tip
+        put(root, **files)
+        tip = save(tip)
+        check_merges(settings, queue)
+        [run] = [run for run in runs(queue) if run.hosts == (WIKI2,)]
+        return run.status, run.reasons
+
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{WIKI_VARS: "value: second"})
+        tip = save(tip)
+        check_merges(settings, queue)
+        assert merge(**{WIKI2_VARS: "value: third"}) == ("ready", ())
+        assert merge(**{WIKI_VARS: "novare_policy: ask\nvalue: fourth"}) == ("waiting", (SERIAL,))
+        assert merge(**{WIKI_VARS: "value: auto again"}) == ("ready", ())
 
 
 def test_rewritten_history_asks(remote):
