@@ -64,6 +64,19 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     inventory = repo.inventory  # A repo without playbooks still needs one
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
+    # Novare can't follow `.`, `..` or a slash to a name's own variables files, so a host's `ask` could be
+    # lost. A name with a character that can't be printed is refused too.
+    for kind, names in (("host", inventory.hosts), ("group", inventory.groups)):
+        for name in names:
+            if name in (".", ".."):
+                what = "is `.` or `..`"
+            elif "/" in name:
+                what = "has a slash"
+            elif not name.isprintable():
+                what = "has a character that can't be printed"
+            else:
+                continue
+            yield Problem("inventory/", f"The {kind} name {name!r} {what}.", f"Rename the {kind}.")
     used_by = defaultdict(set)
     for path, play in plays:
         if _import_playbook(play):
@@ -96,11 +109,11 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
             used_by[host.name].add(path)
     for host in sorted(used_by):
         # Ansible strips each line of the list of hosts a run is limited to, so `all ` would mean `all`.
-        if host != host.strip() or len(host.splitlines()) != 1:
+        if host != host.strip(" "):  # The other kinds of space are refused above
             yield Problem(
                 "inventory/",
-                f"The host name {host!r} has a space or a line break around or inside it.",
-                "Remove it from the name.",
+                f"The host name {host!r} has a space at its start or end.",
+                "Remove the space.",
             )
     shared = defaultdict(list)
     for host, paths in used_by.items():
