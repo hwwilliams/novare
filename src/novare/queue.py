@@ -145,6 +145,7 @@ class Snapshot:
     running: QueuedRun | None
     opened: tuple[OpenRun, ...]
     skipped: dict[str, QueuedRun]
+    dropped: dict[str, QueuedRun]  # By host, the last run it lost with none in its place
     failed_paths: dict[str, set[str]]  # By host, from skipped failures too
 
 
@@ -161,7 +162,8 @@ def _snapshot(db: sqlite3.Connection) -> Snapshot:
         pending=_undeployed_bases(db),
         running=_run(running) if running is not None else None,
         opened=tuple(_open_runs(db)),
-        skipped=_skipped_runs(db),
+        skipped=_newest_runs(db, "skipped", ignore="replaced"),
+        dropped=_newest_runs(db, "replaced"),
         failed_paths=_failed_paths(db),
     )
 
@@ -320,14 +322,15 @@ def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
     )
 
 
-def _skipped_runs(db: sqlite3.Connection) -> dict[str, QueuedRun]:
-    """The skipped run of each host whose newest change was skipped."""
+def _newest_runs(db: sqlite3.Connection, status: str, *, ignore: str = "") -> dict[str, QueuedRun]:
+    """The newest run of each host that has one with this status, not counting the ignored status."""
     rows = db.execute(
         """SELECT host.value AS host, max(runs.id) AS id, runs.status
            FROM runs, json_each(runs.hosts) AS host
-           WHERE runs.status != 'replaced' GROUP BY host.value"""
+           WHERE runs.status != ? GROUP BY host.value""",
+        (ignore,),
     )
-    return {row["host"]: _find(db, row["id"]) for row in rows if row["status"] == "skipped"}
+    return {row["host"]: _find(db, row["id"]) for row in rows if row["status"] == status}
 
 
 class Queue:
