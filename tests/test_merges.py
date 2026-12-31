@@ -319,6 +319,33 @@ def test_a_host_waiting_for_serial_loses_its_run_once_it_leaves_the_inventory(qu
     assert runs(queue) == []
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"README.md": "An unrelated change"}, id="unrelated"),
+        pytest.param({HOSTS: FILES[HOSTS].replace(f"{WIKI}: , ", "")}, id="the other host leaves"),
+        pytest.param({WIKI_VARS: "value: second"}, id="the other host stops asking"),
+    ],
+)
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_failed_serial_run_stays_failed_until_a_merge_reaches_its_host(queue, merge, shared, files):
+    if shared:  # One run holds both hosts
+        merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+        merge({WIKI_TASKS: "- debug: {msg: change}"})
+    else:
+        first = hold_for_serial(queue, merge)
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    [run] = runs(queue)
+    queue.approve(run.id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge(files)
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    # The run gets a new number when the other host leaves it.
+    assert (run.commit, run.status, run.failure) == (failed.commit, "failed", failed.failure)
+
+
 def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(queue, merge):
     merge({"playbooks/wiki.yml": SERIAL_WIKI})
     merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
