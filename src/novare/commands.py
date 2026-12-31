@@ -3,6 +3,7 @@
 import getpass
 import io
 import os
+from collections.abc import Iterator
 from datetime import datetime
 from typing import BinaryIO
 
@@ -35,6 +36,13 @@ def open_state(item: OpenRun) -> str:
     return "held" if item.run.status == "ready" and item.blocking_reason else item.run.status
 
 
+def why_stopped(run: QueuedRun) -> tuple[str, ...]:
+    """Why a run waits for approval, or what failed it."""
+    if run.status == "failed":
+        return (run.failure,)
+    return run.reasons if run.status == "waiting" else ()
+
+
 def _show_open(item: OpenRun) -> None:
     run, reason = item.run, item.blocking_reason
     state = open_state(item)
@@ -42,11 +50,8 @@ def _show_open(item: OpenRun) -> None:
         state = "needs your approval"
     say("")
     say(_line(run, state))
-    if run.status == "failed":
-        say(f"  {run.failure}")
-    if run.status == "waiting":
-        for why in run.reasons:
-            say(f"  {why}")
+    for line in why_stopped(run):
+        say(f"  {line}")
     if reason:
         say(f"  Held: {reason}")
 
@@ -60,8 +65,7 @@ def show(settings: Settings, queue: Queue, run_id: int) -> None:
     say(f"Policy: {run.policy}")
     _show_list("Why", run.reasons)
     _show_list("Changed files", run.paths)
-    notes = [f"{note.path}: {note.reason}" for note in queue.merge_notes(run.merge_id)]
-    _show_list("Also changed by this merge, and tied to no run", notes)
+    _show_list("Also changed by this merge, and tied to no run", note_lines(queue, run))
     if run.approved_by:
         say(f"Approved by {run.approved_by} at {_time(run.approved_at)}")
     if run.started_at:
@@ -76,6 +80,11 @@ def show(settings: Settings, queue: Queue, run_id: int) -> None:
 
 def host_names(run: QueuedRun) -> list[str]:
     return [f"{host} (critical)" if host in run.critical_hosts else host for host in run.hosts]
+
+
+def note_lines(queue: Queue, run: QueuedRun) -> list[str]:
+    """What the run's merge also changed and tied to no run."""
+    return [f"{note.path}: {note.reason}" for note in queue.merge_notes(run.merge_id)]
 
 
 def _show_list(title: str, items) -> None:
@@ -99,9 +108,9 @@ def last_time(run: QueuedRun) -> float:
 
 
 def log(settings: Settings, queue: Queue, run_id: int) -> None:
-    with io.TextIOWrapper(open_output(settings, queue.find_run(run_id)), errors="replace") as file:
-        for line in file:
-            say(line.removesuffix("\n"))
+    with open_output(settings, queue.find_run(run_id)) as file:
+        for line in output_lines(file):
+            say(line)
 
 
 def open_output(settings: Settings, run: QueuedRun) -> BinaryIO:
@@ -115,6 +124,12 @@ def open_output(settings: Settings, run: QueuedRun) -> BinaryIO:
             f"There's no output for run #{run.id}. It failed before writing any, or it's more than "
             f"{settings.keep_logs_days} days old."
         ) from None
+
+
+def output_lines(file: BinaryIO, encoding: str | None = None) -> Iterator[str]:
+    """The lines of saved output, with bytes that aren't text replaced."""
+    for line in io.TextIOWrapper(file, encoding=encoding, errors="replace"):
+        yield line.removesuffix("\n")
 
 
 def approve(queue: Queue, run_id: int) -> None:

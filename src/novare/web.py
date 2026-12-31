@@ -20,7 +20,16 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from starlette.exceptions import HTTPException
 
 from novare import NovareError
-from novare.commands import host_names, last_time, open_output, open_state, plain
+from novare.commands import (
+    host_names,
+    last_time,
+    note_lines,
+    open_output,
+    open_state,
+    output_lines,
+    plain,
+    why_stopped,
+)
 from novare.merges import shown_address
 from novare.queue import NoSuchRun, Queue, QueuedRun, QueueError
 from novare.settings import Settings
@@ -192,14 +201,10 @@ def _stop(run: QueuedRun, state: str, blocked: str | None = None, next_in_line: 
         word = f"{word}, started {shown_time(run.started_at)}"
     elif state in ("done", "skipped", "replaced"):
         word = f"{word}, {shown_time(last_time(run))}"
-    lines = []
-    if state == "waiting":
-        lines = list(run.reasons)
-    elif state == "failed":
-        lines = [run.failure]
+    lines = why_stopped(run)
     if blocked:
-        lines.append(blocked if state == "held" else f"Held: {blocked}")
-    return Stop(run, state, word, tuple(lines))
+        lines += (blocked if state == "held" else f"Held: {blocked}",)
+    return Stop(run, state, word, lines)
 
 
 def shown_time(seconds: float, today: date | None = None) -> str:
@@ -219,24 +224,20 @@ def _details(settings: Settings, queue: Queue, number: int) -> dict:
     run = item.run if item else queue.find_run(number)
     state = open_state(item) if item else run.status
     approved = run.approved_by and f"{run.approved_by}, {shown_time(run.approved_at)}"
-    # Each row is a label, its text or list of texts, and whether it's code or file names
+    # Each row is a label, its text or texts, and whether it's code or file names
     rows = [
         ("Hosts", ", ".join(host_names(run)), False),
         ("Commit", run.commit, True),
         ("Changes since", run.base, True),
         ("Policy", run.policy, False),
-        ("Why", list(run.reasons), False),
+        ("Why", run.reasons, False),
         ("Failure", run.failure, False),
         ("Held", item.blocking_reason if item else None, False),
         ("Approved by", approved, False),
         ("Started", run.started_at and shown_time(run.started_at), False),
         ("Ended", run.ended_at and shown_time(run.ended_at), False),
-        ("Changed files", list(run.paths), True),
-        (
-            "Also changed, tied to no run",
-            [f"{note.path}: {note.reason}" for note in queue.merge_notes(run.merge_id)],
-            True,
-        ),
+        ("Changed files", run.paths, True),
+        ("Also changed, tied to no run", note_lines(queue, run), True),
     ]
     output, cut, missing = [], False, None
     try:
@@ -265,5 +266,4 @@ def _end_of_output(settings: Settings, run: QueuedRun) -> tuple[list[str], bool]
     cut = size > SHOWN
     if cut:  # Start at a whole line, unless one line is all there is
         data = data.partition(b"\n")[2] or data
-    text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace")  # Line ends as `log` has
-    return [line.removesuffix("\n") for line in text], cut
+    return list(output_lines(io.BytesIO(data), "utf-8")), cut

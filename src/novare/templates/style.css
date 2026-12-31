@@ -7,7 +7,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0f141e; --surface: #18202e; --ink: #e7ebf3; --muted: #9ea9bd; --line: #2e394d;
-    --wait: #ffc55c; --wait-bg: #3a2c0c; --wait-dot: #e59a12;
+    --wait: #ffc55c; --wait-bg: #3a2c0c;
     --run: #7eaaff; --done: #62c795; --fail: #ff8b7c; --fail-bg: #3d1d19;
     --code-bg: #0a0e16; --code-ink: #dfe5ef;
   }
