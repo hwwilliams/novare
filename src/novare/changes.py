@@ -25,6 +25,8 @@ PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
 TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
 CONNECTION = "An Ansible setting changed."
+# What a new group can change for a host, without any setting being written differently
+GROUP_NAMES = {"group_names", "groups", "hostvars", "vars"}
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,9 @@ class _Changes:
         self.aliases = {
             name: list(read_aliases(inventory_variables(after, host)[0]))
             for name, host in self.inventory.hosts.items()
+        }
+        self.role_names = {
+            key for role in self.roles.values() for key, _ in role.defaults if not key.startswith("ansible_")
         }
         self.reads = {
             (name, host): self.book_reads(book, host)
@@ -245,11 +250,18 @@ class _Changes:
             used |= follow_aliases({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
-    def moved_connection(self, host: str) -> bool:
-        """Whether a host's place in the inventory changed while its files hold connection settings."""
-        old, new = self.old_hosts.get(host), self.new_hosts.get(host)
-        moved = old is None or new is None or old[2] != new[2]
-        return moved and any(key.startswith("ansible_") for key, _ in self.aliases.get(host, []))
+    def changed_connection(self, host: str) -> bool:
+        """Whether a merge can change how Ansible connects to a host, going by its inventory settings."""
+        old, old_locked = _host_settings(self.before, self.old_inventory.hosts.get(host))
+        # A play for localhost still has it after the inventory stops listing it
+        new, new_locked = _host_settings(self.after, self.inventory.hosts.get(host))
+        changed = changed_keys(old, new)
+        was, now = self.old_hosts.get(host), self.new_hosts.get(host)
+        if was and (not now or was[2] != now[2]):
+            if old_locked != new_locked:  # A group file that Novare can't read may set how to connect
+                return True
+            changed |= GROUP_NAMES | self.role_names  # A role's variable can differ in another playbook
+        return bool(self.connection(changed, {host}))
 
     def settings(self, path: str, hosts: set[str], reason: str = "") -> None:
         for name, book in self.books.items():
@@ -294,15 +306,7 @@ class _Changes:
         hosts = changed_hosts & changed_keys(self.old_hosts, self.new_hosts)
         for name, book in self.books.items():
             if affected := book.hosts & hosts:
-                reason = (
-                    CONNECTION
-                    if any(
-                        self.moved_connection(host)
-                        or self.connection(_changed_settings(self.old_hosts, self.new_hosts, host), {host})
-                        for host in affected
-                    )
-                    else ""
-                )
+                reason = CONNECTION if any(map(self.changed_connection, affected)) else ""
                 self.add(name, path, affected, reason)
         self.without_run(path, hosts - self.targets)
         cross_host = self.other_hosts(path, hosts, inventory=True)
@@ -542,15 +546,10 @@ def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:
     return hosts, groups
 
 
-def _changed_settings(old: dict, new: dict, host: str) -> set[str]:
-    old_vars, old_groups, _ = old.get(host, ({}, {}, []))
-    new_vars, new_groups, _ = new.get(host, ({}, {}, []))
-    return changed_keys(old_vars, new_vars) | set().union(
-        *(
-            changed_keys(old_groups.get(group, {}), new_groups.get(group, {}))
-            for group in old_groups.keys() | new_groups.keys()
-        )
-    )
+def _host_settings(repo: Repo, host: Host | None) -> tuple[dict, list[str]]:
+    """The settings the inventory gives a host, and the group files among them that can't be read."""
+    values, unreadable = inventory_variables(repo, host)
+    return _settings(values), [path for path in unreadable if path.startswith("inventory/group_vars/")]
 
 
 def _source(repo: Repo, path: str) -> tuple[dict, dict]:
