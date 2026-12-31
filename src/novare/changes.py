@@ -16,6 +16,8 @@ from novare.check import block_tasks, module_name, role_entries, role_name, task
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
+# Stepping over an escaped quote outside quotes keeps a long run of them from being slow
+QUOTED = re.compile(r"""\\.|(['"])(?:\\.|(?!\1)[^\\])*\1""", re.DOTALL)
 # A template that sets its own markers hides its expressions from the patterns above
 OWN_MARKERS = re.compile(r"(?:variable|block)_(?:start|end)_string|line_statement_prefix")
 VARS_LOOKUP = re.compile(
@@ -414,11 +416,12 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
             yield template
             yield from TEMPLATE.findall(template[2:])
         # A nested mapping or a quoted marker can end a match early, so also read from each opener to the
-        # last closer before the next one
-        for opener, closer in (("{{", "}}"), ("{%", "%}")):
-            for part in value.split(opener)[1:]:
-                if (end := part.rfind(closer)) >= 0:
-                    yield opener + part[: end + 2]
+        # last closer before the next one. Without the quoted text too, in case it holds an opener.
+        for text in (value, QUOTED.sub("", value)):
+            for opener, closer in (("{{", "}}"), ("{%", "%}")):
+                for part in text.split(opener)[1:]:
+                    if (end := part.rfind(closer)) >= 0:
+                        yield opener + part[: end + 2]
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from find_expressions(key)
@@ -434,9 +437,7 @@ def read_expressions(expressions: Iterable[str]) -> set[str]:
     for expression in set(expressions):
         if VARS_LOOKUP.search(expression):
             names.add("vars")
-        # Stepping over an escaped quote outside quotes keeps a long run of them from being slow
-        unquoted = re.sub(r"""\\.|(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
-        found = re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted)
+        found = re.findall(r"(?<![\w.])[^\W\d]\w*", QUOTED.sub("", expression))
         if "hostvars" in found:  # A setting read through it is named after a dot or in quotes
             found = re.findall(r"[^\W\d]\w*", expression)
         names.update(found)
