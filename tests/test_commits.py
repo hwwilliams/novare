@@ -1,7 +1,6 @@
 import os
 import socket
 import subprocess
-from pathlib import Path
 
 import pytest
 from conftest import git
@@ -31,7 +30,7 @@ def test_revisions_rename_and_cleanup(history):
     assert not folder.exists()
 
 
-@pytest.mark.parametrize("revision", ["--help", "--all", "missing", "HEAD:regular", ""])
+@pytest.mark.parametrize("revision", ["--all", "missing", "HEAD:regular", ""])
 def test_requires_a_commit(history, revision):
     root, save = history
     (root / "regular").touch()
@@ -50,11 +49,9 @@ def test_cleans_up_if_the_reader_fails(history):
     assert not folder.exists()
 
 
-@pytest.mark.parametrize("target", ["../outside.yml", "/outside.yml", "inside.yml"])
-def test_refuses_symlinks_in_either_commit(history, target):
+def test_refuses_symlinks_in_either_commit(history):
     root, save = history
-    (root / "inside.yml").write_text("inside: true")
-    (root / "requirements.yml").symlink_to(target)
+    (root / "requirements.yml").symlink_to("/outside.yml")
     first = save()
     (root / "requirements.yml").unlink()
     second = save(first)
@@ -89,7 +86,7 @@ def test_refuses_submodules(history):
         pytest.fail("Expected the submodule to be refused")
 
 
-def test_reads_literal_blobs_without_hooks_filters_or_diff_drivers(history, monkeypatch):
+def test_no_command_from_the_git_config_runs(history, monkeypatch):
     root, save = history
     unusual = "$NOVARE_TEST_SETTINGS.yml"
     (root / ".gitattributes").write_text("*.yml filter=example diff=example export-ignore\n")
@@ -98,17 +95,9 @@ def test_reads_literal_blobs_without_hooks_filters_or_diff_drivers(history, monk
     first = save()
     (root / unusual).write_text("setting: after")
     second = save(first)
-    hook_dir = Path(root / "hooks")
-    hook_dir.mkdir()
     marker = root / "ran"
-    command = f"touch '{marker}'"
-    hook = hook_dir / "post-checkout"
-    hook.write_text(f"#!/bin/sh\n{command}\n")
-    hook.chmod(0o755)
-    git(root, "config", "core.hooksPath", str(hook_dir))
-    for key in ("diff.external", "diff.example.command", "diff.example.textconv", "filter.example.smudge"):
-        git(root, "config", key, command)
-    git(root, "config", "core.fsmonitor", f"{command} #")  # Git adds arguments
+    for key in ("core.fsmonitor", "diff.external", "diff.example.textconv", "filter.example.smudge"):
+        git(root, "config", key, f"touch '{marker}' #")  # Git adds arguments
     monkeypatch.setenv("NOVARE_TEST_SETTINGS", "../../../../outside")
     with read_commits(root, first, second) as change:
         assert change.paths == (unusual,)

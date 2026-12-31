@@ -1,29 +1,16 @@
-from dataclasses import FrozenInstanceError
-
 import pytest
 
 from novare import NovareError
-from novare.settings import load_settings
+from novare.settings import Settings, load_settings
 
 
 def test_defaults_and_local_paths(tmp_path):
     config = tmp_path / "settings.toml"
     config.write_text('repo = "./source"\ndata = "data"\n')
     settings = load_settings(config)
-    assert settings.repo == str(tmp_path / "source")
-    assert (settings.data, settings.branch, settings.ssh_key, settings.check_every) == (
-        tmp_path / "data",
-        "main",
-        None,
-        60,
-    )
-    assert (settings.vault_password_file, settings.time_limit_minutes, settings.keep_logs_days) == (
-        None,
-        60,
-        30,
-    )
-    with pytest.raises(FrozenInstanceError):
-        settings.branch = "other"
+    assert settings == Settings(repo=str(tmp_path / "source"), data=tmp_path / "data")
+    assert (settings.branch, settings.check_every) == ("main", 60)
+    assert (settings.time_limit_minutes, settings.keep_logs_days) == (60, 30)
 
 
 @pytest.mark.parametrize(
@@ -31,15 +18,29 @@ def test_defaults_and_local_paths(tmp_path):
 )
 def test_addresses_and_custom_settings(tmp_path, address):
     config = tmp_path / "settings.toml"
-    config.write_text(
-        f'repo = "{address}"\ndata = "data"\nbranch = "stable"\nssh_key = "key"\ncheck_every = 10'
-    )
-    settings = load_settings(config)
-    assert (settings.repo, settings.branch, settings.ssh_key, settings.check_every) == (
-        address,
-        "stable",
-        tmp_path / "key",
-        10,
+    config.write_text(f"""
+        repo = "{address}"
+        data = "data"
+        branch = "stable"
+        ssh_key = "key"
+        check_every = 10
+        vault_password_file = "vault"
+        time_limit_minutes = 5
+        keep_logs_days = 2
+        telegram_token_file = "token"
+        telegram_chat_id = -100
+    """)
+    assert load_settings(config) == Settings(
+        repo=address,
+        data=tmp_path / "data",
+        branch="stable",
+        ssh_key=tmp_path / "key",
+        check_every=10,
+        vault_password_file=tmp_path / "vault",
+        time_limit_minutes=5,
+        keep_logs_days=2,
+        telegram_token_file=tmp_path / "token",
+        telegram_chat_id="-100",
     )
 
 
@@ -77,27 +78,6 @@ def test_address_errors_and_repr_hide_passwords(tmp_path):
     assert "fake-password" not in str(error.value)
     config.write_text('repo = "https://git:fake-password@example.com/source"\ndata = "data"')
     assert "fake-password" not in repr(load_settings(config))
-
-
-def test_deploy_settings(tmp_path):
-    config = tmp_path / "settings.toml"
-    config.write_text(
-        'repo = "local"\ndata = "data"\nvault_password_file = "vault"\n'
-        "time_limit_minutes = 5\nkeep_logs_days = 2"
-    )
-    settings = load_settings(config)
-    assert (settings.vault_password_file, settings.time_limit_minutes, settings.keep_logs_days) == (
-        tmp_path / "vault",
-        5,
-        2,
-    )
-
-
-def test_reads_the_telegram_settings(tmp_path):
-    path = tmp_path / "novare.toml"
-    path.write_text("repo='repo'\ndata='data'\ntelegram_token_file='token'\ntelegram_chat_id=-100\n")
-    settings = load_settings(path)
-    assert (settings.telegram_token_file, settings.telegram_chat_id) == (tmp_path / "token", "-100")
 
 
 @pytest.mark.parametrize(

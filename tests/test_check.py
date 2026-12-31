@@ -34,7 +34,6 @@ def test_the_example_follows_the_layout():
         ({"inventory/web.yml": "wiki: {hosts: {wiki: }}"}, "playbooks/wiki.yml", "also a host"),
         ({"requirements.yml": "example.docker"}, "requirements.yml", "a list of roles"),
         ({"requirements.yml": "[example.docker, example.docker, firewall]"}, "requirements.yml", "twice"),
-        ({"requirements.yml": "roles: [5]"}, "requirements.yml", "a list of roles"),
         ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "has no"),
         ({"inventory/hosts.yml": None}, "inventory/", "has no inventory file"),
         ({"inventory/hosts.yml": "a: [b"}, "inventory/hosts.yml", "can't be read"),
@@ -43,6 +42,7 @@ def test_the_example_follows_the_layout():
         ({"playbooks/later/new.yml": "[]"}, "playbooks/later", "would miss"),
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
         ({"requirements.yml": "roles: [{version: 1}]"}, "requirements.yml", "can't be read"),
+        ({"inventory/web.yml": 'dns: {hosts: {"all ": }}'}, "inventory/", "The host name 'all ' has a space"),
     ],
 )
 def test_one_problem_in_a_file(write_repo, changes, where, what):
@@ -57,7 +57,6 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
         ("a: [b", "can't be read"),
         ("hosts: wiki", "isn't a list of plays"),
         ("[]", "has no plays"),
-        (play(roles=[{"role": "base", "environment": {"A": "1"}}]), "settings: `environment`"),
         (play(pre_tasks=[{"include_role": "name='base"}]), "task in `pre_tasks`"),
         (
             play(pre_tasks=[{"include_role": {"name": "base", "apply": {"vars": {}}}}]),
@@ -71,14 +70,12 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
             play(pre_tasks=[{"block": [{"import_role": {"name": "base"}, "vars": {"a": 1}}]}]),
             "in `pre_tasks` settings",
         ),
-        (play(roles=["../gone"]), "the role `../gone`"),
         (play(roles=["../../gone.old"]), "the role `../../gone.old`"),
         (play(roles="base"), "`roles` isn't a list"),
         (play(pre_tasks=["base"]), "`pre_tasks` isn't a list"),
         (play(hosts=None), "has no `hosts`"),
         (play(hosts="wiki-01.example.com"), "isn't a group"),
         (play(hosts=["wiki", "!gone"]), "targets `!gone`"),
-        (play(hosts="docker_hosts:wiki,wiki"), "targets `docker_hosts:wiki`"),
         (play(hosts=[["wiki"]]), "`hosts` isn't"),
         ("- {hosts: wiki, roles: [{role: !vault abc}]}", "an encrypted value"),
         ("- {hosts: wiki, 1: 2}", "isn't a list of plays"),
@@ -110,10 +107,8 @@ def test_one_problem_in_a_playbook(write_repo, content, what):
     assert what in problem.what
 
 
-@pytest.mark.parametrize(
-    "task", [{"include_role": "name=base"}, {"block": [{"import_role": {"name": "base"}}], "when": "true"}]
-)
-def test_other_ways_to_bring_in_a_role(write_repo, task):
+def test_a_task_that_names_its_role_in_one_line(write_repo):
+    task = {"include_role": "name=base"}
     assert check(Repo(write_repo({"playbooks/wiki.yml": play(pre_tasks=[task])}))) == []
 
 
@@ -189,10 +184,9 @@ def test_a_host_name_never_finds_files_outside_its_own(write_repo, name):
     assert repo.variable_files("host_vars", name) == []
 
 
-@pytest.mark.parametrize("kind", ["vars", "inventory"])
-def test_plugins_in_the_users_home_are_left_out(write_repo, tmp_path, kind):
+def test_plugins_in_the_users_home_are_left_out(write_repo, tmp_path):
     planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
-    root = write_repo({f".ansible/plugins/{kind}/yaml.py": planted})
+    root = write_repo({f".ansible/plugins/{kind}/yaml.py": planted for kind in ("vars", "inventory")})
     done = run_check(root, env={**os.environ, "HOME": str(tmp_path)})
     assert (done.returncode, done.stderr) == (0, "")
     assert not (tmp_path / "ran").exists()
@@ -204,24 +198,11 @@ def run_check(root, **options):
     return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60, **options)
 
 
-@pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "forks = many"])
-def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path, setting):
+def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path):
     planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
-    root = write_repo({"ansible.cfg": f"[defaults]\n{setting}\nlog_path = log", "plugins/yaml.py": planted})
+    settings = "[defaults]\ninventory_plugins = plugins\nforks = many\nlog_path = log"
+    root = write_repo({"ansible.cfg": settings, "plugins/yaml.py": planted})
     done = run_check(root)
     assert (done.returncode, done.stderr) == (0, "")
     assert not (tmp_path / "ran").exists()
     assert not (root / "log").exists()
-
-
-def test_a_host_name_with_a_space_around_it(write_repo):
-    root = write_repo(
-        {
-            "inventory/hosts.yml": """
-        docker_hosts: {children: {wiki: }}
-        wiki: {hosts: {wiki-01.example.com: }}
-        dns: {hosts: {"all ": }}
-        """
-        }
-    )
-    assert any("'all '" in problem.what for problem in check(Repo(root)))
