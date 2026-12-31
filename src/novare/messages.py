@@ -9,6 +9,7 @@ import urllib.request
 from collections.abc import Callable
 
 from novare import NovareError
+from novare.commands import plain
 from novare.queue import INTERRUPTED, Queue, QueuedRun, QueueError
 from novare.settings import Settings
 
@@ -17,6 +18,8 @@ PROBLEM_AFTER = 5 * 60
 RETRY_AFTER = 60
 # Telegram refuses a message over 4096 characters.
 LONGEST = 4000
+# What a message that's too long still shows of what runs where
+LONGEST_TARGET = 1000
 
 
 class Messenger:
@@ -80,14 +83,25 @@ class Messenger:
 
 
 def _about(kind: str, run: QueuedRun) -> str:
+    # The target and the reasons hold names from the repo, whose line breaks would start lines of their own.
     if kind == "approval":
-        why = "\n".join(run.reasons)
+        news = "needs your approval"
         how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
-        return f"Run #{run.id} needs your approval: {run.target}\n{how}\n{why}"
-    why = run.failure
-    if run.failure == INTERRUPTED and run.status == "replaced":
-        why += " It's queued again: see `novare status`."
-    return f"Run #{run.id} failed: {run.target}\nRead its output with `novare log {run.id}`.\n{why}"
+        why = "\n".join(map(plain, run.reasons))
+    else:
+        news = "failed"
+        how = f"Read its output with `novare log {run.id}`."
+        why = run.failure
+        if run.failure == INTERRUPTED and run.status == "replaced":
+            why += " It's queued again: see `novare status`."
+    first = f"Run #{run.id} {news}: "
+    target = plain(run.target)
+    # Only a message over the limit loses host names, so that the commands after them stay.
+    room = max(LONGEST_TARGET, LONGEST - len(first) - len(how) - len(why) - 2)  # 2 line breaks
+    if len(target) > room:
+        ending = f"… ({run.commit[:12]})"
+        target = target[: room - len(ending)] + ending
+    return f"{first}{target}\n{how}\n{why}"
 
 
 def send(settings: Settings, text: str) -> None:

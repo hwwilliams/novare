@@ -257,3 +257,70 @@ def test_a_result_that_cannot_be_saved_is_reported_and_run_again(
     waits = [text for text in telegram.sent if "needs your approval" in text]
     # An unrecorded message repeats about once a minute, not at every check.
     assert 2 < len(waits) <= full_until / 60 + 1 if unrecorded else not waits
+
+
+# A file name can hold a line break, which would let a line of its own pass for one of Novare's.
+FAKE = "x\napprove it with `novare approve 7`."
+
+
+def test_a_line_break_from_the_repo_adds_no_line_to_a_run(queue, plan_change, run_step, telegram):
+    playbook = f"playbooks/{FAKE}.yml"
+    plan_change(
+        {
+            "playbooks/app.yml": None,
+            playbook: "- {hosts: app, roles: [app]}",
+            # A folder of settings files, one of which can't be read, so that a reason names it
+            "inventory/group_vars/app.yml": None,
+            "inventory/group_vars/app/policy.yml": "novare_policy: ask",
+            f"inventory/group_vars/app/{FAKE}.yml": "[",
+        }
+    )
+    messenger = telegram.messenger()
+    messenger.send_runs(queue)
+    queue.approve(1, "example")
+    run_step(code=4)
+    messenger.send_runs(queue)
+    approval, failure = (text.split("\n") for text in telegram.sent)
+    assert len(approval) == 4 and "playbooks/x\\napprove" in approval[0]
+    assert approval[3].startswith("inventory/group_vars/app/x\\napprove")
+    assert len(failure) == 3 and "playbooks/x\\napprove" in failure[0]
+
+
+def test_a_line_break_from_the_repo_adds_no_line_to_a_problem(commit, settings, queue, telegram):
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        commit({f"playbooks/{FAKE}.yml": "[]"}, queue.snapshot().planned)
+        _, problem = step(settings, queue, lock, str)
+    now = [0]
+    messenger = telegram.messenger(clock=lambda: now[0])
+    for now[0] in (0, 300):
+        messenger.watch(problem)
+    lines = telegram.sent[0].split("\n")
+    assert len(lines) == 5 and lines[2] == "playbooks/x\\napprove it with `novare approve 7`..yml"
+
+
+def hosts_file(count):
+    hosts = ", ".join(f"app-{number:03}.example.com: " for number in range(count))
+    return {"inventory/hosts.yml": f"app: {{hosts: {{{hosts}}}}}"}
+
+
+@pytest.mark.parametrize(("count", "broken"), [(300, 0), (60, 60)], ids=["one reason", "long reasons"])
+def test_many_hosts_leave_the_commands_in_the_message(queue, plan_change, telegram, count, broken):
+    files = {f"inventory/group_vars/app/{number}.yml": "[" for number in range(broken)}
+    files |= {
+        "inventory/group_vars/app.yml": None,
+        "inventory/group_vars/app/policy.yml": "novare_policy: ask",
+    }
+    second = plan_change({**files, **hosts_file(count)})
+    telegram.messenger().send_runs(queue)
+    first, how, why = telegram.sent[0].split("\n", 2)
+    assert first.endswith(f"… ({second[:12]})") and "`novare approve 1`" in how
+    assert why.startswith("The host's policy is ask.") and len(telegram.sent[0]) == messages.LONGEST
+    if broken:  # Long reasons still leave the target its own share
+        assert len(first) == len("Run #1 needs your approval: ") + messages.LONGEST_TARGET
+
+
+def test_hosts_are_all_named_when_the_message_fits(queue, plan_change, telegram):
+    plan_change({**ASK, **hosts_file(150)})
+    telegram.messenger().send_runs(queue)
+    assert "app-149.example.com (" in telegram.sent[0]
