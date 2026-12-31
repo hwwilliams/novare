@@ -43,6 +43,12 @@ def test_the_example_follows_the_layout():
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
         ({"requirements.yml": "roles: [{version: 1}]"}, "requirements.yml", "can't be read"),
         ({"inventory/web.yml": 'dns: {hosts: {"all ": }}'}, "inventory/", "The host name 'all ' has a space"),
+        ({"requirements.yml": "- src: !vault abc"}, "requirements.yml", "an encrypted value"),
+        ({"requirements.yml": "- name: !vault abc"}, "requirements.yml", "an encrypted value"),
+        ({"requirements.yml": "- role: !vault abc"}, "requirements.yml", "an encrypted value"),
+        ({"requirements.yml": "!vault abc"}, "requirements.yml", "an encrypted value"),
+        ({"requirements.yml": "roles: !vault abc"}, "requirements.yml", "an encrypted value"),
+        ({"requirements.yml": "collections: !vault abc"}, "requirements.yml", "an encrypted value"),
     ],
 )
 def test_one_problem_in_a_file(write_repo, changes, where, what):
@@ -79,6 +85,8 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
         (play(hosts=[["wiki"]]), "`hosts` isn't"),
         ("- {hosts: wiki, roles: [{role: !vault abc}]}", "an encrypted value"),
         ("- {hosts: wiki, 1: 2}", "isn't a list of plays"),
+        ("- {hosts: wiki, pre_tasks: [{block: [{1: 2}]}]}", "task in `pre_tasks`"),
+        ("- {hosts: wiki, post_tasks: [{block: [], always: [{on: 2}]}]}", "task in `post_tasks`"),
         (play(environment={"A": "1"}), "settings in `environment`"),
         (play(roles=[{"tags": "app"}]), "a role without a name"),
         (play(roles=[{"role": ["base"]}]), "a role without a name"),

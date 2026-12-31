@@ -225,7 +225,7 @@ def _has_settings(task: dict[str, Any]) -> bool:
 def task_role(task: dict[str, Any]) -> str | None:
     """The role a task brings in, or None when it does something else."""
     for key, value in task.items():
-        if module_name(key) in ("import_role", "include_role"):
+        if isinstance(key, str) and module_name(key) in ("import_role", "include_role"):
             try:
                 settings = parse_kv(value) if isinstance(value, str) else value
             except AnsibleError:
