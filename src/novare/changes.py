@@ -16,10 +16,14 @@ from novare.check import block_tasks, module_name, role_entries, role_name, task
 from novare.repo import CannotRead, Repo, has_encrypted, mappings, paths_below
 
 TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
+# Stepping over an escaped quote outside quotes keeps a long run of them from being slow
+QUOTED = re.compile(r"""\\.|(['"])(?:\\.|(?!\1)[^\\])*\1""", re.DOTALL)
+# A template that sets its own markers hides its expressions from the patterns above
+OWN_MARKERS = re.compile(r"(?:variable|block)_(?:start|end)_string|line_statement_prefix")
 VARS_LOOKUP = re.compile(
     r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)"""
 )
-OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_\w+")
+OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_(?:hosts(?:_all)?|batch)")
 CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
@@ -78,6 +82,7 @@ class _Changes:
         self.before, self.after = before, after
         self.roles = {name: read_role(after, name) for name in sorted(after.own_roles)}
         self.old_inventory, self.inventory = before.inventory, after.inventory
+        self.reordered = _new_order(self.old_inventory, self.inventory)
         # The hosts whose groups or settings changed
         self.moved = changed_keys(
             _inventory_state(self.old_inventory)[0], _inventory_state(self.inventory)[0]
@@ -207,8 +212,8 @@ class _Changes:
             if host not in hosts:
                 continue
             book = self.books[name]
-            # An installed role, or a lookup of a name built at run time, may use any of them
-            unsure = book.unsure or "vars" in reads or book.roles - self.roles.keys()
+            # An installed role, or a read through `vars` or `hostvars`, may use any of them
+            unsure = book.unsure or reads & {"vars", "hostvars"} or book.roles - self.roles.keys()
             used = keys if unsure else keys & reads
             if used:
                 self.add(name, path, {host})
@@ -261,7 +266,7 @@ class _Changes:
         new_hosts, new_groups = _source(self.after, path)
         changed_hosts = changed_keys(old_hosts, new_hosts)
         changed_groups = changed_keys(old_groups, new_groups)
-        if not changed_hosts and not changed_groups:
+        if not changed_hosts and not changed_groups and not self.reordered:
             return
         for group in changed_groups:
             old_vars, old_children = old_groups.get(group, ({}, []))
@@ -404,10 +409,19 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
     if isinstance(value, str):
         if bare:
             yield value
+        if OWN_MARKERS.search(value):
+            yield "hostvars"  # So it may read anything
         # Also inside another one's quotes or a condition's, where Ansible still fills it in
         for template in TEMPLATE.findall(value):
             yield template
             yield from TEMPLATE.findall(template[2:])
+        # A nested mapping or a quoted marker can end a match early, so also read from each opener to the
+        # last closer before the next one. Without the quoted text too, in case it holds an opener.
+        for text in (value, QUOTED.sub("", value)):
+            for opener, closer in (("{{", "}}"), ("{%", "%}")):
+                for part in text.split(opener)[1:]:
+                    if (end := part.rfind(closer)) >= 0:
+                        yield opener + part[: end + 2]
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from find_expressions(key)
@@ -420,11 +434,13 @@ def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:
 def read_expressions(expressions: Iterable[str]) -> set[str]:
     """The names they use, and `vars` for a lookup by name."""
     names = set()
-    for expression in expressions:
+    for expression in set(expressions):
         if VARS_LOOKUP.search(expression):
             names.add("vars")
-        unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
-        names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
+        found = re.findall(r"(?<![\w.])[^\W\d]\w*", QUOTED.sub("", expression))
+        if "hostvars" in found:  # A setting read through it is named after a dot or in quotes
+            found = re.findall(r"[^\W\d]\w*", expression)
+        names.update(found)
     return names
 
 
@@ -501,6 +517,20 @@ def comparable_variables(values: dict) -> dict:
         for key, value in values.items()
         if key not in PLAN_SETTINGS | {"inventory_file", "inventory_dir"}
     }
+
+
+def _new_order(old: InventoryManager, new: InventoryManager) -> bool:
+    """Whether a group's hosts come in another order, which a role that picks one by its place can see.
+
+    `all` is left out, because its order only follows how the groups are written.
+    """
+    for name, group in new.groups.items():
+        if name != "all" and name in old.groups:
+            before, after = ([host.name for host in each.get_hosts()] for each in (old.groups[name], group))
+            kept = set(before) & set(after)
+            if [host for host in before if host in kept] != [host for host in after if host in kept]:
+                return True
+    return False
 
 
 def _inventory_state(inventory: InventoryManager) -> tuple[dict, dict]:

@@ -313,9 +313,24 @@ def test_a_role_novare_cannot_follow_may_read_any_hosts_settings(plan):
 
 
 def test_a_group_of_one_host_is_not_another_host_to_itself(plan):
-    reads = '- debug: {msg: "{{ hostvars[inventory_hostname] }}"}'
+    reads = "- debug: {msg: \"{{ groups['worker'] }}\"}"
     result = plan({"inventory/group_vars/worker.yml": "unused: 1"}, {"roles/worker/tasks/main.yml": reads})
     assert not result.playbooks
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "hostvars[inventory_hostname].setting",
+        "hostvars[inventory_hostname]['setting']",
+        "hostvars[inventory_hostname] | dict2items",
+    ],
+)
+def test_a_group_of_one_host_can_read_its_own_setting_through_hostvars(plan, expression):
+    path = "inventory/group_vars/worker.yml"
+    task = '- debug: {msg: "{{ ' + expression + ' }}"}'
+    result = plan({path: "setting: 1"}, {"roles/worker/tasks/main.yml": task})
+    assert result == Changes((PlaybookChange(OTHER, frozenset({WORKER}), frozenset({path})),), ())
 
 
 def test_a_task_file_can_have_any_name(plan):
@@ -497,9 +512,14 @@ def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
     assert read_expressions(["'" + "\\" * 10_000 + " port"]) == {"port"}
 
 
+def test_many_escaped_quotes_without_a_closer_are_read_quickly():
+    # Each would otherwise start a search to the end of the text for its closer
+    assert read_expressions(['\\"' * 100_000 + " port"]) == {"port"}
+
+
 def test_openers_before_one_closer_are_not_copied_once_each():
     text = "{{ " * 1000 + "port }}"
-    assert sum(map(len, find_expressions(text))) < 2 * len(text)
+    assert sum(map(len, find_expressions(text))) < 3 * len(text)
 
 
 def test_a_value_that_a_roles_ansible_setting_uses_reaches_every_host_in_the_group(plan):
@@ -507,3 +527,103 @@ def test_a_value_that_a_roles_ansible_setting_uses_reaches_every_host_in_the_gro
     result = plan({GROUP: "jump_address: b"}, {**default, GROUP: "jump_address: a"})
     [run] = result.playbooks
     assert (run.hosts, run.paths, result.untied) == ({WEB, PEER}, {GROUP}, ())
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["hostvars[inventory_hostname].address", "hostvars[inventory_hostname]['address']"],
+)
+def test_a_value_that_an_ansible_setting_reads_through_hostvars_reaches_the_group(plan, expression):
+    setting = 'ansible_host: "{{ ' + expression + ' }}"'
+    result = plan({GROUP: f"address: b\n{setting}"}, {GROUP: f"address: a\n{setting}"})
+    [run] = result.playbooks
+    assert (run.hosts, result.untied) == ({WEB, PEER}, ())
+
+
+REORDERED = INVENTORY.replace(f"{WEB}: , {PEER}: ", f"{PEER}: , {WEB}: ")
+NESTED = f"both: {{children: {{web: , worker: }}}}\n{INVENTORY}"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expression"),
+    [
+        (INVENTORY, REORDERED, "groups['web'] | first"),
+        (INVENTORY, REORDERED, "groups.web[0]"),
+        (INVENTORY, REORDERED, "ansible_play_hosts | first"),
+        (INVENTORY, REORDERED, "ansible_play_hosts_all[0]"),
+        (INVENTORY, REORDERED, "ansible_play_batch[0]"),
+        (NESTED, NESTED.replace("web: , worker: ", "worker: , web: "), "groups['both'] | first"),
+    ],
+)
+def test_a_new_order_of_a_groups_hosts_reaches_a_role_that_reads_groups(plan, old, new, expression):
+    task = '- debug: {msg: "{{ ' + expression + ' }}"}'
+    result = plan({SOURCE: new}, {SOURCE: old, TASKS: task})
+    assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({SOURCE})),), ())
+
+
+def test_a_new_order_is_seen_across_inventory_files(plan):
+    nest = "inventory/nest.yml"
+    old = "both: {children: {web: , worker: }}"
+    task = "- debug: {msg: \"{{ groups['both'] | first }}\"}"
+    result = plan({nest: "both: {children: {worker: , web: }}"}, {nest: old, TASKS: task})
+    assert result == Changes((PlaybookChange(BOOK, frozenset({WEB, PEER}), frozenset({nest})),), ())
+
+
+def test_a_new_host_is_not_a_new_order_for_another_file(plan):
+    extra = "inventory/extra.yml"
+    new = INVENTORY.replace(f"{PEER}: ", f"{PEER}: , new-01.example.com: ")
+    result = plan({SOURCE: new, extra: "worker: {} # Changed"}, {extra: "worker: {}"})
+    assert ([run.paths for run in result.playbooks], result.untied) == ([{SOURCE}], ())
+
+
+def test_the_plays_name_does_not_read_the_order_of_hosts(plan):
+    result = plan({SOURCE: REORDERED}, {TASKS: '- debug: {msg: "{{ ansible_play_name }}"}'})
+    assert not result.playbooks
+
+
+def test_a_new_order_of_a_groups_hosts_is_reported_when_nothing_reads_groups(plan):
+    result = plan({SOURCE: REORDERED})
+    assert not result.playbooks
+    assert [item.path for item in result.untied] == [SOURCE]
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        ("templates/a.j2", "{{ {'log': {'max': '10m'}} | combine(extra) }}"),
+        ("templates/a.j2", "{{ '}}' ~ extra }}"),
+        ("tasks/main.yml", "- {debug: , when: \"'{{ {'a': {'b': 1}} | combine(extra) }}' != ''\"}"),
+        ("templates/a.j2", "#jinja2: variable_start_string: '[[', variable_end_string: ']]'\n[[ extra ]]"),
+        ("templates/a.j2", "#jinja2: block_start_string: '<%'\n<% if extra %>x<% endif %>"),
+        ("templates/a.j2", "#jinja2: variable_end_string: ']]'\n{{ extra ]]"),
+        ("templates/a.j2", "#jinja2: block_end_string: '%>'\n{% if extra %>x{% endif %>"),
+        ("templates/a.j2", "{{ {'a': {'b': 1}} | combine({'f': '{%'}, extra) }}"),
+        ("templates/a.j2", "{% if mark != '%}' and extra %}x{% endif %}"),
+        ("templates/a.j2", "{{ {'a': {'b': 1}} | combine(extra) | to_json | replace('{{', '') }}"),
+        ("templates/a.j2", "#jinja2: line_statement_prefix: '%%'\n%% for item in extra\n%% endfor"),
+        ("tasks/main.yml", "- template: {src: a, dest: b, variable_start_string: '[['}"),
+    ],
+    ids=[
+        "nested mapping",
+        "quoted braces",
+        "in a condition",
+        "own markers",
+        "block markers",
+        "closing marker",
+        "closing block marker",
+        "quoted opener",
+        "quoted closer",
+        "quoted opener after",
+        "line prefix",
+        "task markers",
+    ],
+)
+def test_a_template_that_hides_a_variable_still_reads_it(plan, file, text):
+    result = plan({GROUP: "extra: 1"}, {f"roles/web/{file}": text})
+    assert [run.playbook for run in result.playbooks] == [BOOK]
+
+
+def test_text_around_a_template_is_not_read_as_part_of_it(plan):
+    text = "before_port }} {{ a }} after_port"
+    result = plan({GROUP: "before_port: 1\nafter_port: 1"}, {"roles/web/templates/a.j2": text})
+    assert not result.playbooks
