@@ -193,7 +193,9 @@ def test_the_time_limit_stops_a_task_that_ignores_sigterm(deploy, monkeypatch, t
     def start_the_task(command, **options):
         process = popen(command, **options)
         if command[0] == sys.executable:  # The time limit starts to count once the task runs
-            while process.poll() is None and not pid.exists():
+            for _ in range(600):  # The clock is a stand-in here, so count the waits
+                if process.poll() is not None or pid.exists():
+                    break
                 runner.time.sleep(0.05)
         return process
 

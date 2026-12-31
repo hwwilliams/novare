@@ -12,7 +12,6 @@ from novare import NovareError, merges
 from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
 from novare.queue import LEFT, Queue
 from novare.repo import CannotRead
-from novare.settings import Settings
 
 WIKI, WIKI2, DNS, DNS2 = (
     "wiki-01.example.com",
@@ -38,14 +37,6 @@ def repo(write_repo, history):
     root, save = history
     write_repo({POLICY: "novare_policy: auto"})
     return root, save
-
-
-@pytest.fixture
-def settings(repo):
-    root, _ = repo
-    data = root / ".git" / "novare"
-    data.mkdir()
-    return Settings(str(root), data)
 
 
 @pytest.fixture

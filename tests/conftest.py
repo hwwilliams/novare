@@ -146,9 +146,9 @@ def run_step(settings, queue, monkeypatch):
 
     def run(code=0):
         def playbook(settings, run, lock):
-            logs = settings.data / "logs"
-            logs.mkdir(exist_ok=True)
-            (logs / run.log_file).write_text("one\ttab\n\x1b[2Jtwo\n")
+            settings.logs.mkdir(exist_ok=True)
+            # The tab and the escape code are for the test of `novare log`.
+            (settings.logs / run.log_file).write_text("one\ttab\n\x1b[2Jtwo\n")
             return code
 
         monkeypatch.setattr(service, "run_playbook", playbook)

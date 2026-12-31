@@ -26,15 +26,12 @@ def test_deploys_a_merge(commit, settings, queue):
     assert "second" in (settings.data / "logs" / "1.log").read_text()
 
 
-def test_holds_runs_while_the_newest_commit_cannot_be_planned(commit, settings, queue, monkeypatch):
-    first = commit()
+def test_holds_runs_while_the_newest_commit_cannot_be_planned(
+    plan_change, commit, settings, queue, monkeypatch
+):
+    second = plan_change()
     monkeypatch.setattr(service, "run_playbook", lambda *args: pytest.fail("A held run started"))
-    queue.set_paused(True)
     with queue.service() as lock:
-        step(settings, queue, lock, str)
-        second = commit(CHANGE, first)
-        step(settings, queue, lock, str)
-        queue.set_paused(False)
         commit({"playbooks/app.yml": "[]"}, second)
         busy, trouble = step(settings, queue, lock, str)
         assert not busy and "playbooks/app.yml" in trouble
@@ -45,32 +42,24 @@ def test_holds_runs_while_the_newest_commit_cannot_be_planned(commit, settings, 
         assert queue.history()[0].status == "done"
 
 
-def test_a_failed_fetch_starts_nothing(commit, settings, queue, monkeypatch):
-    first = commit()
+def test_a_failed_fetch_starts_nothing(plan_change, settings, queue, monkeypatch):
+    plan_change()
     with queue.service() as lock:
-        step(settings, queue, lock, str)
-        commit(CHANGE, first)
-        queue.set_paused(True)
-        step(settings, queue, lock, str)
-        queue.set_paused(False)
         monkeypatch.setattr(service, "run_playbook", lambda *args: pytest.fail("A run started"))
         busy, trouble = step(replace(settings, repo=str(settings.data / "none")), queue, lock, str)
     assert not busy and trouble == "Can't fetch the branch."
 
 
 def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(
-    commit, settings, queue, monkeypatch
+    plan_change, settings, queue, monkeypatch
 ):
-    first = commit()
+    second = plan_change()
 
     def interrupt(*args):
         raise KeyboardInterrupt
 
     with queue.service() as lock:
-        step(settings, queue, lock, str)
-        second = commit(CHANGE, first)
         monkeypatch.setattr(service, "run_playbook", interrupt)
-        step(settings, queue, lock, str)
         with pytest.raises(KeyboardInterrupt):
             step(settings, queue, lock, str)
 
