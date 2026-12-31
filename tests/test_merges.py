@@ -35,6 +35,8 @@ NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
 NO_WIKI = {HOSTS: FILES[HOSTS].replace(f"{WIKI}: , {WIKI2}: ", "")}
 NO_WIKI_BOOK = {WIKI_BOOK: None}
+# The second wiki host moves to a group that no playbook targets.
+SPARE_WIKI2 = {HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "") + f"spare: {{hosts: {{{WIKI2}: }}}}\n"}
 
 
 @pytest.fixture
@@ -275,12 +277,31 @@ def test_a_host_waiting_for_serial_still_waits_once_the_other_run_is_over(queue,
 def test_a_host_waiting_for_serial_still_waits_after_leaving_its_playbook(queue, merge):
     first = hold_for_serial(queue, merge)
     queue.skip(first.id)
-    spare = FILES[HOSTS].replace(f", {WIKI2}: ", "") + f"spare: {{hosts: {{{WIKI2}: }}}}\n"
-    merge({HOSTS: spare})
+    merge(SPARE_WIKI2)
     merge({HOSTS: FILES[HOSTS]})
     [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
     assert run.status == "waiting"
     assert SERIAL in run.reasons
+
+
+def test_an_approved_serial_run_stays_after_its_host_left_its_playbook(queue, merge):
+    queue.skip(hold_for_serial(queue, merge).id)
+    merge(SPARE_WIKI2)
+    [run] = runs(queue)
+    queue.approve(run.id, "me")
+    merge({"README.md": "An unrelated change"})
+    assert queue.find_run(run.id).status == "ready"
+
+
+def test_a_serial_host_that_shares_a_run_with_the_one_that_asks_keeps_waiting(queue, merge):
+    merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+    merge({WIKI_TASKS: "- debug: {msg: change}"})
+    [run] = runs(queue)
+    assert run.hosts == (WIKI, WIKI2)
+    assert SERIAL in run.reasons
+    merge({HOSTS: FILES[HOSTS].replace(f"{WIKI}: , ", "")})
+    [run] = runs(queue)
+    assert (run.hosts, run.status, run.reasons) == ((WIKI2,), "waiting", (SERIAL,))
 
 
 def test_a_host_waiting_for_serial_loses_its_run_once_it_leaves_the_inventory(queue, merge):

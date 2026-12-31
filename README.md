@@ -36,7 +36,7 @@ Each run uses a fresh checkout of the merged commit, with your repo's `ansible.c
 
 Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it can't record how a run ended, because it stopped or couldn't write to its queue, it marks the run failed and runs that playbook once more without asking, even if the run had succeeded, or had failed on a critical host. While that failure is open, a run from a later merge that changes something on one of its hosts waits for your approval. If a merge leaves a host with any open failure without a playbook, a run already queued for it waits for your approval too. A failed run on such a host still starts when you `retry` it.
 
-A merge can also leave a host without a playbook before it got a queued change. Novare then drops the queued run, but it doesn't count the change as deployed. When a playbook covers the host again, Novare compares from the older commit, and it asks again if the change still needs approval. A run that includes a skipped change stays queued instead and waits for your approval. So does a run that asks because the branch history was rewritten, if its host is still in the inventory.
+A merge can also leave a host without a playbook before it got a queued change. Novare then drops the queued run, but it doesn't count the change as deployed. When a playbook covers the host again, Novare compares from the older commit, and it asks again if the change still needs approval. A run that includes a skipped change stays queued instead and waits for your approval. So does a run that asks because the branch history was rewritten or because of `serial`, if its host is still in the inventory.
 
 ## Messages
 
