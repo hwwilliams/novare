@@ -64,7 +64,8 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
     inventory = repo.inventory  # A repo without playbooks still needs one
     if not repo.inventory_sources:
         raise CannotRead("inventory/", "has no inventory file")
-    # Novare can't follow such a name to its variables files, so a host's own `ask` could be lost
+    # Novare can't follow `.`, `..` or a slash to a name's own variables files, so a host's `ask` could be
+    # lost. A name with a character that can't be printed is refused too.
     for kind, names in (("host", inventory.hosts), ("group", inventory.groups)):
         for name in names:
             if name in (".", "..") or "/" in name or not name.isprintable():

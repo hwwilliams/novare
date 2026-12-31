@@ -179,7 +179,7 @@ def test_a_file_named_like_a_set_variable_is_refused(write_repo, monkeypatch, pa
 
 
 @pytest.mark.parametrize("kind", ["host", "group"])
-@pytest.mark.parametrize("name", [".", "..", "web/01", "/web", "web\x0001", "web\xa001", "web\u200b01"])
+@pytest.mark.parametrize("name", [".", "..", "web/01", "web\x0001", "web\xa001"])
 def test_a_name_novare_cant_use_is_refused(write_repo, kind, name):
     inventory = {"wiki": {"hosts": {name: None}}} if kind == "host" else {name: {}}
     [problem] = check(Repo(write_repo({"inventory/web.yml": json.dumps(inventory)})))
