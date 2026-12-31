@@ -1,8 +1,10 @@
 """The commands that show the queue and control it. They work while `novare serve` is running."""
 
 import getpass
+import io
 import os
 from datetime import datetime
+from typing import BinaryIO
 
 from novare.queue import OpenRun, Queue, QueuedRun, QueueError
 from novare.settings import Settings
@@ -28,14 +30,16 @@ def status(queue: Queue) -> None:
         _show_open(item)
 
 
+def open_state(item: OpenRun) -> str:
+    """A run's status, or `held` for a ready run that something holds."""
+    return "held" if item.run.status == "ready" and item.blocking_reason else item.run.status
+
+
 def _show_open(item: OpenRun) -> None:
     run, reason = item.run, item.blocking_reason
-    if run.status == "waiting":
+    state = open_state(item)
+    if state == "waiting":
         state = "needs your approval"
-    elif run.status == "ready" and reason:
-        state = "held"
-    else:
-        state = run.status
     say("")
     say(_line(run, state))
     if run.status == "failed":
@@ -50,8 +54,7 @@ def _show_open(item: OpenRun) -> None:
 def show(settings: Settings, queue: Queue, run_id: int) -> None:
     run = queue.find_run(run_id)
     say(_line(run, run.status))
-    hosts = (f"{host} (critical)" if host in run.critical_hosts else host for host in run.hosts)
-    say(f"Hosts: {', '.join(hosts)}")
+    say(f"Hosts: {', '.join(host_names(run))}")
     say(f"Commit: {run.commit}")
     say(f"Changes since: {run.base}")
     say(f"Policy: {run.policy}")
@@ -71,6 +74,10 @@ def show(settings: Settings, queue: Queue, run_id: int) -> None:
         say(f"Output: `novare log {run.id}`")
 
 
+def host_names(run: QueuedRun) -> list[str]:
+    return [f"{host} (critical)" if host in run.critical_hosts else host for host in run.hosts]
+
+
 def _show_list(title: str, items) -> None:
     if items:
         say(f"{title}:")
@@ -83,18 +90,26 @@ def history(queue: Queue, limit: int) -> None:
     if not runs:
         say("No runs yet.")
     for run in runs:
-        when = _time(run.ended_at or run.started_at or run.created_at)
-        say(f"{when}  {_line(run, run.status)}")
+        say(f"{_time(last_time(run))}  {_line(run, run.status)}")
+
+
+def last_time(run: QueuedRun) -> float:
+    """When something last happened to a run."""
+    return run.ended_at or run.started_at or run.created_at
 
 
 def log(settings: Settings, queue: Queue, run_id: int) -> None:
-    run = queue.find_run(run_id)
+    with io.TextIOWrapper(open_output(settings, queue.find_run(run_id)), errors="replace") as file:
+        for line in file:
+            say(line.removesuffix("\n"))
+
+
+def open_output(settings: Settings, run: QueuedRun) -> BinaryIO:
+    """The saved output of a run. Raises QueueError when there's none."""
     if run.log_file is None:
         raise QueueError(f"Run #{run.id} never started, so it has no output.")
     try:
-        with (settings.logs / run.log_file).open(errors="replace") as file:
-            for line in file:
-                say(line.removesuffix("\n"))
+        return (settings.logs / run.log_file).open("rb")
     except FileNotFoundError:
         raise QueueError(
             f"There's no output for run #{run.id}. It failed before writing any, or it's more than "
