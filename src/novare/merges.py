@@ -136,6 +136,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             changes = find_changes(before, repo, changed(base))
             if base == planned:
                 latest = changes
+                earlier = _targets(before)[0]
             playbooks = tuple(
                 replace(change, hosts=change.hosts & hosts)
                 for change in changes.playbooks
@@ -148,12 +149,7 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
             candidates.extend((run, base) for run in make_plan(before, repo, Changes(playbooks, ())))
 
     reached = {host for run, _ in candidates for host in run.hosts}
-    targets, serial = {}, set()
-    for book in repo.playbook_paths():
-        plays = repo.plays(book)
-        targets.update(dict.fromkeys(_hosts(repo.inventory, plays), book))
-        if any("serial" in play for play in plays):
-            serial.add(book)
+    targets, serial = _targets(repo)
     failed_paths = defaultdict(set)
     for item in opened:
         for failed, host in item.failures:
@@ -214,7 +210,23 @@ def _plan(root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped,
     unchanged = (repo.inventory.hosts.keys() | {host for item in opened for host in item.run.hosts}) - (
         planned_for.keys() | left
     )
-    return {"runs": runs, "notes": latest.untied, "unchanged_hosts": unchanged}
+    return {
+        "runs": runs,
+        "notes": latest.untied,
+        "unchanged_hosts": unchanged,
+        "left_hosts": earlier.keys() - targets.keys(),
+    }
+
+
+def _targets(repo: Repo) -> tuple[dict[str, str], set[str]]:
+    """A playbook for each host that one reaches, and the playbooks that use serial."""
+    targets, serial = {}, set()
+    for book in repo.playbook_paths():
+        plays = repo.plays(book)
+        targets.update(dict.fromkeys(_hosts(repo.inventory, plays), book))
+        if any("serial" in play for play in plays):
+            serial.add(book)
+    return targets, serial
 
 
 def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str) -> list[tuple[Run, str]]:

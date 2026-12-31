@@ -52,6 +52,7 @@ CREATE TABLE sent (
 NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare couldn't record how this run ended."
 CRITICAL = "failed on a critical host, so this needs your approval."
+LEFT = "It includes a host that no playbook reaches any more."
 DEPLOYED = """
 INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = excluded.commit_id
 """
@@ -338,10 +339,12 @@ class Queue:
         unchanged_hosts: Iterable[str] = (),
         revision: int | None = None,
         ask_kept: str | None = None,
+        left_hosts: Collection[str] = (),
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
 
         With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
+        A queued run for a host in left_hosts, which this merge takes from every playbook, asks too.
         """
         with _connect(self.path, write=True) as db:
             current = db.execute("SELECT revision FROM state").fetchone()[0]
@@ -368,7 +371,10 @@ class Queue:
                 still_critical = set(critical_hosts) | set(old.critical_hosts) & missing
                 rest = tuple(host for host in old.hosts if host not in taken)
                 critical = tuple(host for host in rest if host in still_critical)
-                ask = ask_kept is not None and old.status in ("waiting", "ready") and bool(rest)
+                why = [ask_kept] if ask_kept else []
+                if set(rest).intersection(left_hosts):
+                    why.append(LEFT)
+                ask = bool(why) and old.status in ("waiting", "ready") and bool(rest)
                 if rest == old.hosts and not ask:
                     db.execute(
                         "UPDATE runs SET critical_hosts = ? WHERE id = ?", (json.dumps(critical), old.id)
@@ -383,7 +389,7 @@ class Queue:
                     if ask:
                         remainder = replace(
                             remainder,
-                            reasons=tuple(dict.fromkeys((*old.plan_reasons, ask_kept))),
+                            reasons=tuple(dict.fromkeys((*old.plan_reasons, *why))),
                             status="waiting",
                             approved_by=None,
                             approved_at=None,

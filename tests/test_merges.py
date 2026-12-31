@@ -12,7 +12,7 @@ from conftest import git
 
 from novare import NovareError, merges
 from novare.merges import REVERTED, REWRITTEN, SERIAL, SKIPPED, UNKNOWN_END, check_merges
-from novare.queue import Queue
+from novare.queue import LEFT, Queue
 from novare.repo import CannotRead
 from novare.settings import Settings
 
@@ -553,9 +553,45 @@ def test_a_failed_host_that_left_the_repo_still_holds_and_can_be_retried(remote,
         assert WIKI in started
 
 
+@pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_an_interrupted_run_on_a_host_that_left_asks(remote, removed):
+    root, save, settings, queue = remote
+    first = save()
+    with queue.service():
+        check_merges(settings, queue)
+        put(root, **{DNS_VARS: "value: second"})
+        second = save(first)
+        check_merges(settings, queue)
+        queue.start_next()
+        remove_dns(root, removed)
+        third = save(second)
+        queue.recover()  # Novare was stopped during the run, and the host left before it started again
+        check_merges(settings, queue)
+        [run] = [run for run in runs(queue) if DNS in run.hosts]
+        assert (run.commit, run.status, run.reasons) == (second, "waiting", (LEFT,))
+        while other := queue.start_next():
+            assert DNS not in other.hosts
+            queue.finish(other.id, 0)
+
+        queue.approve(run.id, "me")
+        put(root, **{WIKI_TASKS: "- debug: {msg: unrelated}"})
+        fourth = save(third)
+        check_merges(settings, queue)
+        assert queue.find_run(run.id).status == "ready"
+        assert queue.start_next().id == run.id
+
+        # A retry after the host left is the user's own request, so it doesn't ask
+        queue.finish(run.id, 1)
+        retried = queue.retry(run.id)
+        put(root, **{WIKI_TASKS: "- debug: {msg: another}"})
+        save(fourth)
+        check_merges(settings, queue)
+        assert queue.find_run(retried.id).status == "ready"
+
+
 @pytest.mark.parametrize("rewritten", [False, True])
 @pytest.mark.parametrize("removed", ["host", "playbook"])
-def test_a_queued_fix_for_a_removed_host_asks_again_only_after_a_rewrite(remote, removed, rewritten):
+def test_a_queued_fix_for_a_removed_host_asks_again(remote, removed, rewritten):
     root, save, settings, queue = remote
     first = save()
     with queue.service():
@@ -574,15 +610,13 @@ def test_a_queued_fix_for_a_removed_host_asks_again_only_after_a_rewrite(remote,
         save(first if rewritten else third)
         check_merges(settings, queue)
         kept = next(run for run in runs(queue) if run.commit == third and DNS in run.hosts)
-        if rewritten:  # Its commit left the branch
-            assert (kept.status, kept.policy) == ("waiting", "ask")
-            assert REWRITTEN in kept.reasons
-            while run := queue.start_next():
-                assert DNS not in run.hosts
-                queue.finish(run.id, 0)
-            queue.approve(kept.id, "me")
-        else:
-            assert kept == fix
+        assert (kept.status, kept.policy) == ("waiting", "ask")
+        assert LEFT in kept.reasons
+        assert (REWRITTEN in kept.reasons) == rewritten  # Its commit left the branch
+        while run := queue.start_next():
+            assert DNS not in run.hosts
+            queue.finish(run.id, 0)
+        queue.approve(kept.id, "me")
         started = []
         while run := queue.start_next():
             started.append(queue.finish(run.id, 0).id)
@@ -984,7 +1018,7 @@ def test_seeded_merges_and_operator_actions(history):
         if (run := queue.start_next()) is None:
             return False
         for host in run.hosts:
-            if run.policy == "ask" or run.reasons:
+            if run.policy == "ask" or run.reasons or host not in present:
                 assert (host, run.commit) in permissions
             if exit_code == 0:
                 succeeded.add((host, run.commit))
@@ -1020,7 +1054,10 @@ def test_seeded_merges_and_operator_actions(history):
             action = rng.choice(options)
             if action in ("merge", "revert", "remove"):
                 if action == "remove" or not present:
-                    present.symmetric_difference_update({rng.choice((WIKI, DNS))})
+                    moved = rng.choice((WIKI, DNS))
+                    present.symmetric_difference_update({moved})
+                    if moved not in present:  # What was allowed before it left no longer counts
+                        permissions.difference_update([each for each in permissions if each[0] == moved])
                 elif action == "revert":
                     values[rng.choice(changed)] = 0
                 else:
