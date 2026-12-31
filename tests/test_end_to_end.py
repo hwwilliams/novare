@@ -43,7 +43,8 @@ def repo_files(folder, release):
             f"{group}: {{hosts: {{{group}-01.example.com: {{ansible_connection: local}}}}}}\n"
             for group in POLICIES
         ),
-        "inventory/group_vars/all.yml": f"app_folder: {json.dumps(str(folder))}\n",
+        "inventory/group_vars/all.yml": f"app_folder: {json.dumps(str(folder))}\n"
+        "ansible_python_interpreter: '{{ ansible_playbook_python }}'\n",  # The Python that runs Ansible
         "roles/app/tasks/main.yml": """
             - name: Fail on the job host until someone repairs it
               ansible.builtin.command: {argv: [test, -e, "{{ app_folder }}/repaired"]}
