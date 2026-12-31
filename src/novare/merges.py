@@ -3,7 +3,7 @@
 import os
 import re
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import cache
@@ -12,6 +12,7 @@ from shlex import quote
 
 from novare.changes import Changes, find_changes, inventory_variables, target_hosts
 from novare.check import check
+from novare.commands import plain
 from novare.commits import changed_paths, read_commit, run_git
 from novare.plan import SERIAL, Run, make_plan
 from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
@@ -99,8 +100,8 @@ def _critical(repo: Repo) -> set[str]:
     return critical
 
 
-def check_merges(settings: Settings, queue: Queue) -> bool:
-    """Save the newest plan if the branch has moved.
+def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = lambda line: None) -> bool:
+    """Save the newest plan if the branch has moved, and report a merge's plan through `say`.
 
     Returns whether to check again: a plan was saved, or the queue changed while it was being made.
     """
@@ -134,13 +135,17 @@ def check_merges(settings: Settings, queue: Queue) -> bool:
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
         plan = _plan(root, repo, planned, tip, bases, opened, skipped, state.failed_paths, rewritten)
-        queue.add_merge(
+        saved = queue.add_merge(
             tip,
             critical_hosts=_critical(repo),
             revision=state.revision,
             ask_kept=REWRITTEN if rewritten else None,  # Their commits may have left the branch
             **plan,
         )
+        if saved:
+            say(f"Planned {tip[:12]}.")
+            for note in plan["notes"]:
+                say(plain(f"No run covers a change in {note.path}. {note.reason}"))  # One line each
         return True
 
 
