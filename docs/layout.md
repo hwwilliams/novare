@@ -28,7 +28,7 @@ operations/             jobs you start on purpose
 roles/                  your own roles
 ```
 
-A host or group can't be named `.` or `..`, and its name can't hold a slash or a character that can't be printed, such as a non-breaking space. `novare check` reports each one.
+A host or group can't be named `.` or `..`. Its name can't hold a slash, a character that can't be printed (such as a non-breaking space) or an environment variable that's set (such as `$HOME`). The name of a host that a playbook targets can't start or end with a space either. `novare check` reports a name that breaks these rules.
 
 ## The four rules
 
