@@ -4,6 +4,7 @@ import html
 import http.client
 import io
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -193,6 +194,36 @@ def test_history_includes_replaced_runs(queue, visit):
     ]
 
 
+def test_history_goes_by_when_runs_finished(queue, visit):
+    queue.add_merge("a" * 40, [planned("slow", "a", policy="ask"), planned("fast", "b")])
+    queue.finish(queue.start_next().id, 0)
+    queue.approve(1, "operator")
+    queue.finish(queue.start_next().id, 0)
+    assert [host for _, _, host in sections(visit())["History"]] == ["slow", "fast"]
+
+
+@pytest.mark.parametrize("end", ["Skipped", "Replaced"])
+def test_a_failed_run_in_history_is_dated_as_when_it_failed(queue, visit, end):
+    queue.add_merge("a" * 40, [planned("dns", "a")])
+    queue.finish(queue.start_next().id, 2)
+    queue.skip(1) if end == "Skipped" else queue.retry(1)
+    word = sections(visit())["History"][0][1]
+    assert re.fullmatch(rf"{end}, failed \d\d:\d\d", word), word
+
+
+def test_nothing_is_next_while_the_newest_commit_cannot_be_planned(busy, queue, visit):
+    queue.set_problem("f" * 40, "Nothing will deploy.")
+    page = visit()
+    assert "Nothing will deploy." in page and "Next in line" not in page
+    assert ">Ready<" in page
+
+
+def test_a_running_run_with_no_log_yet_has_no_output_yet(queue, visit):
+    queue.add_merge("a" * 40, [planned("dns", "a")])
+    run = queue.start_next()
+    assert "No output yet." in visit(f"/runs/{run.id}")
+
+
 def test_a_finished_run_is_dated_by_when_it_ended(busy):
     run = replace(busy["done"], created_at=1, started_at=2, ended_at=3)
     assert commands.last_time(run) == 3
@@ -272,7 +303,9 @@ def test_says_so_when_a_runs_output_cannot_be_read(busy, settings, visit):
     log = settings.logs / busy["done"].log_file
     log.unlink()
     log.mkdir()
-    assert "Is a directory" in visit(f"/runs/{busy['done'].id}", status=503)
+    page = visit(f"/runs/{busy['done'].id}", status=503)
+    assert "Is a directory" in page and 'http-equiv="refresh"' in page  # It tries again
+    assert 'http-equiv="refresh"' not in visit("/runs/99", status=404)
 
 
 def test_a_runs_output_comes_from_the_queue(queue, settings, visit):
@@ -299,6 +332,8 @@ def test_only_the_end_of_long_output_is_shown(busy, settings, visit, monkeypatch
     page = visit(f"/runs/{run.id}")
     assert '<pre class="log" tabindex="0">\nlast\n</pre>' in page and "second" not in page
     assert f"only its end is shown. <code>novare log {run.id}</code>" in page
+    output(settings, run, b"an earlier line\n" + b"x" * 19 + b"\n")  # The cut is where a line starts
+    assert "\n" + "x" * 19 + "\n</pre>" in visit(f"/runs/{run.id}")
     output(settings, run, b"0123456789" * 3)  # One line is all there is, so its end is shown
     assert "\n01234567890123456789\n" in visit(f"/runs/{run.id}")
     output(settings, run, b"short\n")
@@ -487,6 +522,7 @@ def test_the_command_serves_this_computer_only(queue, settings_file):
         [*command, "--settings", settings_file], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
     try:
+        assert select.select([server.stdout], [], [], 30)[0], "the server said nothing"
         said = server.stdout.readline()
         found = re.fullmatch(r"The page is at http://127\.0\.0\.1:(\d+)/\. Press Ctrl\+C to stop\.\n", said)
         assert found, said or server.stderr.read()

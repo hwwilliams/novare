@@ -577,10 +577,11 @@ class Queue:
             return _snapshot(db)
 
     def overview(self, limit: int) -> tuple[Snapshot, tuple[QueuedRun, ...]]:
-        """A snapshot and the newest finished runs, read at once too."""
+        """A snapshot and the runs that finished last, read at once too."""
         with _connect(self.path) as db:
             finished = db.execute(
-                "SELECT * FROM runs WHERE status IN ('done', 'skipped', 'replaced') ORDER BY id DESC LIMIT ?",
+                """SELECT * FROM runs WHERE status IN ('done', 'skipped', 'replaced')
+                   ORDER BY ended_at DESC, id DESC LIMIT ?""",
                 (limit,),
             )
             return _snapshot(db), tuple(map(_run, finished))

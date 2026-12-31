@@ -143,7 +143,9 @@ def create_app(settings: Settings) -> FastAPI:
     @app.exception_handler(NovareError)
     @app.exception_handler(OSError)
     def trouble(request: Request, err: Exception) -> HTMLResponse:
-        return page("error.html", 404 if isinstance(err, NoSuchRun) else 503, message=str(err))
+        if isinstance(err, NoSuchRun):
+            return page("error.html", 404, message=str(err))
+        return page("error.html", 503, refresh=REFRESH, message=str(err))  # It may have passed by then
 
     @app.exception_handler(HTTPException)
     @app.exception_handler(RequestValidationError)  # A run number that isn't one
@@ -170,7 +172,9 @@ def create_app(settings: Settings) -> FastAPI:
 def _front(now, finished) -> dict:
     """What the queue page shows."""
     opened = [(item, open_state(item)) for item in now.opened]
-    next_in_line = next((item.run.id for item, state in opened if state == "ready"), None)
+    next_in_line = None  # Nothing starts while the newest commit can't be planned
+    if now.problem is None:
+        next_in_line = next((item.run.id for item, state in opened if state == "ready"), None)
     stops = [
         _stop(item.run, state, item.blocking_reason, next_in_line=item.run.id == next_in_line)
         for item, state in opened
@@ -199,7 +203,8 @@ def _stop(run: QueuedRun, state: str, blocked: str | None = None, next_in_line: 
     if state == "running":
         word = f"{word}, started {shown_time(run.started_at)}"
     elif state in ("done", "skipped", "replaced"):
-        word = f"{word}, {shown_time(last_time(run))}"
+        # A failed run that's skipped or replaced keeps the time it failed
+        word = f"{word}, {'failed ' if run.failure else ''}{shown_time(last_time(run))}"
     lines = why_stopped(run)
     if blocked:
         lines += (blocked if state == "held" else f"Held: {blocked}",)
@@ -243,7 +248,9 @@ def _details(settings: Settings, queue: Queue, number: int) -> dict:
         output, cut = _end_of_output(settings, run)
     except QueueError as err:
         missing = str(err)
-        if run.log_file is None and run.status in ("waiting", "ready"):
+        if run.status == "running":  # The queue names the log just before the playbook creates it
+            missing = "No output yet."
+        elif run.log_file is None and run.status in ("waiting", "ready"):
             missing = "This run hasn't started, so it has no output."
     return {
         "run": run,
@@ -260,9 +267,9 @@ def _end_of_output(settings: Settings, run: QueuedRun) -> tuple[list[str], bool]
     """The last lines of a run's output, and whether earlier ones are left out."""
     with open_output(settings, run) as file:
         size = file.seek(0, os.SEEK_END)
-        file.seek(max(0, size - SHOWN))
-        data = file.read(SHOWN)  # A running playbook can add more while it's read
+        file.seek(max(0, size - SHOWN - 1))  # One byte more shows whether a line starts at the cut
+        data = file.read(SHOWN + 1)  # A running playbook can add more while it's read
     cut = size > SHOWN
     if cut:  # Start at a whole line, unless one line is all there is
-        data = data.partition(b"\n")[2] or data
+        data = data.partition(b"\n")[2] or data[1:]
     return list(output_lines(io.BytesIO(data), "utf-8")), cut

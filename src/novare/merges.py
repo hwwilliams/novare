@@ -83,7 +83,7 @@ def _why(output: str, address: str) -> str:
 
 
 def shown_address(address: str) -> str:
-    """The repo's address without a login or a token."""
+    """The repo's address as a fetch error shows it, with no password or token."""
     return _why(address, address)
 
 
