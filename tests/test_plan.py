@@ -182,6 +182,49 @@ def test_compose_fallback_sees_services_swap_images(plan, unloadable):
     )
 
 
+DB = "  db:\n    image: postgres:{}\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (  # A space before the colon
+            f"services:\n  primary:\n{RESET}    image: postgres:16\n  standby:\n    image: postgres:17\n",
+            f"services:\n  primary :\n{RESET}    image: postgres:17\n  standby :\n    image: postgres:16\n",
+        ),
+        (  # A service of the same name in another block, which moves below
+            f"x-examples:\n{DB.format(17)}services:\n{DB.format(16)}{RESET}",
+            f"services:\n{DB.format(17)}{RESET}x-examples:\n{DB.format(16)}",
+        ),
+    ],
+)
+def test_compose_fallback_tells_apart_services_with_alike_names(plan, old, new):
+    [run] = plan({COMPOSE: new}, {COMPOSE: old})
+    assert [(step.old, step.new) for step in run.steps] == [
+        ("postgres:16", "postgres:17"),
+        ("postgres:17", "postgres:16"),
+    ]
+    assert run.policy == "ask"
+
+
+WEB_SERVICE = f"  web:\n{RESET}    image: example.com/web:1.2\n"
+WORKER_SERVICE = "  worker:\n    image: example.com/worker:1.2\n"
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "services:\n" + WEB_SERVICE.replace("1.2", "1.3") + WORKER_SERVICE,
+        "services:\n" + WORKER_SERVICE + WEB_SERVICE,
+        "services:\n" + WEB_SERVICE + "{% if true %}\n" + WORKER_SERVICE.replace("1.2", "1.3") + "{% endif %}\n",
+    ],
+    ids=["minor bump", "reordered", "wrapped in if"],
+)
+def test_compose_fallback_stays_automatic_for_harmless_edits(plan, new):
+    [run] = plan({COMPOSE: new}, {COMPOSE: "services:\n" + WEB_SERVICE + WORKER_SERVICE})
+    assert run.policy == "auto"
+
+
 @pytest.mark.parametrize("unloadable", [RESET, CONDITION])
 def test_compose_fallback_minor_bumps_and_other_role_files_stay_automatic(plan, unloadable):
     template = f"services:\n  web:\n{unloadable}    image: example.com/web:1.2\n"

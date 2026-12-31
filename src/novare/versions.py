@@ -100,16 +100,20 @@ def _step(name: str, old: str, new: str, *, image=False, database=False, removed
 
 
 def _by_service(content: str, found: list[re.Match]) -> dict[tuple, str]:
-    """Each image line's value, placed by the nearest less-indented key above it, such as its service."""
+    """Each image line's value, placed by the chain of less-indented keys above it, such as its service."""
     keys = list(KEY_LINE.finditer(content))
     images, seen = {}, Counter()
     for match in found:
         at = content.index("image", match.start())
         column = at - content.rfind("\n", 0, at) - 1
-        above = (key[2] for key in reversed(keys) if key.start() < at and len(key[1]) < column)
-        service = next(above, "").strip("'\"")
-        images[service, seen[service]] = match[2].strip()
-        seen[service] += 1
+        above = []
+        for key in reversed(keys):
+            if key.start() < at and len(key[1]) < column:
+                above.append(key[2].strip(" '\""))
+                column = len(key[1])
+        place = tuple(above)
+        images[place, seen[place]] = match[2].strip()
+        seen[place] += 1
     return images
 
 
