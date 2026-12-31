@@ -26,10 +26,15 @@ WIKI2_VARS = f"inventory/host_vars/{WIKI2}.yml"
 DNS_VARS = f"inventory/host_vars/{DNS}.yml"
 DNS2_VARS = f"inventory/host_vars/{DNS2}.yml"
 DNS_BOOK = "playbooks/dns.yml"
+WIKI_BOOK = "playbooks/wiki.yml"
+WIKI_VERSION = "roles/wiki/defaults/main.yml"
+WIKI3 = "wiki-03.example.com"
 SERIAL_WIKI = "- {hosts: wiki, serial: 1, roles: [wiki]}"
 POLICY = "inventory/group_vars/all.yml"
 NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
+NO_WIKI = {HOSTS: FILES[HOSTS].replace(f"{WIKI}: , {WIKI2}: ", "")}
+NO_WIKI_BOOK = {WIKI_BOOK: None}
 
 
 @pytest.fixture
@@ -534,6 +539,56 @@ def test_a_queued_fix_for_a_removed_host_asks_again(repo, settings, queue, merge
     assert kept.id in started
 
 
+@pytest.mark.parametrize(
+    ("left", "back"),
+    [
+        pytest.param(NO_WIKI_BOOK, [[WIKI_BOOK]], id="playbook"),
+        pytest.param(NO_WIKI, [[HOSTS]], id="host"),
+        pytest.param(NO_WIKI | NO_WIKI_BOOK, [[HOSTS], [WIKI_BOOK]], id="host, then playbook"),
+    ],
+)
+def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, merge, left, back):
+    first = merge({WIKI_VERSION: "wiki_version: 1.0.0"})
+    merge({WIKI_VERSION: "wiki_version: 2.0.0"})
+    [waiting] = runs(queue)
+    assert waiting.status == "waiting"
+
+    merge(left)
+    merge({"README.md": "An unrelated change"})
+    assert not runs(queue)  # So nobody can approve a change that may be reverted meanwhile
+    for paths in back:
+        merge({path: FILES[path] for path in paths})
+    [run] = runs(queue)
+    assert (run.hosts, run.base) == ((WIKI, WIKI2), first)
+    assert (run.status, run.reasons) == ("waiting", waiting.reasons)
+
+
+def test_a_new_host_keeps_where_its_change_started_when_it_leaves_and_comes_back(queue, merge):
+    added = {HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , {WIKI3}: ")}
+    first = merge({})
+    merge({**added, "requirements.yml": FILES["requirements.yml"].replace("1.0.0", "2.0.0")})
+    merge({HOSTS: FILES[HOSTS]})
+    merge(added)
+    [run] = [run for run in runs(queue) if WIKI3 in run.hosts]
+    assert (run.base, run.status) == (first, "waiting")
+
+
+@pytest.mark.parametrize("at_once", [False, True])
+def test_a_rewrite_still_asks_after_its_playbook_is_removed(repo, settings, queue, merge, at_once):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten", **(LEFT_REPO["playbook"] if at_once else {})})
+    save(first)
+    assert check_merges(settings, queue)
+    if not at_once:
+        merge(LEFT_REPO["playbook"])
+    merge({DNS_BOOK: FILES[DNS_BOOK]})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert run.status == "waiting"
+    assert REWRITTEN in run.reasons
+
+
 @pytest.mark.parametrize("removed", ["host", "playbook"])
 def test_a_failed_host_that_comes_back_gets_a_new_run(queue, merge, removed):
     merge({})
@@ -547,9 +602,14 @@ def test_a_failed_host_that_comes_back_gets_a_new_run(queue, merge, removed):
     assert (new.commit, new.follows, new.status) == (newest, failed.id, "ready")
 
 
-def test_removing_a_critical_failed_host_still_stops_every_run(queue, merge):
+@pytest.mark.parametrize("skipped", [False, True])
+def test_removing_a_critical_failed_host_still_stops_every_run(queue, merge, skipped):
     merge({DNS_VARS: "value: first\nnovare_critical: true"})
     merge({DNS_VARS: "value: second\nnovare_critical: true"})
+    if skipped:  # The next run then includes the skipped change
+        queue.skip(runs(queue)[0].id)
+        merge({DNS_VARS: "value: third\nnovare_critical: true"})
+        queue.approve(runs(queue)[0].id, "me")
     failed = queue.finish(queue.start_next().id, 1)
     assert failed.critical
 

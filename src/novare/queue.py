@@ -272,12 +272,11 @@ def _save_plan(db: sqlite3.Connection, commit: str) -> None:
 
 
 def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
-    """Keep the starting commit of a new host's pending or skipped change."""
+    """Keep the starting commit of a change that a new host never got."""
     return dict(
         db.execute(
             """SELECT host.value, runs.base FROM runs, json_each(runs.hosts) AS host
-               WHERE runs.status IN ('waiting', 'ready', 'running', 'failed', 'skipped')
-               AND NOT EXISTS (SELECT 1 FROM deployed WHERE deployed.host = host.value)
+               WHERE NOT EXISTS (SELECT 1 FROM deployed WHERE deployed.host = host.value)
                ORDER BY runs.id"""
         )
     )
@@ -337,12 +336,16 @@ class Queue:
         notes: Iterable[UntiedChange] = (),
         critical_hosts: Collection[str] = (),
         unchanged_hosts: Iterable[str] = (),
+        held_hosts: Collection[str] = (),
+        behind_hosts: Collection[str] = (),
         revision: int | None = None,
         ask_kept: str | None = None,
         left_hosts: Collection[str] = (),
     ) -> bool:
         """Save a new branch tip and replace the runs for the affected hosts.
 
+        An unchanged host leaves its queued run and counts as deployed at the commit. One in
+        held_hosts does neither. One in behind_hosts leaves its run but keeps its deployed commit.
         With ask_kept, a queued run for a host that gets no new run asks again, for that reason.
         A queued run for a host in left_hosts, which this merge takes from every playbook, asks too.
         """
@@ -363,7 +366,7 @@ class Queue:
                 failures[host].add(failed_id)
             unchanged = set(unchanged_hosts)
             missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
-            unchanged -= incoming | failures.keys()
+            unchanged -= incoming | failures.keys() | set(held_hosts)
             taken = incoming | unchanged  # open runs lose these hosts to this merge
             for row in _open(db):
                 old = _run(row)
@@ -415,7 +418,7 @@ class Queue:
                 )
                 _save(db, _follow(db, planned, links))
 
-            db.executemany(DEPLOYED, ((host, commit) for host in unchanged))
+            db.executemany(DEPLOYED, ((host, commit) for host in unchanged - set(behind_hosts)))
             _save_plan(db, commit)
             return True
 
