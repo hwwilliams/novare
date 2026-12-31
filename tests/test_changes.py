@@ -942,12 +942,6 @@ def test_a_host_that_had_no_playbook_has_no_connection_keyword_to_change(plan):
     assert (run.hosts, run.reasons) == ({"web-03.example.com"}, set())
 
 
-def test_a_connection_keyword_plans_no_run_by_itself(plan):
-    baseline = {BOOK: _book(TEMPLATED), "inventory/group_vars/worker.yml": "deploy_user: a"}
-    result = plan({"inventory/group_vars/worker.yml": "deploy_user: b"}, baseline)
-    assert not result.playbooks
-
-
 @pytest.mark.parametrize("joins", [True, False])
 def test_a_move_can_change_a_connection_that_a_play_keyword_sets(plan, joins):
     keyword = """remote_user: "{{ 'a' if 'special' in group_names else 'b' }}", """
@@ -972,3 +966,105 @@ def test_a_new_order_of_hosts_can_change_a_connection_keyword(plan):
     baseline = {SOURCE: old, BOOK: _book(keyword), DEFAULTS: "jump: \"{{ groups['jump'] | first }}\""}
     [run] = plan({SOURCE: new, TASKS: "[]"}, baseline).playbooks
     assert run.reasons == {FAR}
+    assert not plan({SOURCE: new}, baseline).playbooks
+
+
+META = "roles/web/meta/main.yml"
+OTHER_META = "roles/other/meta/main.yml"
+ROOT_WEB = "- {hosts: web, roles: [{role: web, remote_user: root}, other]}"
+ROOT_OTHER = "- {hosts: web, roles: [web, {role: other, remote_user: root}]}"
+MORE_ROLES = {f"roles/{role}/tasks/main.yml": "[]" for role in ("login", "other")}
+
+
+def _tasks_of_web(*tasks):
+    return f"- {{hosts: web, pre_tasks: [{', '.join(tasks)}]}}"
+
+
+def _include(extra="", task=""):
+    return _tasks_of_web(f"{{include_role: {{name: web{extra}}}{task}}}")
+
+
+FILLED = "dependencies: [{{role: login, remote_user: '{{{{ login_name }}}}', {}}}]"
+
+
+def _calls(one, two):
+    call = "{{import_role: {{name: web, tasks_from: {}}}, remote_user: {}}}"
+    return _tasks_of_web(call.format("one", one), call.format("two", two))
+
+
+@pytest.mark.parametrize(
+    ("changes", "baseline"),
+    [
+        (
+            {META: "dependencies: []", OTHER_META: "dependencies: [login]"},
+            {BOOK: ROOT_WEB, META: "dependencies: [login]"},
+        ),
+        (
+            {META: "dependencies: [{role: login, remote_user: root}]"},
+            {BOOK: ROOT_OTHER, META: "dependencies: [login]"},
+        ),
+        (
+            {TASKS: "- import_role: {name: login}\n  remote_user: root"},
+            {TASKS: "- import_role: {name: login}"},
+        ),
+        ({BOOK: _include(", apply: {remote_user: root}")}, {BOOK: _include()}),
+        ({BOOK: _include(task=", args: {apply: {port: 2222}}")}, {BOOK: _include()}),
+        (
+            {GROUP: "deploy_user: b"},
+            {BOOK: _include(", apply: {remote_user: '{{ deploy_user }}'}"), GROUP: "deploy_user: a"},
+        ),
+        (
+            {META: "dependencies: [{role: login, remote_user: root, user: app}]"},
+            {META: "dependencies: [{role: login, remote_user: a, user: app}]"},
+        ),
+        ({BOOK: _calls("app", "root")}, {BOOK: _calls("root", "app")}),
+        (
+            {META: FILLED.format("login_name: root")},
+            {META: FILLED.format("login_name: a")},
+        ),
+        (
+            {META: FILLED.format("vars: {login_name: root}")},
+            {META: FILLED.format("vars: {login_name: a}")},
+        ),
+    ],
+    ids=[
+        "dependency moves to another parent",
+        "dependency takes what another role uses",
+        "role task",
+        "apply",
+        "apply in args",
+        "apply reads a variable",
+        "beside a role parameter",
+        "two calls swap",
+        "dependency parameter",
+        "dependency vars",
+    ],
+)
+def test_a_role_that_runs_with_other_keywords_is_unsure(plan, changes, baseline):
+    [run] = plan(changes, {**MORE_ROLES, **baseline}).playbooks
+    assert run.reasons == ASKS
+
+
+@pytest.mark.parametrize(
+    ("changes", "baseline"),
+    [
+        (
+            {META: "dependencies: [{role: login, user: web}]"},
+            {META: "dependencies: [{role: login, user: www}]"},
+        ),
+        ({META: "dependencies: [login]"}, {BOOK: ROOT_WEB}),
+        (
+            {BOOK: _tasks_of_web("{remote_user: b, block: [{import_role: {name: web}, remote_user: app}]}")},
+            {BOOK: _tasks_of_web("{remote_user: a, block: [{import_role: {name: web}, remote_user: app}]}")},
+        ),
+    ],
+    ids=["a parameter named user", "a new dependency keeps them", "a block that every call overrides"],
+)
+def test_a_role_that_keeps_its_keywords_is_sure(plan, changes, baseline):
+    [run] = plan(changes, {**MORE_ROLES, **baseline}).playbooks
+    assert run.reasons == set()
+
+
+def test_an_older_commit_with_a_broken_role_name_can_be_planned(plan):
+    [run] = plan({BOOK: _book()}, {BOOK: "- {hosts: web, roles: [{role: [web]}]}"}).playbooks
+    assert run.hosts == {WEB, PEER}
