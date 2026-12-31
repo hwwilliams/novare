@@ -195,15 +195,6 @@ def test_a_folder_that_hides_or_shows_a_variables_file_is_unsure(plan, kept, fol
     assert run.reasons == {reason}
 
 
-def test_a_hidden_variables_file_keeps_the_other_reasons(plan):
-    folder = "inventory/group_vars/web/main.yml"
-    [run] = plan({folder: "ansible_user: example"}, {GROUP: "web_port: 80"}).playbooks
-    assert run.reasons == {
-        f"Ansible now skips {GROUP}, which is still there.",
-        "An Ansible setting changed.",
-    }
-
-
 def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):
     path = "inventory/group_vars/nobody.yml"
     result = plan({path: "a: 1 # Changed"}, {path: "a: 1"})
@@ -291,18 +282,29 @@ def test_a_template_marked_unsafe_is_a_change(plan):
 
 
 @pytest.mark.parametrize(
-    ("changes", "baseline"),
+    "baseline",
     [
-        (
-            {SOURCE: INVENTORY.replace(f"{PEER}: ", f"{PEER}: , web-03.example.com: ")},
-            {GROUP: "ansible_host: 192.0.2.1"},
-        ),
-        ({GROUP: "port: 81\nansible_port: '{{ port }}'"}, {GROUP: "port: 80\nansible_port: '{{ port }}'"}),
+        {GROUP: "port: 80\nansible_port: '{{ port }}'"},
+        {GROUP: "port: 80", HOST: "ansible_port: '{{ hop }}'\nhop: '{{ port }}'"},
     ],
+    ids=["beside it", "through another host variable"],
 )
-def test_changes_that_can_alter_the_connection_are_unsure(plan, changes, baseline):
-    [run] = plan(changes, baseline).playbooks
-    assert run.reasons == {"An Ansible setting changed."}
+def test_a_value_that_an_ansible_setting_uses_reaches_every_host_in_the_group(plan, baseline):
+    changed = baseline[GROUP].replace("80", "81")
+    result = plan({GROUP: changed}, baseline)
+    [run] = result.playbooks
+    assert (run.hosts, run.reasons, result.untied) == ({WEB, PEER}, set(), ())
+
+
+def test_an_ansible_setting_that_is_removed_reaches_every_host_in_the_group(plan):
+    [run] = plan({GROUP: "{}"}, {GROUP: "ansible_user: example"}).playbooks
+    assert run.hosts == {WEB, PEER}
+
+
+def test_a_group_of_one_host_is_not_another_host_to_itself(plan):
+    reads = '- debug: {msg: "{{ hostvars[inventory_hostname] }}"}'
+    result = plan({"inventory/group_vars/worker.yml": "unused: 1"}, {"roles/worker/tasks/main.yml": reads})
+    assert not result.playbooks
 
 
 def test_a_task_file_can_have_any_name(plan):
@@ -371,10 +373,9 @@ def test_policy_and_inventory_formatting_changes_do_not_deploy(plan, path, old, 
 
 
 @pytest.mark.parametrize(("path", "hosts"), [(GROUP, {WEB, PEER}), (HOST, {WEB})])
-def test_ansible_settings_are_unsure_for_every_host_in_scope(plan, path, hosts):
+def test_ansible_settings_reach_every_host_in_scope(plan, path, hosts):
     [run] = plan({path: "ansible_user: example"}).playbooks
-    assert run.hosts == hosts
-    assert run.reasons == {"An Ansible setting changed."}
+    assert (run.hosts, run.reasons) == (hosts, set())
 
 
 @pytest.mark.parametrize(("path", "hosts", "unsure"), [(GROUP, {WEB, PEER}, True), (HOST, {WEB}, False)])
@@ -406,7 +407,7 @@ def test_inventory_source_settings_can_apply_to_hosts_from_another_source(plan):
     source = "inventory/extra.yml"
     [run] = plan({source: "web: {vars: {ansible_user: example}}"}).playbooks
     assert (run.playbook, run.hosts, run.paths) == (BOOK, {WEB, PEER}, {source})
-    assert run.reasons == {"An Ansible setting changed."}
+    assert run.reasons == set()
 
 
 def test_each_inventory_source_keeps_its_own_causes(plan):
@@ -494,327 +495,10 @@ def test_openers_before_one_closer_are_not_copied_once_each():
     assert sum(map(len, find_expressions(text))) < 2 * len(text)
 
 
-SPECIAL = "inventory/group_vars/special.yml"
-ALL = "inventory/group_vars/all.yml"
-ASKS = {"An Ansible setting changed."}
-JOINED = f"{INVENTORY}\nspecial: {{hosts: {{{WEB}: }}}}"
-
-
-@pytest.mark.parametrize("joins", [True, False])
-@pytest.mark.parametrize(
-    "files",
-    [
-        {SPECIAL: "ansible_port: 2222"},
-        {SPECIAL: VAULT + "61"},
-        {ALL: "ansible_port: '{{ 2222 if \"special\" in group_names else 22 }}'"},
-        {ALL: "ansible_host: \"{{ groups['special'] | default(['a']) | first }}\""},
-        {ALL: "ansible_user: '{{ ansible_play_name }}'"},
-        {ALL: '''ansible_port: "{{ query('inventory_hostnames', 'special') | length }}"'''},
-        {ALL: "ansible_user: '{{ login_user }}'", "roles/web/defaults/main.yml": "login_user: example"},
-        {ALL: "ansible_user: '{{ ansible_login }}'", "roles/web/defaults/main.yml": "ansible_login: a"},
-        {ALL: "ansible_user: example", "roles/web/vars/main.yml": "ansible_user: other"},
-        {ALL: "ansible_user: '{{ external_login }}'", BOOK: "- {hosts: web, roles: [web, example.external]}"},
-        # `special` replaces what the encrypted file may set
-        {f"{ALL[:-4]}/vault.yml": VAULT + "61", SPECIAL: "ansible_user: example"},
-    ],
-    ids=[
-        "group file",
-        "encrypted group file",
-        "group_names",
-        "groups",
-        "play name",
-        "inventory lookup",
-        "role default",
-        "role default named ansible_",
-        "role vars",
-        "installed role",
-        "over an encrypted file",
-    ],
-)
-def test_joining_or_leaving_a_group_can_change_the_connection(plan, files, joins):
-    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
-    [run] = plan({SOURCE: new}, {**files, SOURCE: old}).playbooks
-    assert (run.hosts, run.reasons) == ({WEB}, ASKS)
-
-
-@pytest.mark.parametrize("joins", [True, False])
-@pytest.mark.parametrize(
-    "files",
-    [
-        {ALL: "ansible_user: '{{ login }}'\nlogin: example", SPECIAL: "ansible_user: '{{ login }}'"},
-        {f"{ALL[:-4]}/vault.yml": VAULT + "61", SPECIAL: "web_port: 81"},
-    ],
-    ids=["same value", "beside an encrypted file"],
-)
-def test_a_move_that_keeps_the_connection_settings_is_sure(plan, files, joins):
-    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
-    [run] = plan({SOURCE: new}, {**files, SOURCE: old}).playbooks
-    assert (run.hosts, run.reasons) == ({WEB}, set())
-
-
-@pytest.mark.parametrize(("port", "reasons"), [("ansible_port: 2222", ASKS), ("web_port: 81", set())])
-def test_a_group_priority_asks_when_it_changes_the_connection(plan, port, reasons):
-    extra = "inventory/extra.yml"
-    baseline = {
-        SOURCE: JOINED,
-        SPECIAL: port,
-        GROUP: port.replace("2222", "22").replace("81", "80"),
-        extra: "special: {vars: {ansible_group_priority: 1}}",
-    }
-    # `special` sorts before `web`, so it wins only with a higher priority
-    [run] = plan({extra: "special: {vars: {ansible_group_priority: 2}}"}, baseline).playbooks
-    assert run.reasons == reasons
-
-
-def test_a_priority_can_let_an_encrypted_file_win(plan):
-    extra = "inventory/extra.yml"
-    baseline = {
-        SOURCE: JOINED,
-        SPECIAL: VAULT + "61",
-        GROUP: "ansible_port: 22",
-        extra: "special: {vars: {ansible_group_priority: 1}}",
-    }
-    [run] = plan({extra: "special: {vars: {ansible_group_priority: 2}}"}, baseline).playbooks
-    assert run.reasons == ASKS
-
-
-def test_a_play_for_localhost_outlives_its_inventory_entry(plan):
-    # Ansible connects to a localhost that isn't listed in its own way
-    listed = f"{INVENTORY}\nlocal: {{hosts: {{localhost: }}}}"
-    [run] = plan({SOURCE: INVENTORY}, {SOURCE: listed, BOOK: "- {hosts: localhost, roles: [web]}"}).playbooks
-    assert (run.hosts, run.reasons) == ({"localhost"}, ASKS)
-
-
-JUMP = f"{INVENTORY}\njump: {{hosts: {{jump-02.example.com: }}}}"
-JUMP_HOST = "inventory/host_vars/jump-02.example.com.yml"
-FAR = "A connection setting may read the inventory or another host."
-
-
-@pytest.mark.parametrize(
-    ("path", "old", "new"),
-    [(SOURCE, JUMP, JUMP.replace("jump-02", "jump-03")), (JUMP_HOST, "address: a", "address: b")],
-    ids=["inventory", "host variables"],
-)
-@pytest.mark.parametrize(
-    "files",
-    [
-        {GROUP: "ansible_host: \"{{ hostvars[groups['jump'] | first].address }}\""},
-        {
-            GROUP: "ansible_host: '{{ jump }}'",
-            "roles/web/defaults/main.yml": "jump: \"{{ groups['jump'] | first }}\"",
-        },
-        {"roles/web/defaults/main.yml": "ansible_host: \"{{ groups['jump'] | first }}\""},
-        {GROUP: '''ansible_host: "{{ query('inventory_hostnames', 'jump') | first }}"'''},
-        {GROUP: "ansible_host: \"{{ lookup('vars', 'jump_' ~ site) }}\""},
-    ],
-    ids=["groups", "through a role default", "role default", "inventory lookup", "name built at run time"],
-)
-def test_a_connection_setting_that_reads_another_host_is_unsure(plan, files, path, old, new):
-    baseline = {SOURCE: JUMP, **files, path: old}
-    [run] = plan({path: new, TASKS: "[]"}, baseline).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, {FAR})
-    assert run.paths == {path, TASKS}
-    # The other change alone still plans no run for the web hosts
-    assert BOOK not in {run.playbook for run in plan({path: new}, baseline).playbooks}
-
-
-def test_a_run_that_asks_about_its_connection_keeps_each_cause(plan):
-    baseline = {SOURCE: JUMP, GROUP: "ansible_host: \"{{ groups['jump'] | first }}\""}
-    [run] = plan(
-        {SOURCE: JUMP.replace("jump-02", "jump-03"), HOST: "ansible_user: deploy"}, baseline
-    ).playbooks
-    assert {path for host, path, _ in run.impacts if host == WEB} == {SOURCE, HOST}
-
-
-def test_a_new_order_of_hosts_can_change_a_connection(plan):
-    first, second = "jump-01.example.com: ", "jump-02.example.com: "
-    old, new = (f"{INVENTORY}\njump: {{hosts: {{{a}, {b}}}}}" for a, b in ((first, second), (second, first)))
-    baseline = {SOURCE: old, GROUP: "ansible_host: \"{{ groups['jump'] | first }}\""}
-    [run] = plan({SOURCE: new, TASKS: "[]"}, baseline).playbooks
-    assert (run.reasons, run.paths) == ({FAR}, {SOURCE, TASKS})
-    assert not plan({SOURCE: new}, baseline).playbooks
-
-
-def test_a_variable_named_like_a_lookup_is_not_read_by_it(plan):
-    baseline = {
-        BOOK: "- {hosts: web, roles: [web, example.external]}",
-        TASKS: """- debug: {msg: "{{ query('inventory_hostnames', 'web') }}"}""",
-    }
-    [run] = plan({GROUP: "inventory_hostnames: 1"}, baseline).playbooks
-    assert run.reasons == {"An installed role might use inventory_hostnames."}
-
-
-DEFAULTS = "roles/web/defaults/main.yml"
-ROLE_VARS = "roles/web/vars/main.yml"
-
-
-@pytest.mark.parametrize(
-    ("path", "old", "new"),
-    [
-        (HOST, "jump_address: a", "jump_address: b"),
-        (GROUP, "jump_address: a", "jump_address: b"),
-        ("inventory/extra.yml", "web: {vars: {jump_address: a}}", "web: {vars: {jump_address: b}}"),
-    ],
-    ids=["host variables", "group variables", "inventory"],
-)
-@pytest.mark.parametrize("role_file", [DEFAULTS, ROLE_VARS])
-def test_a_role_connection_setting_that_reads_a_changed_variable_is_unsure(plan, role_file, path, old, new):
-    baseline = {role_file: "ansible_host: '{{ jump_address }}'", path: old}
-    [run] = plan({path: new, TASKS: "[]"}, baseline).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, ASKS)
-
-
-def test_a_role_connection_setting_plans_no_run_by_itself(plan):
-    baseline = {DEFAULTS: "ansible_host: '{{ jump_address }}'", GROUP: "jump_address: a"}
-    assert not plan({GROUP: "jump_address: b"}, baseline).playbooks
-
-
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ("ansible_host: 192.0.2.1", "ansible_host: 192.0.2.2"),
-        ("ansible_host: 192.0.2.1", "unused: 1"),
-        ("ansible_host: 192.0.2.1", None),
-        ("ansible_host: '{{ jump }}'\njump: a", "ansible_host: '{{ jump }}'\njump: b"),
-    ],
-    ids=["changed", "removed", "file removed", "what it reads"],
-)
-@pytest.mark.parametrize("role_file", [DEFAULTS, ROLE_VARS])
-def test_a_change_to_a_roles_connection_setting_is_unsure(plan, role_file, old, new):
-    [run] = plan({role_file: new}, {role_file: old}).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, ASKS)
-
-
-@pytest.mark.parametrize("path", [HOST, SPECIAL], ids=["host variables", "group of one"])
-@pytest.mark.parametrize(
-    "files",
-    [
-        {GROUP: 'ansible_host: "{{ hostvars[inventory_hostname].address }}"'},
-        {GROUP: """ansible_host: "{{ hostvars[inventory_hostname]['address'] }}\""""},
-        {GROUP: """ansible_host: "{{ lookup('vars', 'address') }}\""""},
-        {GROUP: 'ansible_host: "{{ vars.address }}"'},
-        {GROUP: "ansible_host: '{{ own.address }}'\nown: '{{ hostvars[inventory_hostname] }}'"},
-        {DEFAULTS: 'ansible_host: "{{ hostvars[inventory_hostname].address }}"'},
-    ],
-    ids=["dotted", "quoted", "vars lookup", "vars", "through a variable", "role default"],
-)
-def test_a_connection_setting_that_reads_its_own_host_indirectly_is_unsure(plan, files, path):
-    baseline = {SOURCE: JOINED, **files, path: "address: a"}
-    [run] = plan({path: "address: b", TASKS: "[]"}, baseline).playbooks
-    # The other web host already asks, so only the changed host's own reasons count
-    assert {reason for host, _, reason in run.impacts if host == WEB and reason} == ASKS
-
-
-def test_another_host_variable_does_not_ask_about_an_indirect_connection(plan):
-    baseline = {GROUP: 'ansible_host: "{{ hostvars[inventory_hostname].address }}"', HOST: "web_port: 80"}
-    [run] = plan({HOST: "web_port: 81"}, baseline).playbooks
-    assert run.reasons == set()
-
-
-@pytest.mark.parametrize("joins", [True, False])
-def test_a_move_can_change_a_connection_that_a_role_sets(plan, joins):
-    baseline = {DEFAULTS: """ansible_port: "{{ 2222 if 'special' in group_names else 22 }}\""""}
-    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
-    [run] = plan({SOURCE: new}, {**baseline, SOURCE: old}).playbooks
-    assert (run.hosts, run.reasons) == ({WEB}, ASKS)
-
-
-LOGIN = "roles/login/defaults/main.yml"
-
-
-@pytest.mark.parametrize(
-    ("changes", "baseline"),
-    [
-        ({BOOK: "- {hosts: web, roles: [web, login]}"}, {}),
-        ({BOOK: "- {hosts: web, roles: [web]}"}, {BOOK: "- {hosts: web, roles: [web, login]}"}),
-        ({"roles/web/meta/main.yml": "dependencies: [login]"}, {}),
-        (
-            {BOOK: "- {hosts: web, roles: [web]}", LOGIN: None},
-            {BOOK: "- {hosts: web, roles: [web, login]}"},
-        ),
-    ],
-    ids=["added", "removed", "brought in by another", "deleted"],
-)
-def test_a_role_that_comes_or_goes_with_a_connection_setting_is_unsure(plan, changes, baseline):
-    [run] = plan(changes, {LOGIN: "ansible_user: deploy", **baseline}).playbooks
-    assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB, PEER}, ASKS)
-
-
-@pytest.mark.parametrize(
-    "baseline",
-    [
-        {LOGIN: "web_login: deploy"},
-        {
-            LOGIN: "ansible_user: deploy",
-            BOOK: "- {hosts: web, roles: [web, login]}",
-            OTHER: "[{hosts: worker}]",
-        },
-    ],
-    ids=["no connection setting", "the role stays"],
-)
-def test_a_playbook_change_that_keeps_the_connection_is_sure(plan, baseline):
-    [run] = plan({BOOK: "- {hosts: web, roles: [web, login], serial: 1}"}, baseline).playbooks
-    assert run.reasons == set()
-
-
-@pytest.mark.parametrize("joins", [True, False])
-def test_a_move_asks_when_an_installed_role_may_define_what_a_role_setting_uses(plan, joins):
-    baseline = {
-        DEFAULTS: "ansible_user: '{{ external_login }}'",
-        BOOK: "- {hosts: web, roles: [web, example.external]}",
-    }
-    old, new = (INVENTORY, JOINED) if joins else (JOINED, INVENTORY)
-    [run] = plan({SOURCE: new}, {**baseline, SOURCE: old}).playbooks
-    assert (run.hosts, run.reasons) == ({WEB}, ASKS)
-
-
-@pytest.mark.parametrize("changed", ["address_a", "address_b"])
-def test_each_file_of_a_role_folder_keeps_the_names_it_quotes(plan, changed):
-    baseline = {
-        "roles/web/vars/os/a.yml": """ansible_host: "{{ vars['address_a'] }}\"""",
-        "roles/web/vars/os/b.yml": """ansible_host: "{{ vars['address_b'] }}\"""",
-        HOST: f"{changed}: a",
-    }
-    [run] = plan({HOST: f"{changed}: b"}, baseline).playbooks
-    assert run.reasons == ASKS
-
-
-@pytest.mark.parametrize(
-    "lookup", ["hostvars[inventory_hostname][address_key]", "lookup('vars', address_key)"]
-)
-def test_a_name_that_another_variable_holds_is_followed(plan, lookup):
-    baseline = {
-        GROUP: f'ansible_host: "{{{{ {lookup} }}}}"\naddress_key: address',
-        HOST: "address: a",
-    }
-    [run] = plan({HOST: "address: b", TASKS: "[]"}, baseline).playbooks
-    assert {reason for host, _, reason in run.impacts if host == WEB and reason} == ASKS
-
-
-@pytest.mark.parametrize("path", [DEFAULTS, HOST])
-def test_a_roles_connection_setting_leaves_the_hosts_of_other_plays_alone(plan, path):
-    plays = "- {hosts: web, roles: [web]}\n- {hosts: worker, roles: [worker]}"
-    baseline = {
-        BOOK: plays,
-        OTHER: "- {hosts: nobody}",
-        DEFAULTS: "ansible_user: '{{ login }}'",
-        "roles/worker/tasks/main.yml": '- debug: {msg: "{{ login }}"}',
-        "inventory/group_vars/all.yml": "login: a",
-    }
-    changed = (
-        {DEFAULTS: "ansible_user: other"}
-        if path == DEFAULTS
-        else {f"inventory/host_vars/{WORKER}.yml": "login: b"}
-    )
-    [run] = plan({**changed, "roles/worker/tasks/main.yml": "- debug:"}, baseline).playbooks
-    assert {reason for host, _, reason in run.impacts if host == WORKER and reason} == set()
-
-
-def test_a_variable_that_only_a_connection_setting_uses_is_reported_as_that(plan):
-    result = plan(
-        {GROUP: "jump_address: b", TASKS: "[]"},
-        {DEFAULTS: "ansible_host: '{{ jump_address }}'", GROUP: "jump_address: a"},
-    )
+def test_a_connection_setting_in_a_role_default_plans_no_run_by_itself(plan):
+    default = {"roles/web/defaults/main.yml": "ansible_host: '{{ jump_address }}'"}
+    result = plan({GROUP: "jump_address: b"}, {**default, GROUP: "jump_address: a"})
+    assert not result.playbooks
     assert [item.reason for item in result.untied] == [
-        "Only a connection setting uses jump_address, so it plans no run by itself."
+        "No task, template or play on the group's hosts uses jump_address."
     ]

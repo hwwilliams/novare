@@ -104,6 +104,12 @@ def test_policy_file_precedence(plan, when, auto):
     assert run.policy == ("auto" if auto else "ask")
 
 
+def test_a_value_written_on_a_host_in_the_inventory_beats_a_group_file(plan):
+    inventory = INVENTORY.replace(f"{WEB}: ,", f"{WEB}: {{novare_policy: ask}},")
+    [first, _] = plan({TASK: "- debug: {msg: changed}"}, {SOURCE: inventory, GROUP: "novare_policy: auto"})
+    assert (first.hosts, first.policy) == ((WEB,), "ask")
+
+
 def test_an_encrypted_file_does_not_make_a_host_ask(plan):
     [run] = plan(
         {TASK: "- debug: {msg: changed}"},
@@ -199,5 +205,7 @@ def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
 
 
 def test_change_analysis_reasons_cannot_be_lifted(plan):
-    [run] = plan({GROUP: "ansible_port: 2022\nnovare_allow: {all: [another host]}"})
-    assert run.reasons == ("An Ansible setting changed.",)
+    [run] = plan(
+        {TASK: '- include_role: {name: "{{ chosen }}"}'}, {GROUP: "novare_allow: {all: [another host]}"}
+    )
+    assert run.reasons == ("A role name can't be followed.",)
