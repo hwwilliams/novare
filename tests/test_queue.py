@@ -199,9 +199,13 @@ def test_retry_and_skip(queue):
     waiting, ready, other = (item.run for item in queue.snapshot().opened)
     with pytest.raises(QueueError, match="must be failed"):
         queue.retry(waiting.id)
+    revision = queue.snapshot().revision
     queue.approve(waiting.id, "operator")
+    assert queue.snapshot().revision == revision + 1  # So a merge planned meanwhile isn't saved
     queue.finish(queue.start_next().id, 1)
+    revision = queue.snapshot().revision
     retry = queue.retry(waiting.id)
+    assert queue.snapshot().revision == revision + 1
     assert (retry.status, retry.commit, retry.hosts, retry.follows, retry.approved_at) == (
         "ready",
         "first",
