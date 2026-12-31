@@ -6,13 +6,13 @@ The main commands:
 
 - `novare check` checks whether your repo follows the required layout.
 - `novare plan BEFORE [AFTER]` shows what changed between two Git revisions and which runs need approval. `AFTER` defaults to `HEAD`.
-- `novare serve SETTINGS` watches a branch and runs its playbooks, one at a time.
+- `novare serve` watches a branch and runs its playbooks, one at a time.
 
 The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. See [Control the queue](#control-the-queue).
 
 ## Run the service
 
-Give `novare serve` a settings file in TOML. Only `repo` and `data` are required. Relative paths start from the file's folder.
+Write a settings file in TOML. Only `repo` and `data` are required. Relative paths start from the file's folder. `novare serve` and the commands that control the queue read `novare.toml` in the current folder, or the file that `--settings` or the `NOVARE_SETTINGS` environment variable names. The commands Novare prints and sends leave `--settings` out, so set `NOVARE_SETTINGS` when your file is elsewhere.
 
 ```toml
 repo = "git@example.com:you/ansible.git"
@@ -46,19 +46,19 @@ A message that can't be sent is tried again at later checks. If a message goes o
 
 ## Control the queue
 
-Run these as the same user as `novare serve`, with the same settings file. They work while the service is running, and each run has a number.
+Run these as the same user as `novare serve`, with the same [settings file](#run-the-service). They work while the service is running, and each run has a number.
 
 | Command | What it does |
 |---|---|
-| `novare status SETTINGS` | Lists the runs that haven't finished, and why any of them waits |
-| `novare show SETTINGS RUN` | Shows one run's hosts, commit, reasons, version changes and changed files, and what else its merge changed that no run covers |
-| `novare log SETTINGS RUN` | Prints the output of a run |
-| `novare history SETTINGS` | Lists the last 20 runs, or as many as `--limit` says |
-| `novare approve SETTINGS RUN` | Lets a waiting run start. The approval covers that run's commit |
-| `novare retry SETTINGS RUN` | Runs a failed run again, at the same commit and without asking for approval |
-| `novare skip SETTINGS RUN` | Drops a run. A later merge that changes the same hosts includes its change, and asks first |
-| `novare pause SETTINGS` | Starts no more runs. A run in progress finishes |
-| `novare resume SETTINGS` | Lets runs start again |
+| `novare status` | Lists the runs that haven't finished, and why any of them waits |
+| `novare show RUN` | Shows one run's hosts, commit, reasons, version changes and changed files, and what else its merge changed that no run covers |
+| `novare log RUN` | Prints the output of a run |
+| `novare history` | Lists the last 20 runs, or as many as `--limit` says |
+| `novare approve RUN` | Lets a waiting run start. The approval covers that run's commit |
+| `novare retry RUN` | Runs a failed run again, at the same commit and without asking for approval |
+| `novare skip RUN` | Drops a run. A later merge that changes the same hosts includes its change, and asks first |
+| `novare pause` | Starts no more runs. A run in progress finishes |
+| `novare resume` | Lets runs start again |
 
 A failed run holds back only the runs that depend on it, except on a critical host, where it holds back every other run. Otherwise, a host you've repaired takes new changes again while another host of the same run is still broken. A change to it still waits if it touches a file that the failed run changed, or one that an unfinished fix for the broken host changes. To roll back a deploy, merge a Git revert. It goes through the same queue and approval rules. A revert of a failed run waits for your approval, even if you skipped that run.
 

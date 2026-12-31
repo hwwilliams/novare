@@ -37,6 +37,8 @@ roles/                  your own roles
 - a host name that starts with `!` or `&`, because a run for that host could reach other hosts
 - a name that starts or ends with a space, for a host that a playbook targets
 
+It also refuses a setting in an inventory file when YAML reads its name as a number, true, false or null, such as `80` or `on`.
+
 ## The four rules
 
 Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:
@@ -64,7 +66,7 @@ A role keeps its own templates and files. A file shared from outside the role hi
 
 ### 3. Everything in `playbooks/` can be deployed
 
-Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it.
+Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it. A playbook's file name has to be UTF-8.
 
 ### 4. Deploying and one-off jobs are kept apart
 
@@ -104,6 +106,8 @@ An inventory change needs approval when it changes the `ansible_*` settings a ho
 
 The `ansible_*` settings in your own roles' defaults and vars count too. A planned run needs approval when a merge changes one of them, or a variable that one of the host's `ansible_*` settings uses. It also needs approval when the host gains or loses a role that has such a setting or variable. A setting that reads `hostvars` or `vars` also uses the names it has in quotes or after a dot. For example, `lookup('vars', 'address')` uses `address`. Novare can't follow a name that's only put together while Ansible runs, such as `'address_' ~ site`. None of this adds a run.
 
+The `remote_user`, `port` and `connection` keywords count too: on a play (also as `user`), on a role entry or a meta dependency, and on a task that brings in a role, including its `apply`. A role that another one brings in runs with that one's keywords. A planned run needs approval when a merge changes what a host or one of its roles runs with, or a variable these keywords use. The inventory may override a keyword, and Novare asks all the same. None of this adds a run either. Novare doesn't follow `become` settings written as keywords, or keywords on a role's other tasks.
+
 Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
 
 ## Which hosts deploy by themselves
@@ -126,9 +130,9 @@ Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a fil
 
 An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role or playbook loses an image, or the versions can't be compared. A host also asks when `requirements.yml` points an installed role at another address, even if the version stays the same.
 
-Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables an image refers to, even through other variables. The plan prints a variable's value when its name ends in `_version`, `_tag` or `_image`, or an image names it. Such a value still shows as `<hidden>` if it's more than a version or part of an image, such as a list of settings written as text. For a variable that Novare reaches only through another one, the plan prints only a version with a dot, such as `1.4`. This keeps a password that sits beside an image out of the plan.
+Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables that an image, or a `_version` or `_tag` variable, refers to, even through other variables. It can't follow a name that's only put together while Ansible runs, such as `vars['release_' ~ site]`. The plan prints a variable's value when its name ends in `_version`, `_tag` or `_image`, or an image names it. Such a value still shows as `<hidden>` if it's more than a version or part of an image, such as a list of settings written as text. For a variable that Novare reaches only through another one, the plan prints only a version with a dot, such as `1.4`. This keeps a password that sits beside an image out of the plan.
 
-Novare can't follow every image. Examples are a loop's `item`, a whole container passed as one variable, a variable that `set_fact`, `register` or a task's `vars` sets, `${TAG}` in a compose file, and a Jinja block that goes on below its `image:` line. A host with such an image asks when a merge changes a variable that Novare doesn't compare as a version. It also asks when a merge changes a file that does more than set variables, such as a task or a template, or when two of its roles disagree on a variable. Novare can't tell which database such an image holds, though. So a minor database update through a variable such as `pg_version` runs without approval when the image that uses it sits in a list or a container kept in a variable.
+Novare can't follow every image. Examples are a loop's `item`, a whole container passed as one variable, a variable that `set_fact`, `register` or a task's `vars` sets, `${TAG}` in a compose file, and a Jinja block that goes on below its `image:` line. A host with such an image asks when a merge changes a variable that Novare doesn't compare as a version, or one it compares only because a `_version` or `_tag` variable uses it. It also asks when a merge changes a file that does more than set variables, such as a task or a template, or when two of its roles disagree on a variable. Novare can't tell which database such an image holds, though. So a minor database update through a variable such as `pg_version` runs without approval when the image that uses it sits in a list or a container kept in a variable.
 
 Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. The plan names an image without its tag, such as `example.com/web`. Put quotes around a name that holds `{{ }}`. Use `all` to lift a reason for every step on that host.
 
