@@ -548,7 +548,7 @@ def test_a_skipped_change_is_remembered_while_no_playbook_reaches_its_host(remot
         [run] = runs(queue)
         queue.skip(run.id)
 
-        book.unlink()
+        remove_dns(root, "playbook")
         tip = save(tip)
         check_merges(settings, queue)
         if then == "unrelated merge":
