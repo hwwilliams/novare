@@ -150,7 +150,7 @@ def _plan(
                 if change.hosts & hosts
             )
             for change in playbooks:
-                for host, path, _ in change.impacts:
+                for host, path in change.impacts:
                     if host in hosts:
                         paths[host].add(path)
             candidates.extend((run, base) for run in make_plan(before, repo, Changes(playbooks, ())))

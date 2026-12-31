@@ -31,8 +31,7 @@ class PlaybookChange:
     playbook: str
     hosts: frozenset[str]
     paths: frozenset[str]
-    reasons: frozenset[str]
-    impacts: frozenset[tuple[str, str, str]] = field(default=frozenset(), compare=False, repr=False)
+    impacts: frozenset[tuple[str, str]] = field(default=frozenset(), compare=False, repr=False)
 
 
 @dataclass(frozen=True, order=True)
@@ -66,7 +65,7 @@ class _Book:
     hosts: set[str]
     roles: set[str]
     reads: set[str]
-    doubts: tuple[str, ...]  # why its roles may do more than Novare can see
+    unsure: bool  # Novare can't follow all its roles, so they may bring in and use anything
 
 
 def find_changes(before: Repo, after: Repo, paths: Iterable[str]) -> Changes:
@@ -87,15 +86,9 @@ class _Changes:
         self.books = {}
         for path in after.playbook_paths():
             plays = after.plays(path)
-            roles, dynamic = with_roles(after, self.roles, plays)
-            doubts = ["A role name can't be followed."] if dynamic else []
-            if any(self.roles[role].unreadable for role in roles & self.roles.keys()):
-                doubts.append("A role can't be read.")
+            roles, unsure = with_roles(after, self.roles, plays)
             self.books[path] = _Book(
-                target_hosts(self.inventory, plays),
-                roles,
-                read_expressions(find_expressions(plays)),
-                tuple(doubts),
+                target_hosts(self.inventory, plays), roles, read_expressions(find_expressions(plays)), unsure
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
         self.aliases = {
@@ -140,9 +133,8 @@ class _Changes:
         runs = tuple(
             PlaybookChange(
                 name,
-                frozenset(host for host, _, _ in impacts),
-                frozenset(path for _, path, _ in impacts),
-                frozenset(reason for _, _, reason in impacts if reason),
+                frozenset(host for host, _ in impacts),
+                frozenset(path for _, path in impacts),
                 frozenset(impacts),
             )
             for name, impacts in sorted(self.reached.items())
@@ -150,9 +142,8 @@ class _Changes:
         left = frozenset().union(*self.old_targets.values()) - self.targets
         return Changes(runs, tuple(sorted(self.untied)), left)
 
-    def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
-        reasons += self.books[name].doubts
-        self.reached[name].update((host, path, reason) for host in hosts for reason in reasons or ("",))
+    def add(self, name: str, path: str, hosts: set[str]) -> None:
+        self.reached[name].update((host, path) for host in hosts)
 
     def note(self, path: str, reason: str) -> None:
         self.untied.add(UntiedChange(path, reason))
@@ -165,7 +156,7 @@ class _Changes:
     def role(self, path: str, role: str) -> None:
         found = False
         for name, book in self.books.items():
-            if book.hosts and (role in book.roles or book.doubts):
+            if book.hosts and (role in book.roles or book.unsure):
                 self.add(name, path, book.hosts)
                 found = True
         if not found:
@@ -215,7 +206,7 @@ class _Changes:
                 continue
             book = self.books[name]
             # An installed role, or a lookup of a name built at run time, may use any of them
-            unsure = book.doubts or "vars" in reads or book.roles - self.roles.keys()
+            unsure = book.unsure or "vars" in reads or book.roles - self.roles.keys()
             used = keys if unsure else keys & reads
             if used:
                 self.add(name, path, {host})
@@ -381,21 +372,22 @@ def _role_tasks(tasks: Any) -> Iterator[str | None]:
 
 
 def with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
-    """The roles these plays bring in, and whether there may be more that Novare can't name."""
+    """The roles these plays bring in, and whether Novare can't follow all of them."""
     names = [role_name(entry) for play in plays for entry in role_entries(play)]
     names += _role_tasks(plays)
     found = set()
-    dynamic = False
+    unsure = False
     while names:
         name = names.pop()
         plain = isinstance(name, str) and not re.search("[/{]", name)  # Not a path or a template
         if not plain or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role")):
-            dynamic = True
+            unsure = True
         elif name not in found:
             found.add(name)
             if name in roles:
                 names.extend(roles[name].includes)
-    return found, dynamic
+                unsure |= roles[name].unreadable
+    return found, unsure
 
 
 def find_expressions(value: Any, bare: bool = False) -> Iterator[str]:

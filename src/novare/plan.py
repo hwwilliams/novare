@@ -59,11 +59,17 @@ def _roles(repo: Repo) -> dict:
     return {role: read_role(repo, role) for role in sorted(repo.own_roles)}
 
 
+def _play_roles(repo, roles, play):
+    """The roles a play may bring in: all of your own when Novare can't follow them."""
+    found, unsure = with_roles(repo, roles, [play])
+    return set(roles) if unsure else found
+
+
 def _play_details(repo, roles, path):
     return [
         (
             target_hosts(repo.inventory, [play]),
-            with_roles(repo, roles, [play])[0],
+            _play_roles(repo, roles, play),
             [place["delegate_to"] for place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
@@ -91,11 +97,11 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             plays = [(names, targets) for hosts, names, targets, _ in details if host in hosts]
             used = set().union(*(names for names, _ in plays))
             errors, allow = policy(host)
-            reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}
+            reasons = errors
             if DELEGATED not in allow.get("all", []):
                 targets = [target for _, targets in plays for target in targets]
                 targets.extend(target for role in used & roles.keys() for target in roles[role].delegates)
-                reasons.update(_delegates(host, targets, policy))
+                reasons = errors | set(_delegates(host, targets, policy))  # The policy is cached
             groups[bool(reasons) and not serial].append((host, reasons))
         for batch in groups.values():
             hosts, reasons = zip(*batch, strict=True)
