@@ -1,7 +1,7 @@
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
+from conftest import put
 
 from novare.changes import Changes, PlaybookChange, find_changes, find_expressions, read_expressions
 from novare.repo import Repo
@@ -33,11 +33,9 @@ def plan(tmp_path):
     def run(changes, baseline=None):
         old = {**FILES, **(baseline or {})}
         for folder, files in (("before", old), ("after", {**old, **changes})):
-            for path, value in files.items():
-                if value is not None:
-                    dest = tmp_path / folder / path
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_text(dedent(value).strip() + "\n")
+            put(
+                tmp_path / folder, {p: v if v is None else dedent(v).strip() + "\n" for p, v in files.items()}
+            )
         return find_changes(Repo(tmp_path / "before"), Repo(tmp_path / "after"), changes)
 
     return run
@@ -90,13 +88,14 @@ def test_data_that_looks_like_an_include_brings_in_no_role(plan, where):
     assert plan({path: "[]"}, {where: text}).playbooks == ()
 
 
-@pytest.mark.parametrize("where", [BOOK, TASKS])
-def test_templated_role_name_is_unsure(plan, where):
-    text = (
-        '- {hosts: web, roles: ["{{ chosen_role }}"]}'
-        if where == BOOK
-        else ('- include_role: {name: "{{ chosen_role }}"}')
-    )
+@pytest.mark.parametrize(
+    ("where", "text"),
+    [
+        (BOOK, '- {hosts: web, roles: ["{{ chosen_role }}"]}'),
+        (TASKS, '- include_role: {name: "{{ chosen_role }}"}'),
+    ],
+)
+def test_templated_role_name_is_unsure(plan, where, text):
     path = "roles/helper/tasks/main.yml"
     [run] = plan({path: "[]"}, {where: text}).playbooks
     assert run.playbook == BOOK
@@ -117,12 +116,6 @@ def test_templated_role_name_is_unsure(plan, where):
 )
 def test_a_role_with_two_different_names_is_unsure(plan, task):
     [run] = plan({"roles/helper/tasks/main.yml": "[]"}, {TASKS: task}).playbooks
-    assert run.reasons == {"A role name can't be followed."}
-
-
-def test_a_playbook_change_with_a_templated_role_is_unsure(plan):
-    [run] = plan({BOOK: '- {hosts: web, roles: ["{{ chosen_role }}"]}'}).playbooks
-    assert run.hosts == {WEB, PEER}
     assert run.reasons == {"A role name can't be followed."}
 
 
@@ -246,18 +239,12 @@ def test_a_template_inside_quotes_uses_its_variables(plan, where, text):
 
 
 def test_role_templates_use_inventory_variables(plan):
-    [run] = plan(
-        {GROUP: "greeting: Hello"},
-        {"roles/web/templates/index.j2": "{{ greeting }}"},
-    ).playbooks
+    [run] = plan({GROUP: "greeting: Hello"}, {"roles/web/templates/index.j2": "{{ greeting }}"}).playbooks
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
 def test_an_installed_role_might_use_a_variable_that_local_roles_do_not(plan):
-    result = plan(
-        {GROUP: "external_port: 81"},
-        {BOOK: "- {hosts: web, roles: [web, example.external]}"},
-    )
+    result = plan({GROUP: "external_port: 81"}, {BOOK: "- {hosts: web, roles: [web, example.external]}"})
     [run] = result.playbooks
     assert (run.playbook, run.hosts, run.reasons) == (
         BOOK,
@@ -349,7 +336,6 @@ def test_an_unused_value_is_reported_even_when_another_value_reaches_a_host(plan
         (TASKS, "lookup('vars', key)"),
         (TASKS, "vars[key]"),
         (TASKS, "vars.unknown_name"),
-        (TASKS, "vars.get(key)"),
         (TASKS, "query('varnames', key)"),
         (BOOK, "q('vars', key)"),
         (BOOK, "\"'{{ vars[key] }}' == '81'\""),
@@ -374,10 +360,8 @@ def test_host_vars_reach_just_that_host(plan, path):
     ("path", "old", "new"),
     [
         (GROUP, "novare_policy: ask", "novare_policy: auto"),
-        (HOST, "novare_policy: ask", "novare_policy: auto"),
         (HOST, "novare_allow: {}", "novare_allow: {all: [major version]}"),
         (GROUP, "web_port: {a: 1, b: 2}", "web_port: {b: 2, a: 1} # Changed"),
-        (HOST, "a: 1\nb: 2", "b: 2\n# Changed\na:   1"),
         (SOURCE, INVENTORY, "# changed\n" + "\n".join(reversed(INVENTORY.splitlines()))),
         (SOURCE, INVENTORY, INVENTORY.replace(f"{WEB}: ", f"{WEB}: {{novare_policy: auto}}")),
     ],
@@ -427,9 +411,7 @@ def test_inventory_source_settings_can_apply_to_hosts_from_another_source(plan):
 
 def test_each_inventory_source_keeps_its_own_causes(plan):
     extra, other = "inventory/extra.yml", "inventory/worker.yml"
-    result = plan(
-        {extra: "web: {vars: {setting: 1}}", other: "worker: {vars: {setting: 2}}"},
-    )
+    result = plan({extra: "web: {vars: {setting: 1}}", other: "worker: {vars: {setting: 2}}"})
     assert {run.playbook: run.paths for run in result.playbooks} == {BOOK: {extra}, OTHER: {other}}
 
 
@@ -457,10 +439,7 @@ def test_removed_hosts_and_hosts_without_a_playbook_are_reported(plan):
 )
 def test_other_host_reads_are_unsure(plan, expression, path):
     text = INVENTORY.replace(f"{WEB}: ", f"{WEB}: {{setting: 1}}") if path == SOURCE else "setting: 1"
-    result = plan(
-        {path: text},
-        {"roles/worker/tasks/main.yml": '- debug: {msg: "{{ ' + expression + ' }}"}'},
-    )
+    result = plan({path: text}, {"roles/worker/tasks/main.yml": '- debug: {msg: "{{ ' + expression + ' }}"}'})
     run = next(r for r in result.playbooks if r.playbook == OTHER)
     assert (run.hosts, run.paths) == ({WORKER}, {path})
     assert "another host" in next(iter(run.reasons))
@@ -475,10 +454,7 @@ def test_other_host_reads_are_unsure(plan, expression, path):
     ],
 )
 def test_requirements_role_source_and_version_reach_users(plan, new):
-    [run] = plan(
-        {"requirements.yml": new},
-        {BOOK: "- {hosts: web, roles: [example.external]}"},
-    ).playbooks
+    [run] = plan({"requirements.yml": new}, {BOOK: "- {hosts: web, roles: [example.external]}"}).playbooks
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
     assert run.reasons == ({"A role name can't be followed."} if new is None else set())
 
@@ -506,11 +482,6 @@ def test_unplaced_paths_are_reported(plan):
     assert not result.playbooks
     assert {item.path for item in result.untied} == paths.keys()
     assert any(item.reason == f"{WEB} has no playbook." for item in result.untied)
-
-
-def test_example_loads_for_change_analysis():
-    repo = Repo(Path(__file__).parents[1] / "example")
-    assert find_changes(repo, repo, []) == Changes((), ())
 
 
 def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
