@@ -315,7 +315,7 @@ class Versions:
         # A change to anything else can't reach an image without showing in its text or in a version
         if hidden or not all(map(VALUE_FILES.match, paths)):
             current = {name: value for name, value in values[1].items() if name not in overridden}
-            known = {name: current[name] for name in values[0].keys() & current.keys()}
+            known = {name: value for name, value in current.items() if name in values[0]}
             old_images = set(images[0].values())
             unfollowed = {
                 image

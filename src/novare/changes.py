@@ -448,8 +448,8 @@ def _sets(tasks: Any) -> Iterator[str]:
                 for given in (setting, item.get("args")):
                     if isinstance(given, str):
                         with suppress(AnsibleError):  # Ansible would stop at this task
-                            given = parse_kv(given)
-                    if isinstance(given, dict):
+                            yield from parse_kv(given)
+                    elif isinstance(given, dict):
                         yield from given
 
 

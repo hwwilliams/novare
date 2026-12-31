@@ -256,6 +256,7 @@ def container(image, more=""):
 LOOP = container("{{ item.image }}", "  loop: '{{ apps }}'")
 SET_FACT = "- set_fact: {app_image: 'postgres:16.4'}\n" + container("{{ app_image }}")
 TASK_VARS = container("{{ app_image }}", "  vars: {app_image: 'postgres:16.4'}")
+SET_WORDS = SET_FACT.replace("{app_image: 'postgres:16.4'}", "app_image=postgres:16.4")
 ENV = "roles/web/templates/env.j2"
 BLOCK = "services:\n  web:\n    image: {% if true %}\n      postgres:16.4\n      {% endif %}\n"
 BETA = INVENTORY + f"\nbeta: {{hosts: {{{PEER}: }}}}"
@@ -339,13 +340,7 @@ REGISTERED = "- command: cat /etc/tag\n  register: app_image\n" + container("{{ 
         ),
         # A name that a task sets hides the value the role's defaults give it
         ({TASK: SET_FACT, DEFAULTS: APP_DEFAULT}, {TASK: SET_FACT.replace("16.4", "17.0")}),
-        (
-            {
-                TASK: SET_FACT.replace("{app_image: 'postgres:16.4'}", "app_image=postgres:16.4"),
-                DEFAULTS: APP_DEFAULT,
-            },
-            {TASK: SET_FACT.replace("{app_image: 'postgres:16.4'}", "app_image=postgres:17.0")},
-        ),
+        ({TASK: SET_WORDS, DEFAULTS: APP_DEFAULT}, {TASK: SET_WORDS.replace("16.4", "17.0")}),
         ({TASK: TASK_VARS, DEFAULTS: APP_DEFAULT}, {TASK: TASK_VARS.replace("16.4", "17.0")}),
         (
             {TASK: REGISTERED, DEFAULTS: APP_DEFAULT},
