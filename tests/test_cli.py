@@ -16,9 +16,9 @@ def test_check_passes(write_repo, capsys):
 
 
 def test_check_lists_problems(write_repo, capsys):
-    assert main(["check", str(write_repo({"novare.yml": None}))]) == 1
+    assert main(["check", str(write_repo({"playbooks/dns.yml": "[]"}))]) == 1
     out = capsys.readouterr().out
-    assert "novare.yml\n  novare.yml doesn't exist.\n  Fix: Write `layout: 1`" in out
+    assert "playbooks/dns.yml\n  playbooks/dns.yml has no plays.\n  Fix: Correct the file." in out
     assert "1 problem to fix" in out
 
 
@@ -66,7 +66,7 @@ def test_plan_checks_after_before_planning(history, write_repo, capsys, monkeypa
     root, save = history
     write_repo()
     first = save()
-    (root / "novare.yml").unlink()
+    (root / "playbooks/dns.yml").write_text("[]")
     save(first)
     monkeypatch.chdir(root)
     assert main(["check"]) == 1
@@ -81,3 +81,11 @@ def test_plan_reports_cannot_read_on_one_line(history, capsys):
     out = capsys.readouterr()
     assert not out.out
     assert out.err.splitlines() == [r"novare: 'no\ncommit\x1b' doesn't name a commit Git can read"]
+
+
+def test_plan_says_when_git_is_missing(history, capsys, monkeypatch):
+    root, save = history
+    save()
+    monkeypatch.setenv("PATH", "")
+    assert main(["plan", "HEAD", "--repo", str(root)]) == 2
+    assert "No such file or directory: 'git'" in capsys.readouterr().err

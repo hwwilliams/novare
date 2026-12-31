@@ -4,7 +4,6 @@ import textwrap
 import pytest
 
 FILES = {
-    "novare.yml": "layout: 1",
     "requirements.yml": """
         roles:
           - {name: example.docker, version: 1.0.0}

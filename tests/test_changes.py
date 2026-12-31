@@ -3,7 +3,7 @@ from textwrap import dedent
 
 import pytest
 
-from novare.changes import Changes, PlaybookChange, _read_expressions, find_changes
+from novare.changes import Changes, PlaybookChange, _expressions, _read_expressions, find_changes
 from novare.repo import Repo
 
 WEB = "web-01.example.com"
@@ -57,6 +57,14 @@ def test_playbook_and_role_changes_have_all_the_books_hosts(plan):
         ("tasks/alternate.yml", "- block: [{ansible.builtin.include_role: {name: helper}}]"),
         ("handlers/main.yml", "- block: []\n  rescue: [{ansible.legacy.import_role: 'name=helper'}]"),
         ("tasks/main.yml", "- action: include_role name=helper"),
+        ("tasks/main.yml", "- action: include_role role=helper"),
+        ("tasks/main.yml", "- action: {module: include_role, name: helper}"),
+        ("tasks/main.yml", "- local_action: import_role name=helper"),
+        ("tasks/main.yml", "- action: |\n    include_role\n    name=helper"),
+        ("tasks/main.yml", "- action: {module: include_role name=helper}"),
+        ("tasks/main.yml", "- local_action: {module: import_role name=helper}"),
+        ("tasks/main.yml", "- action: {module: include_role}\n  args: {name: helper}"),
+        ("tasks/main.yml", "- include_role:\n  args: {name: helper}"),
     ],
 )
 def test_role_dependencies_follow_static_roles_and_cycles(plan, file, text):
@@ -75,6 +83,14 @@ def test_role_dependencies_follow_static_roles_and_cycles(plan, file, text):
 
 
 @pytest.mark.parametrize("where", [BOOK, TASKS])
+def test_data_that_looks_like_an_include_brings_in_no_role(plan, where):
+    data = "set_fact: {saved: {include_role: {name: helper}}}"
+    text = f"- {{hosts: web, tasks: [{{{data}}}]}}" if where == BOOK else f"- {data}"
+    path = "roles/helper/tasks/main.yml"
+    assert plan({path: "[]"}, {where: text}).playbooks == ()
+
+
+@pytest.mark.parametrize("where", [BOOK, TASKS])
 def test_templated_role_name_is_unsure(plan, where):
     text = (
         '- {hosts: web, roles: ["{{ chosen_role }}"]}'
@@ -85,6 +101,22 @@ def test_templated_role_name_is_unsure(plan, where):
     [run] = plan({path: "[]"}, {where: text}).playbooks
     assert run.playbook == BOOK
     assert run.hosts == {WEB, PEER}
+    assert run.reasons == {"A role name can't be followed."}
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "- action: include_role role=web\n  args: {name: helper}",
+        "- action: {module: include_role, role: web, args: {name: helper}}",
+        "- action: {module: include_role name=web, name: helper}",
+        "- action: {module: include_role role=web}\n  args: {name: helper}",
+        "- action: {module: include_role, role: web}\n  args: {name: helper}",
+        "- include_role: {role: web}\n  args: {name: helper}",
+    ],
+)
+def test_a_role_with_two_different_names_is_unsure(plan, task):
+    [run] = plan({"roles/helper/tasks/main.yml": "[]"}, {TASKS: task}).playbooks
     assert run.reasons == {"A role name can't be followed."}
 
 
@@ -102,7 +134,6 @@ def test_known_files_that_never_deploy(plan):
         "README.md",
         "LICENSE",
         ".gitignore",
-        "novare.yml",
         "roles/web/README",
         "roles/web/guide.md",
         "roles/web/LICENSE",
@@ -130,6 +161,88 @@ def test_inventory_and_role_defaults_can_chain_on_one_host(plan):
         },
     ).playbooks
     assert (run.playbook, run.hosts, run.reasons) == (BOOK, {WEB}, set())
+
+
+def test_a_group_value_that_a_host_overrides_is_not_followed(plan):
+    [run] = plan(
+        {"inventory/group_vars/all.yml": "shared_port: 81"},
+        {
+            "inventory/group_vars/all.yml": "shared_port: 80",
+            GROUP: 'web_port: "{{ shared_port }}"',
+            HOST: "web_port: 8080",
+        },
+    ).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {PEER})
+
+
+def test_a_variables_folder_named_like_a_file_belongs_to_its_group(plan):
+    path = f"{GROUP}/main.yml"
+    [run] = plan({path: "web_port: 81"}, {path: "web_port: 80"}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+
+
+@pytest.mark.parametrize(
+    ("kept", "folder", "hosts"),
+    [
+        (GROUP, "inventory/group_vars/web/main.yml", {WEB, PEER}),
+        (f"inventory/host_vars/{WEB}.yml", HOST, {WEB}),
+    ],
+)
+@pytest.mark.parametrize("added", [True, False])
+@pytest.mark.parametrize("text", ["ansible_user: deploy", "novare_policy: ask"])
+def test_a_folder_that_hides_or_shows_a_variables_file_is_unsure(plan, kept, folder, hosts, added, text):
+    baseline = {kept: text} if added else {kept: text, folder: "unused: 1"}
+    [run] = plan({folder: "unused: 1" if added else None}, baseline).playbooks
+    reason = (
+        f"Ansible now skips {kept}, which is still there."
+        if added
+        else f"Ansible now reads {kept}, which it skipped before."
+    )
+    assert (run.playbook, run.hosts, run.paths) == (BOOK, hosts, {folder})
+    assert run.reasons == {reason}
+
+
+def test_a_hidden_variables_file_keeps_the_other_reasons(plan):
+    folder = "inventory/group_vars/web/main.yml"
+    [run] = plan({folder: "ansible_user: example"}, {GROUP: "web_port: 80"}).playbooks
+    assert run.reasons == {
+        f"Ansible now skips {GROUP}, which is still there.",
+        "An Ansible setting changed.",
+    }
+
+
+def test_a_variables_file_for_a_group_without_hosts_is_reported(plan):
+    path = "inventory/group_vars/nobody.yml"
+    result = plan({path: "a: 1 # Changed"}, {path: "a: 1"})
+    assert not result.playbooks
+    assert [item.reason for item in result.untied] == ["The group nobody has no hosts."]
+
+
+def test_a_group_setting_does_not_report_hosts_without_a_playbook(plan):
+    source = f"{INVENTORY}\nidle: {{hosts: {{{IDLE}: }}}}"
+    path = "inventory/group_vars/all.yml"
+    result = plan({path: "web_port: 81"}, {path: "web_port: 80", SOURCE: source})
+    assert {run.playbook for run in result.playbooks} == {BOOK}
+    assert not result.untied
+
+
+@pytest.mark.parametrize("task", ["- debug: var=web_port", "- debug: {var: web_port}"])
+def test_printing_a_setting_is_no_reason_to_run(plan, task):
+    result = plan({GROUP: "web_port: 81"}, {TASKS: task})
+    assert not result.playbooks
+    assert [item.path for item in result.untied] == [GROUP]
+
+
+@pytest.mark.parametrize(
+    ("where", "text"),
+    [
+        (TASKS, "- {debug: {msg: hello}, when: \"'{{ greeting }}' == 'Hello'\"}"),
+        ("roles/web/templates/index.j2", "{% if lookup('pipe', 'echo {{ greeting }}') %}{% endif %}"),
+    ],
+)
+def test_a_template_inside_quotes_uses_its_variables(plan, where, text):
+    [run] = plan({GROUP: "greeting: Hello"}, {where: text}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
 def test_role_templates_use_inventory_variables(plan):
@@ -175,6 +288,14 @@ def test_a_change_in_which_group_wins(plan):
     nested = f"zzz: {{hosts: {{{WEB}: }}, children: {{web: }}}}"
     [run] = plan({SOURCE: f"{INVENTORY}\n{nested}"}, {SOURCE: f"{INVENTORY}\n{other}"}).playbooks
     assert WEB in run.hosts
+
+
+def test_a_new_order_that_changes_which_value_wins_is_a_change(plan):
+    first = f"first: {{hosts: {{{WEB}: {{web_port: 80}}}}}}"
+    second = f"second: {{hosts: {{{WEB}: {{web_port: 81}}}}}}"
+    changed = {SOURCE: f"{INVENTORY}\n{second}\n{first}"}
+    [run] = plan(changed, {SOURCE: f"{INVENTORY}\n{first}\n{second}"}).playbooks
+    assert run.hosts == {WEB}
 
 
 def test_a_template_marked_unsafe_is_a_change(plan):
@@ -231,6 +352,7 @@ def test_an_unused_value_is_reported_even_when_another_value_reaches_a_host(plan
         (TASKS, "vars.get(key)"),
         (TASKS, "query('varnames', key)"),
         (BOOK, "q('vars', key)"),
+        (BOOK, "\"'{{ vars[key] }}' == '81'\""),
     ],
 )
 def test_names_built_at_run_time_make_variable_changes_unsure(plan, where, expression):
@@ -393,4 +515,9 @@ def test_example_loads_for_change_analysis():
 
 def test_an_unclosed_quote_with_many_backslashes_is_read_quickly():
     # A backslash that the pattern can read two ways doubles the time for each one, so this would never end.
-    assert _read_expressions(["'" + "\\" * 10_000 + " port"]).names == {"port"}
+    assert _read_expressions(["'" + "\\" * 10_000 + " port"]) == {"port"}
+
+
+def test_openers_before_one_closer_are_not_copied_once_each():
+    text = "{{ " * 1000 + "port }}"
+    assert sum(map(len, _expressions(text))) < 2 * len(text)

@@ -4,11 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 
-from ansible.parsing.vault import EncryptedString
-
-from novare.changes import TEMPLATE, Changes, _hosts, _includes, _inventory_variables, _read_role, _with_roles
-from novare.check import _role, _role_entries
-from novare.repo import Repo, mappings
+from novare.changes import Changes, _hosts, _inventory_variables, _read_role, _switched, _with_roles
+from novare.repo import Repo, _is_list_of, mappings
 from novare.versions import VERSION_REASONS, Versions, VersionStep
 
 DELEGATED = "another host"
@@ -19,35 +16,40 @@ ALLOW_REASONS = VERSION_REASONS | {DELEGATED}
 class Run:
     playbook: str
     hosts: tuple[str, ...]
-    policy: str
     reasons: tuple[str, ...]
     steps: tuple[VersionStep, ...]
 
+    @property
+    def plan_reasons(self) -> tuple[str, ...]:
+        """Why the plan asks for approval. A queued run can carry more lines than these."""
+        return self.reasons
 
-def _policy(repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
+    @property
+    def policy(self) -> str:
+        return "ask" if self.plan_reasons else "auto"
+
+
+def _policy(before: Repo, repo: Repo, name: str) -> tuple[set[str], dict[str, list[str]]]:
     host = repo.inventory.hosts.get(name)
-    if host is None:
-        return {"The host is missing from the inventory."}, {}
     values, unreadable = _inventory_variables(repo, host)
     errors = {
         f"{path} can't be read and may set the policy or approvals."
         for path, err in unreadable.items()
-        if str(err) != f"{path} is encrypted"
+        if not err.encrypted
     }
+    # A file Ansible now skips may have said `ask`, which matters to a run that delegates here.
+    # A host missing from the inventory asks anyway, because it has no policy.
+    if host is not None:
+        for kind, owner in [("host_vars", name), *(("group_vars", g.name) for g in host.get_groups())]:
+            errors.update(_switched(before, repo, kind, owner))
     policy = values.get("novare_policy", "ask")
-    if isinstance(policy, EncryptedString):
-        errors.add("novare_policy is encrypted.")
-    elif isinstance(policy, str) and TEMPLATE.search(policy):
-        errors.add("novare_policy is a template.")
-    elif not isinstance(policy, str) or policy not in ("auto", "ask"):
-        errors.add("novare_policy must be auto or ask.")
+    if not isinstance(policy, str) or policy not in ("auto", "ask"):
+        errors.add("novare_policy must be auto or ask, in plain text.")
     elif policy == "ask":
         errors.add("The host's policy is ask.")
     allow = values.get("novare_allow", {})
-    if not isinstance(allow, dict) or any(
-        not isinstance(name, str)
-        or not isinstance(reasons, list)
-        or any(not isinstance(reason, str) or reason not in ALLOW_REASONS for reason in reasons)
+    if not isinstance(allow, dict) or not all(
+        isinstance(name, str) and _is_list_of(str, reasons) and ALLOW_REASONS.issuperset(reasons)
         for name, reasons in allow.items()
     ):
         errors.add("novare_allow must map names to lists of known reasons.")
@@ -62,23 +64,20 @@ def _roles(repo: Repo) -> dict:
 def _play_details(repo, roles, path):
     if path not in repo.playbook_paths():
         return []
-    inventory = repo.inventory if repo.inventory_sources else repo.read_inventory(allow_empty=True)
     return [
         (
-            _hosts(inventory, [play]),
-            _with_roles(repo, roles, [*map(_role, _role_entries(play)), *_includes(play)])[0],
+            _hosts(repo.inventory, [play]),
+            _with_roles(repo, roles, [play])[0],
             [place["delegate_to"] for _, place in mappings(play) if "delegate_to" in place],
             "serial" in play,
         )
-        for play in repo.playbook(path).plays
+        for play in repo.plays(path)
     ]
 
 
 def _delegates(host, targets, policy):
-    for target in targets:
-        if not isinstance(target, str) or not target or TEMPLATE.search(target):
-            yield "another host (delegate_to isn't a literal host)"
-        elif target not in (host, "localhost", "127.0.0.1") and policy(target)[0]:
+    for target in map(str, targets):
+        if target not in (host, "localhost", "127.0.0.1") and policy(target)[0]:
             yield f"another host ({target})"
 
 
@@ -87,7 +86,7 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
         return ()
     old_roles, roles = _roles(before), _roles(after)
     versions = Versions(before, after, old_roles, roles)
-    policy = cache(lambda name: _policy(after, name))
+    policy = cache(lambda name: _policy(before, after, name))
     runs = []
     for change in changes.playbooks:
         old = _play_details(before, old_roles, change.playbook)
@@ -99,13 +98,8 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
             used = set().union(*(names for names, _ in plays))
             old_used = set().union(*(names for hosts, names, _, _ in old if host in hosts))
             errors, allow = policy(host)
-            reasons = set(errors)
-            if change.impacts:
-                paths = {path for member, path, _ in change.impacts if member == host}
-                reasons.update(reason for member, _, reason in change.impacts if member == host and reason)
-            else:
-                paths = set(change.paths)
-                reasons.update(change.reasons)
+            paths = {path for member, path, _ in change.impacts if member == host}
+            reasons = errors | {reason for member, _, reason in change.impacts if member == host and reason}
             steps = versions.steps(paths, host, change.playbook, (old_used, used), reasons)
             for step in steps:
                 lifted = set(allow.get("all", [])) | set(allow.get(step.name, []))
@@ -114,17 +108,10 @@ def make_plan(before: Repo, after: Repo, changes: Changes) -> tuple[Run, ...]:
                 targets = [target for _, targets in plays for target in targets]
                 targets.extend(target for role in used & roles.keys() for target in roles[role].delegates)
                 reasons.update(_delegates(host, targets, policy))
-            groups[None if serial else bool(reasons)].append((host, reasons, steps))
+            groups[bool(reasons) and not serial].append((host, reasons, steps))
         for batch in groups.values():
-            reasons = tuple(sorted(set().union(*(reason for _, reason, _ in batch))))
-            steps = tuple(sorted(set().union(*(step for _, _, step in batch))))
-            runs.append(
-                Run(
-                    change.playbook,
-                    tuple(item[0] for item in batch),
-                    "ask" if reasons else "auto",
-                    reasons,
-                    steps,
-                )
-            )
+            hosts, reasons, steps = zip(*batch, strict=True)
+            reasons = tuple(sorted(set().union(*reasons)))
+            steps = tuple(sorted(set().union(*steps)))
+            runs.append(Run(change.playbook, hosts, reasons, steps))
     return tuple(runs)

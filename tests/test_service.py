@@ -7,9 +7,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import git
 
-from novare import cli, service
-from novare.queue import Queue, QueueError
-from novare.runner import RunError
+from novare import NovareError, cli, service
+from novare.queue import Queue
 from novare.service import step
 from novare.settings import Settings
 
@@ -22,7 +21,6 @@ def deploy(tmp_path, history):
     root, save = history
     git(root, "symbolic-ref", "HEAD", "refs/heads/main")
     files = {
-        "novare.yml": "layout: 1",
         "inventory/hosts.yml": "app: {hosts: {app-01.example.com: {ansible_connection: local}}}",
         "inventory/group_vars/app.yml": "novare_policy: auto",
         "playbooks/app.yml": PLAYBOOK,
@@ -51,10 +49,13 @@ def test_deploys_a_merge(deploy):
     first = commit()
     said = []
     with queue.service() as lock:
+        assert step(settings, queue, lock, said.append) == (True, None)
         assert step(settings, queue, lock, said.append) == (False, None)
         second = change(commit, first)
-        assert step(settings, queue, lock, said.append) == (True, None)
-    assert queue.deployed_commits() == {"app-01.example.com": second}
+        assert step(settings, queue, lock, said.append) == (True, None)  # Planned
+        assert queue.history()[0].status == "ready"
+        assert step(settings, queue, lock, said.append) == (True, None)  # Run
+    assert queue.snapshot().deployed == {"app-01.example.com": second}
     assert said[-1] == "Run #1 done."
     assert "second" in (settings.data / "logs" / "1.log").read_text()
 
@@ -69,13 +70,14 @@ def test_holds_runs_while_the_newest_commit_cannot_be_planned(deploy, monkeypatc
         second = change(commit, first)
         step(settings, queue, lock, str)
         queue.set_paused(False)
-        commit(second, **{"novare.yml": "layout: 9"})
+        commit(second, **{"playbooks/app.yml": "[]"})
         busy, trouble = step(settings, queue, lock, str)
-        assert not busy and "novare.yml" in trouble
+        assert not busy and "playbooks/app.yml" in trouble
         # Going back to the planned commit ends the hold.
         git(settings.data.parent.parent, "update-ref", "refs/heads/main", second)
         monkeypatch.setattr(service, "run_playbook", lambda *args: 0)
         assert step(settings, queue, lock, str) == (True, None)
+        assert queue.history()[0].status == "done"
 
 
 def test_a_failed_fetch_starts_nothing(deploy, monkeypatch):
@@ -101,20 +103,22 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(deploy,
 
     with queue.service() as lock:
         step(settings, queue, lock, str)
-        change(commit, first)
+        second = change(commit, first)
         monkeypatch.setattr(service, "run_playbook", interrupt)
+        step(settings, queue, lock, str)
         with pytest.raises(KeyboardInterrupt):
             step(settings, queue, lock, str)
 
         def refuse(*args):
-            raise RunError("Can't check out the commit.")
+            raise NovareError("Can't check out the commit.")
 
         monkeypatch.setattr(service, "run_playbook", refuse)
         said = []
+        assert step(settings, queue, lock, said.append) == (True, None)  # Recovered
         assert step(settings, queue, lock, said.append) == (True, None)
     assert said == [
-        "Run #1 was interrupted.",
-        "Run #2: playbooks/app.yml on app-01.example.com",
+        "Run #1 failed. Novare couldn't record how this run ended.",
+        f"Run #2 started: playbooks/app.yml on app-01.example.com ({second[:12]})",
         "Run #2 failed. Can't check out the commit.",
     ]
 
@@ -154,32 +158,10 @@ def test_serve_reports_bad_settings(tmp_path, capsys):
 def test_nothing_starts_until_the_newest_commit_is_planned(deploy, monkeypatch):
     commit, settings, queue = deploy
     commit()
-    monkeypatch.setattr(service, "check_merges", lambda *args: None)
+    monkeypatch.setattr(service, "check_merges", lambda *args: True)
     monkeypatch.setattr(queue, "start_next", lambda: pytest.fail("A run started"))
     with queue.service() as lock:
         assert step(settings, queue, lock, str) == (True, None)
-
-
-def test_keeps_a_result_until_it_can_be_saved(deploy, monkeypatch):
-    commit, settings, queue = deploy
-    first = commit()
-    finish, attempts, ran, said = queue.finish, [], [], []
-
-    def locked(*args, **kwargs):
-        attempts.append(args)
-        if len(attempts) < 3:
-            raise QueueError("The queue is locked.")
-        return finish(*args, **kwargs)
-
-    monkeypatch.setattr(queue, "finish", locked)
-    monkeypatch.setattr(service, "run_playbook", lambda *args: ran.append(1) or 0)
-    monkeypatch.setattr(service, "time", SimpleNamespace(time=time.time, sleep=lambda seconds: None))
-    with queue.service() as lock:
-        step(settings, queue, lock, str)
-        change(commit, first)
-        assert step(settings, queue, lock, said.append) == (True, None)
-    assert (len(attempts), ran) == (3, [1])
-    assert said[1:] == ["Can't save the result of run #1. Trying again. The queue is locked.", "Run #1 done."]
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])

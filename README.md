@@ -2,13 +2,13 @@
 
 Novare deploys your Ansible playbooks after you merge a change. It works out which playbooks and hosts the merge affects, runs the ones you allow, and asks first for the rest.
 
-These commands work today:
+The main commands:
 
 - `novare check` checks whether your repo follows the required layout.
 - `novare plan BEFORE [AFTER]` shows what changed between two Git revisions and which runs need approval. `AFTER` defaults to `HEAD`.
 - `novare serve SETTINGS` watches a branch and runs its playbooks, one at a time.
 
-A new queue starts paused, so `novare serve` deploys nothing until you run `novare resume`. See [Control the queue](#control-the-queue).
+The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. See [Control the queue](#control-the-queue).
 
 ## Run the service
 
@@ -34,13 +34,13 @@ data = "data"
 
 Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
 
-Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it stops during a run, it runs that playbook once more when it starts again.
+Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it can't record how a run ended, because it stopped or couldn't write to its queue, it marks the run failed and runs that playbook once more without asking, even if the run had succeeded, or had failed on a critical host. While that failure is open, a run from a later merge that changes something on one of its hosts waits for your approval. If a merge leaves a host with any open failure without a playbook, a run already queued for it waits for your approval too. A failed run on such a host still starts when you `retry` it.
 
 ## Messages
 
-With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been unable to fetch or plan the branch for five minutes. A restart starts that count again. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks.
+With the two Telegram settings, Novare sends a message when a run waits for your approval or fails. It also sends one at the first check after it has been stuck for five minutes, such as when it can't fetch the branch or write to its queue. Make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather), send it a first message, and put its token in a file only Novare's user can read. The messages name your hosts and playbooks.
 
-A message that can't be sent is tried again at later checks. Novare doesn't send for a failure that is more than a day old.
+A message that can't be sent is tried again at later checks. If a message goes out but Novare can't record that, it repeats about once a minute until the queue can be written again. Novare doesn't send for a failure that is more than a day old.
 
 ## Control the queue
 
@@ -60,16 +60,11 @@ Run these as the same user as `novare serve`, with the same settings file. They 
 
 A failed run holds back only the runs that depend on it, except on a critical host, where it holds back every other run. To roll back a deploy, merge a Git revert. It goes through the same queue and approval rules.
 
-A new installation reads the branch's newest commit as already deployed, and plans from the merges after it.
-
 ## Planned
 
-- **Installation.** Run Novare as a systemd service or with Docker Compose. Releases will include a Python wheel and a matching container image. A fresh install uses the current branch tip as its starting point and plans new merges from there. The queue starts paused until you enable deploys. The [installation and operations guide](https://github.com/hwwilliams/novare/issues/16) will cover both methods.
-- **A web page.** See the queue, problems fetching or planning merges, saved run output and each host's last successful Novare deploy. A trusted reverse proxy signs in one operator group. Members can view runs and logs and can approve, retry or skip a run. Authentik will be the first documented example. Track the [web queue and history](https://github.com/hwwilliams/novare/issues/13).
-
-The first dashboard shows each host's deploy history from Novare's own runs. It shows the commit and time of the last successful run, or says when the host has yet to complete one. Use this view to see what Novare deployed.
-
-A follow-up will explore how to [show observed container state](https://github.com/hwwilliams/novare/issues/17) alongside deploy history. It will compare the containers actually running on a host with what Git declares, including differences caused by changes outside Novare. Operators can review those differences and decide what to do.
+- **Installation** as a systemd service or with Docker Compose, from a Python wheel or a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
+- **A web page** with the queue, the output of runs and each host's last successful deploy by Novare, where you can approve, retry or skip a run. A trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
+- **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
 ## Your repo
 

@@ -4,34 +4,26 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
-from stat import S_ISREG
 from typing import Any
 
-from ansible.errors import AnsibleError
 from ansible.inventory.helpers import sort_groups
 from ansible.inventory.host import Host
 from ansible.inventory.manager import InventoryManager
-from ansible.parsing.splitter import parse_kv
-from ansible.parsing.vault import EncryptedString
 from ansible.template import is_trusted_as_template
 from ansible.utils.collection_loader import AnsibleCollectionRef
 
-from novare.check import _module, _role, _role_entries, _task_role
-from novare.repo import CannotRead, Repo, _has_encrypted, _mode, _paths, mappings
+from novare.check import _inside, _module, _role, _role_entries, _task_role
+from novare.repo import CannotRead, Repo, _has_encrypted, _paths, mappings
 
-YAML = {"", ".yml", ".yaml", ".json"}
-TEMPLATE = re.compile(r"{{(.*?)}}|{%(.*?)%}", re.DOTALL)
-DYNAMIC_VARS = re.compile(
-    r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)|(?<![\w.'"])vars\b"""
+TEMPLATE = re.compile(r"{{.*?}}|{%.*?%}", re.DOTALL)
+VARS_LOOKUP = re.compile(
+    r"""\b(?:(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]|varnames\b)"""
 )
-OTHER_HOSTS = re.compile(r"""(?<![\w.'"])(?:hostvars|groups|play_hosts|ansible_play_\w+)\b""")
-CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that", "var"}
+OTHER_HOSTS = re.compile(r"hostvars|groups|play_hosts|ansible_play_\w+")
+CONDITIONS = {"when", "failed_when", "changed_when", "until", "break_when", "that"}
 PLAN_SETTINGS = {"novare_policy", "novare_allow", "novare_critical"}
 NO_RUN = {"operations", "docs", ".github"}
-TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes", "novare.yml"}
-UNKNOWN_ROLE = "A role name can't be followed."
-UNREADABLE_ROLE = "A role can't be read."
+TOP_FILES = {"README", "LICENSE", "COPYING", "CHANGELOG", ".gitignore", ".gitattributes"}
 CONNECTION = "An Ansible setting changed."
 
 
@@ -54,6 +46,7 @@ class UntiedChange:
 class Changes:
     playbooks: tuple[PlaybookChange, ...]
     untied: tuple[UntiedChange, ...]
+    left: frozenset[str] = frozenset()  # hosts that had a playbook before and have none now
 
     @property
     def hosts(self) -> frozenset[str]:
@@ -61,20 +54,13 @@ class Changes:
 
 
 @dataclass(frozen=True)
-class _Reads:
-    names: frozenset[str]
-    dynamic: bool
-    other_hosts: bool
-
-
-@dataclass(frozen=True)
 class _Role:
     includes: set[str | None]
-    reads: _Reads
-    defaults: list[tuple[str, _Reads]]
+    reads: set[str]
+    defaults: list[tuple[str, set[str]]]
     unreadable: bool
     delegates: tuple[Any, ...]
-    variables: dict[str, dict[str, dict]]
+    variables: dict[str, dict[tuple, dict]]
     unreadable_variables: set[str]
     files: list[str]
 
@@ -83,9 +69,8 @@ class _Role:
 class _Book:
     hosts: set[str]
     roles: set[str]
-    reads: _Reads
-    dynamic_role: bool
-    unreadable_role: bool
+    reads: set[str]
+    doubts: tuple[str, ...]  # why its roles may do more than Novare can see
 
 
 def find_changes(before: Repo, after: Repo, paths: Iterable[str]) -> Changes:
@@ -97,27 +82,27 @@ class _Changes:
     def __init__(self, before: Repo, after: Repo):
         self.before, self.after = before, after
         self.roles = {name: _read_role(after, name) for name in sorted(after.own_roles)}
-        self.old_inventory = before.read_inventory(allow_empty=True)
-        self.inventory = after.read_inventory(allow_empty=True)
+        self.old_inventory, self.inventory = before.inventory, after.inventory
         self.old_hosts, _ = _inventory_state(self.old_inventory)
         self.new_hosts, _ = _inventory_state(self.inventory)
         self.old_targets = {
-            path: _hosts(self.old_inventory, before.playbook(path).plays) for path in before.playbook_paths()
+            path: _hosts(self.old_inventory, before.plays(path)) for path in before.playbook_paths()
         }
         self.books = {}
         for path in after.playbook_paths():
-            plays = after.playbook(path).plays
-            names = [_role(entry) for play in plays for entry in _role_entries(play)]
-            roles, dynamic = _with_roles(after, self.roles, [*names, *_includes(plays)])
+            plays = after.plays(path)
+            roles, dynamic = _with_roles(after, self.roles, plays)
+            doubts = ["A role name can't be followed."] if dynamic else []
+            if any(self.roles[role].unreadable for role in roles & self.roles.keys()):
+                doubts.append("A role can't be read.")
             self.books[path] = _Book(
-                _hosts(self.inventory, plays),
-                roles,
-                _read_expressions(_expressions(plays)),
-                dynamic,
-                any(self.roles[role].unreadable for role in roles & self.roles.keys()),
+                _hosts(self.inventory, plays), roles, _read_expressions(_expressions(plays)), tuple(doubts)
             )
         self.targets = set().union(*(book.hosts for book in self.books.values()))
-        self.aliases = _inventory_aliases(after, self.inventory)
+        self.aliases = {
+            name: list(_aliases(_inventory_variables(after, host)[0]))
+            for name, host in self.inventory.hosts.items()
+        }
         self.reads = {
             (name, host): self.book_reads(book, host)
             for name, book in self.books.items()
@@ -163,14 +148,11 @@ class _Changes:
             )
             for name, impacts in sorted(self.reached.items())
         )
-        return Changes(runs, tuple(sorted(self.untied)))
+        left = frozenset().union(*self.old_targets.values()) - self.targets
+        return Changes(runs, tuple(sorted(self.untied)), left)
 
     def add(self, name: str, path: str, hosts: set[str], *reasons: str) -> None:
-        book = self.books[name]
-        if book.dynamic_role:
-            reasons += (UNKNOWN_ROLE,)
-        if book.unreadable_role:
-            reasons += (UNREADABLE_ROLE,)
+        reasons += self.books[name].doubts
         self.reached[name].update((host, path, reason) for host in hosts for reason in reasons or ("",))
 
     def note(self, path: str, reason: str) -> None:
@@ -184,7 +166,7 @@ class _Changes:
     def role(self, path: str, role: str) -> None:
         found = False
         for name, book in self.books.items():
-            if book.hosts and (role in book.roles or book.dynamic_role or book.unreadable_role):
+            if book.hosts and (role in book.roles or book.doubts):
                 self.add(name, path, book.hosts)
                 found = True
         if not found:
@@ -195,25 +177,27 @@ class _Changes:
         new_roles, new_collections = self.after.requirements
         for role in _changed_keys(old_roles, new_roles):
             self.role(path, role)
-        if _value(old_collections or []) != _value(new_collections or []):
+        if _value(old_collections) != _value(new_collections):
             for name, book in self.books.items():
                 if book.hosts:
                     self.add(name, path, book.hosts, "A collection changed.")
-            if not self.targets:
-                self.note(path, "A collection changed, and no playbook has hosts.")
 
     def variables(self, path: str, kind: str, parts: list[str]) -> None:
         host_file = kind == "host_vars"
-        known = self.inventory.hosts if host_file else self.inventory.groups
-        old_known = self.old_inventory.hosts if host_file else self.old_inventory.groups
-        owner = _vars_owner(parts, known.keys() | old_known.keys())
+        owner = re.sub(r"\.(yml|yaml|json)$", "", parts[0])
         hosts = {owner} if host_file else _group_hosts(self.inventory, owner)
+        if not hosts:
+            self.note(path, f"The group {owner} has no hosts.")
+            return
+        # A skipped file can hold a policy, so a switch asks whatever the file says
+        for reason in _switched(self.before, self.after, kind, owner):
+            self.settings(path, hosts, reason)
         try:
             changed = _changed_keys(_vars(self.before, path), _vars(self.after, path)) - PLAN_SETTINGS
         except CannotRead as err:
             reason = (
                 ("" if host_file else "The group's variables file is encrypted.")
-                if str(err) == f"{path} is encrypted"
+                if err.encrypted
                 else "The variables file can't be read."
             )
             self.settings(path, hosts, reason)
@@ -223,35 +207,29 @@ class _Changes:
         if host_file:
             self.settings(path, hosts, CONNECTION if self.connection(changed, hosts) else "")
             return
-        if not hosts:
-            self.note(path, f"The group {owner} has no hosts.")
-            return
         connection = self.connection(changed, hosts)
         if connection:
             self.settings(path, hosts, CONNECTION)
-        else:
-            self.without_run(path, hosts - self.targets)
         cross_host = self.other_hosts(path, hosts)
         self.group_variables(path, hosts, changed - connection, cross_host)
 
     def group_variables(self, path: str, hosts: set[str], keys: set[str], cross_host: bool) -> None:
-        if not keys:
-            return
         found = set()
         for (name, host), reads in self.reads.items():
             if host not in hosts:
                 continue
             book = self.books[name]
-            direct = keys & reads.names
-            installed = keys - direct if book.roles - self.roles.keys() else set()
-            reasons = [f"An installed role might use {key}." for key in installed]
-            if reads.dynamic:
+            used = keys & reads
+            reasons = []
+            if book.roles - self.roles.keys():
+                reasons.extend(f"An installed role might use {key}." for key in keys - used)
+            if "vars" in reads:
                 reasons.append("It can look up a variable by a name built at run time.")
-            if reads.dynamic or book.dynamic_role or book.unreadable_role:
-                found.update(keys)
-            if direct or installed or reasons or book.dynamic_role or book.unreadable_role:
+            if reasons or book.doubts:
+                used = keys  # It may use any of them
+            if used:
                 self.add(name, path, {host}, *reasons)
-                found.update(direct | installed)
+                found |= used
         if not cross_host:
             for key in keys - found:
                 self.note(path, f"No role or play that runs on the group's hosts uses {key}.")
@@ -261,8 +239,7 @@ class _Changes:
         used = set()
         for host in hosts:
             aliases = self.aliases.get(host, [])
-            names = frozenset(key for key, _ in aliases if key.startswith("ansible_"))
-            used |= _through(_Reads(names, False, False), aliases).names
+            used |= _through({key for key, _ in aliases if key.startswith("ansible_")}, aliases)
         return {key for key in changed if key.startswith("ansible_") or key in used}
 
     def moved_connection(self, host: str) -> bool:
@@ -276,49 +253,27 @@ class _Changes:
             if reached := book.hosts & hosts:
                 self.add(name, path, reached, reason)
         self.without_run(path, hosts - self.targets)
-        if not hosts:
-            self.note(path, "The variables file has no hosts.")
         self.other_hosts(path, hosts)
 
     def other_hosts(self, path: str, changed: set[str], *, inventory: bool = False) -> bool:
         found = False
-        for (name, host), read in self.reads.items():
-            if read.other_hosts and (inventory or changed - {host}):
+        for (name, host), reads in self.reads.items():
+            if (inventory or changed - {host}) and any(map(OTHER_HOSTS.fullmatch, reads)):
                 self.add(name, path, {host}, "It reads settings from the inventory or another host.")
                 found = True
         return found
 
-    def book_reads(self, book: _Book, host: str) -> _Reads:
+    def book_reads(self, book: _Book, host: str) -> set[str]:
         roles = [self.roles[role] for role in book.roles & self.roles.keys()]
-        reads = [book.reads, *(role.reads for role in roles)]
         aliases = [*self.aliases.get(host, []), *(item for role in roles for item in role.defaults)]
-        return _through(
-            _Reads(
-                frozenset().union(*(read.names for read in reads)),
-                any(read.dynamic for read in reads),
-                any(read.other_hosts for read in reads),
-            ),
-            aliases,
-        )
+        return _through(book.reads.union(*(role.reads for role in roles)), aliases)
 
     def source(self, path: str) -> None:
-        if Path(path).suffix not in YAML or not (
-            path in self.before.inventory_sources or path in self.after.inventory_sources
-        ):
+        if path not in {*self.before.inventory_sources, *self.after.inventory_sources}:
             self.note(path, "Novare can't tell what this inventory file affects.")
             return
-        try:
-            if _value(self.before.load(path)) == _value(self.after.load(path)):
-                return
-        except CannotRead:
-            pass  # One side can be missing.
-        try:
-            old, new = (_source(repo, path) for repo in (self.before, self.after))
-        except CannotRead:
-            self.note(path, "Novare can't tell what this inventory file affects.")
-            return
-        old_hosts, old_groups = old
-        new_hosts, new_groups = new
+        old_hosts, old_groups = _source(self.before, path)
+        new_hosts, new_groups = _source(self.after, path)
         changed_hosts = _changed_keys(old_hosts, new_hosts)
         changed_groups = _changed_keys(old_groups, new_groups)
         if not changed_hosts and not changed_groups:
@@ -352,6 +307,19 @@ class _Changes:
             self.note(path, "The inventory changed without a change to a host's groups or settings.")
 
 
+def _switched(before: Repo, after: Repo, kind: str, owner: str) -> Iterator[str]:
+    """The files on both sides of a merge that Ansible reads on only one of them."""
+    old, new = (set(repo.variable_files(kind, owner)) for repo in (before, after))
+    for path in sorted(old ^ new):
+        skipped = path in old
+        if ((after if skipped else before).root / path).is_file():
+            yield (
+                f"Ansible now skips {path}, which is still there."
+                if skipped
+                else f"Ansible now reads {path}, which it skipped before."
+            )
+
+
 def _hosts(inventory: InventoryManager, plays: list[dict]) -> set[str]:
     if not inventory.hosts:
         return set()
@@ -368,29 +336,22 @@ def _role_extra(parts: list[str]) -> bool:
 def _read_role(repo: Repo, role: str) -> _Role:
     folder = repo.root / "roles" / role
     includes, defaults, expressions, delegates = set(), [], [], []
-    unreadable = not folder.resolve().is_relative_to(repo.root)
-    variables, unreadable_variables, files = (
-        {"defaults": defaultdict(dict), "vars": defaultdict(dict)},
-        set(),
-        [],
-    )
-    for file in () if unreadable else sorted(_paths(folder)):
+    unreadable = False
+    variables, unreadable_variables, files = {"defaults": {}, "vars": {}}, set(), []
+    for file in sorted(_paths(folder)):
         parts = list(file.relative_to(folder).parts)
-        if not S_ISREG(_mode(file)) or _role_extra(parts):
-            continue
-        if file.is_symlink() and not file.resolve().is_relative_to(repo.root):
-            unreadable = True
+        if not file.is_file() or _role_extra(parts):
             continue
         path = file.relative_to(repo.root).as_posix()
         files.append(path)
         section = parts[0]
         try:
-            if section in variables and len(parts) > 1:
+            if section in variables:
                 values = _vars(repo, path)
-                variables[section][parts[1]].update(values)
+                # A folder such as defaults/main/ counts as one file
+                variables[section].setdefault(tuple(parts[1:2]), {}).update(values)
                 defaults.extend(_aliases(values))
-                continue
-            if section in ("tasks", "handlers", "meta"):
+            elif section in ("tasks", "handlers", "meta"):
                 value = repo.load(path)
                 if _has_encrypted(value):
                     unreadable = True
@@ -399,18 +360,15 @@ def _read_role(repo: Repo, role: str) -> _Role:
                 delegates.extend(
                     place["delegate_to"] for _, place in mappings(value) if "delegate_to" in place
                 )
-                if section == "meta" and isinstance(value, dict):
-                    includes.update(
-                        _role(e) for e in _role_entries({"roles": value.get("dependencies") or []})
-                    )
+                if isinstance(value, dict):  # meta/main.yml
+                    includes.update(map(_role, _role_entries({"roles": value.get("dependencies")})))
                 expressions.extend(_expressions(value))
             else:
                 expressions.extend(_expressions(file.read_text(errors="replace")))
         except CannotRead as err:
-            if section in variables:
-                unreadable_variables.add(path)
-            unreadable |= str(err) != f"{path} is encrypted" or section not in variables
-        except (AnsibleError, AttributeError, TypeError, UnicodeError):
+            unreadable_variables.add(path)
+            unreadable |= not err.encrypted or section not in variables
+        except (AttributeError, TypeError, UnicodeError):
             unreadable = True
     return _Role(
         includes,
@@ -424,45 +382,38 @@ def _read_role(repo: Repo, role: str) -> _Role:
     )
 
 
-def _includes(value: Any) -> Iterator[str | None]:
-    if isinstance(value, list):
-        for item in value:
-            yield from _includes(item)
-    elif isinstance(value, dict):
-        actions = {"include_role", "import_role"}
-        for key, setting in value.items():
-            if not isinstance(key, str):
-                continue
-            if _module(key) in actions:
-                args = value.get("args")
-                yield _task_role({key: setting}) or (args.get("name") if isinstance(args, dict) else None)
-            elif key in ("action", "local_action"):
-                if isinstance(setting, str):
-                    module, _, args = setting.partition(" ")
-                    if _module(module) in actions:
-                        yield parse_kv(args).get("name")
-                elif isinstance(setting, dict):
-                    module = setting.get("module")
-                    if isinstance(module, str) and _module(module) in actions:
-                        args = setting.get("args")
-                        yield setting.get("name") or (args.get("name") if isinstance(args, dict) else None)
-        for key in ("block", "rescue", "always", "tasks", "handlers", "pre_tasks", "post_tasks"):
-            yield from _includes(value.get(key))
+def _includes(tasks: Any) -> Iterator[str | None]:
+    """The roles that a list of tasks or plays brings in by a task. Other data that looks like one doesn't."""
+    for task in tasks if isinstance(tasks, list) else []:
+        if not isinstance(task, dict):
+            continue
+        for inner in (_inside(task), *map(task.get, ("pre_tasks", "tasks", "post_tasks", "handlers"))):
+            yield from _includes(inner)
+        for key, setting in task.items():
+            settings = [setting]  # where the role's name can be, for a key that's the module
+            if key in ("action", "local_action"):
+                settings = []
+                if isinstance(setting, dict):  # action: {module: include_role, name: web}
+                    settings = [setting, setting.get("args")]
+                    setting = setting.get("module")
+                if isinstance(setting, str):  # include_role name=web
+                    key, *inline = setting.split(maxsplit=1) or [""]
+                    settings += inline
+            if isinstance(key, str) and _module(key) in ("include_role", "import_role"):
+                # It can be named inline and under `args:`. Two different names ask.
+                named = {_task_role({key: each}) for each in (*settings, task.get("args"))} - {None}
+                yield named.pop() if len(named) == 1 else None
 
 
-def _with_roles(repo: Repo, roles: dict[str, _Role], names: list[str | None]) -> tuple[set[str], bool]:
+def _with_roles(repo: Repo, roles: dict[str, _Role], plays: list[dict]) -> tuple[set[str], bool]:
+    """The roles these plays bring in, and whether there may be more that Novare can't name."""
+    names = [*(_role(entry) for play in plays for entry in _role_entries(play)), *_includes(plays)]
     found = set()
     dynamic = False
     while names:
         name = names.pop()
-        if (
-            not isinstance(name, str)
-            or not name
-            or name in (".", "..")
-            or "/" in name
-            or TEMPLATE.search(name)
-            or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role"))
-        ):
+        plain = isinstance(name, str) and not re.search("[/{]", name)  # Not a path or a template
+        if not plain or (name not in repo.roles and not AnsibleCollectionRef.is_valid_fqcr(name, "role")):
             dynamic = True
         elif name not in found:
             found.add(name)
@@ -472,94 +423,50 @@ def _with_roles(repo: Repo, roles: dict[str, _Role], names: list[str | None]) ->
 
 
 def _expressions(value: Any, bare: bool = False) -> Iterator[str]:
-    if type(value) is EncryptedString:
-        return
     if isinstance(value, str):
         if bare:
             yield value
-        else:
-            yield from (match[0] for match in TEMPLATE.finditer(value))
+        # Also inside another one's quotes or a condition's, where Ansible still fills it in
+        for template in TEMPLATE.findall(value):
+            yield template
+            yield from TEMPLATE.findall(template[2:])
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from _expressions(key)
-            yield from _expressions(item, isinstance(key, str) and key in CONDITIONS)
-            if isinstance(key, str) and _module(key) == "debug" and isinstance(item, str):
-                yield from _expressions(parse_kv(item).get("var"), bare=True)
+            yield from _expressions(item, key in CONDITIONS)
     elif isinstance(value, list):
         for item in value:
             yield from _expressions(item, bare)
 
 
-def _read_expressions(expressions: Iterable[str]) -> _Reads:
+def _read_expressions(expressions: Iterable[str]) -> set[str]:
+    """The names they use. A lookup that finds a variable by its name counts as `vars`."""
     names = set()
-    dynamic = other_hosts = False
     for expression in expressions:
-        dynamic |= bool(DYNAMIC_VARS.search(expression))
-        other_hosts |= bool(OTHER_HOSTS.search(expression))
+        if VARS_LOOKUP.search(expression):
+            names.add("vars")
         unquoted = re.sub(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", "", expression, flags=re.DOTALL)
         names.update(re.findall(r"(?<![\w.])[^\W\d]\w*", unquoted))
-    return _Reads(frozenset(names), dynamic, other_hosts)
+    return names
 
 
-def _aliases(values: dict) -> Iterator[tuple[str, _Reads]]:
+def _aliases(values: dict) -> Iterator[tuple[str, set[str]]]:
     for key, value in values.items():
         if isinstance(key, str):
             yield key, _read_expressions(_expressions(value))
 
 
-def _through(read: _Reads, aliases: list[tuple[str, _Reads]]) -> _Reads:
-    names = set(read.names)
-    dynamic, other_hosts = read.dynamic, read.other_hosts
+def _through(names: set[str], aliases: list[tuple[str, set[str]]]) -> set[str]:
+    """These names, and the ones their own values use."""
     while True:
-        added = set()
-        for key, value in aliases:
-            if key in names:
-                added.update(value.names)
-                dynamic |= value.dynamic
-                other_hosts |= value.other_hosts
-        if added <= names:
-            return _Reads(frozenset(names), dynamic, other_hosts)
-        names.update(added)
-
-
-def _inventory_aliases(repo: Repo, inventory: InventoryManager) -> dict[str, list[tuple[str, _Reads]]]:
-    aliases = {host.name: list(_aliases(host.vars)) for host in inventory.hosts.values()}
-    for group in inventory.groups.values():
-        values = list(_aliases(group.vars))
-        for host in group.get_hosts():
-            aliases[host.name].extend(values)
-    for kind in ("group_vars", "host_vars"):
-        folder = repo.root / "inventory" / kind
-        known = inventory.groups if kind == "group_vars" else inventory.hosts
-        for file in sorted(_paths(folder)):
-            parts = list(file.relative_to(folder).parts)
-            if not S_ISREG(_mode(file)) or any(part.startswith(".") or part.endswith("~") for part in parts):
-                continue
-            if len(parts) > 1 and file.suffix not in YAML:
-                continue
-            owner = _vars_owner(parts, known)
-            if owner not in known:
-                continue
-            try:
-                values = list(_aliases(_vars(repo, file.relative_to(repo.root).as_posix())))
-            except CannotRead:
-                continue
-            hosts = _group_hosts(inventory, owner) if kind == "group_vars" else {owner}
-            for host in hosts:
-                aliases[host].extend(values)
-    return aliases
-
-
-def _vars_owner(parts: list[str], known: Iterable[str]) -> str:
-    owner = parts[0]
-    if len(parts) == 1 and owner not in known:
-        for extension in (".yml", ".yaml", ".json"):
-            owner = owner.removesuffix(extension)
-    return owner
+        found = names.union(*(reads for key, reads in aliases if key in names))
+        if found == names:
+            return names
+        names = found
 
 
 def _vars(repo: Repo, path: str) -> dict:
-    value = repo.load(path) if S_ISREG(_mode(repo.root / path)) else {}
+    value = repo.load(path) if (repo.root / path).is_file() else {}
     if value is None:
         return {}
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
@@ -578,14 +485,11 @@ def _inventory_variables(repo: Repo, host: Host | None) -> tuple[dict, dict[str,
     for kind, entity in [*(("group_vars", group) for group in groups), ("host_vars", host)]:
         if entity is host:
             values.update(host.vars)
-        try:
-            for path in repo.variable_files(kind, entity.name):
-                try:
-                    values.update(_vars(repo, path))
-                except CannotRead as err:
-                    unreadable[path] = err
-        except CannotRead as err:
-            unreadable[err.path] = err
+        for path in repo.variable_files(kind, entity.name):
+            try:
+                values.update(_vars(repo, path))
+            except CannotRead as err:
+                unreadable[path] = err
     return values, unreadable
 
 
@@ -595,8 +499,6 @@ def _value(value: Any) -> tuple:
         return "mapping", frozenset((_value(key), _value(item)) for key, item in value.items())
     if isinstance(value, (tuple, list)):
         return type(value).__name__, tuple(map(_value, value))
-    if isinstance(value, set):
-        return "set", frozenset(map(_value, value))
     # The same text marked `!unsafe` is no longer a template
     return "scalar", repr(value), is_trusted_as_template(value)
 
@@ -649,6 +551,6 @@ def _changed_settings(old: dict, new: dict, host: str) -> set[str]:
 
 
 def _source(repo: Repo, path: str) -> tuple[dict, dict]:
-    if not S_ISREG(_mode(repo.root / path)):
+    if not (repo.root / path).is_file():
         return {}, {}
     return _inventory_state(repo.read_inventory(path))

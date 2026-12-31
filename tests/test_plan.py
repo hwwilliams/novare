@@ -64,16 +64,37 @@ def test_image_steps(plan, old, new, reasons):
         return f"- docker_container: {{image: '{value}'}}"
 
     [run] = plan({TASK: image(new)}, {TASK: image(old)})
-    assert run.steps == (VersionStep("web", old, new, reasons),)
+    assert run.steps == (VersionStep("example.com/web", old, new, reasons),)
     assert run.policy == ("ask" if reasons else "auto")
+
+
+def test_a_role_named_in_plain_data_cannot_hide_an_upgrade(plan):
+    task = """
+- docker_container: {image: 'example.com/web:{{ web_version }}'}
+- set_fact: {saved: {include_role: {name: legacy}}}
+"""
+    [run] = plan(
+        {GROUP: "web_version: '2.0'"},
+        {
+            GROUP: "web_version: '1.0'",
+            TASK: task,
+            "roles/legacy/vars/main.yml": "web_version: '1.0'",
+            "roles/legacy/tasks/main.yml": "[]",
+        },
+    )
+    assert run.policy == "ask"
+    assert run.steps == (VersionStep("web_version", "1.0", "2.0", ("major version",)),)
 
 
 def test_allowing_another_image_still_asks_for_a_major_update(plan):
     [run] = plan(
         {COMPOSE: "services: {web: {image: 'new/web:2.0'}}"},
-        {COMPOSE: "services: {web: {image: 'old/web:1.2'}}", GROUP: "novare_allow: {web: [another image]}"},
+        {
+            COMPOSE: "services: {web: {image: 'old/web:1.2'}}",
+            GROUP: "novare_allow: {old/web: [another image]}",
+        },
     )
-    assert run.reasons == ("web: major version",)
+    assert run.reasons == ("old/web: major version",)
 
 
 def test_removed_image_and_database_image_change(plan):
@@ -82,15 +103,15 @@ def test_removed_image_and_database_image_change(plan):
         {COMPOSE: "services: {data: {image: 'postgres:16.1'}, web: {image: 'example.com/web:1.2'}}"},
     )
     assert [(step.name, step.reasons) for step in run.steps] == [
+        ("example.com/web", ("container removed",)),
         ("postgres", ("database", "major version")),
-        ("web", ("container removed",)),
     ]
 
 
 def test_compose_template_with_jinja_statements(plan):
     template = "{% if enabled %}\nservices:\n  web:\n    image: example.com/web:1.2\n{% endif %}\n"
     [run] = plan({COMPOSE: template.replace("1.2", "2.0")}, {COMPOSE: template})
-    assert run.reasons == ("web: major version",)
+    assert run.reasons == ("example.com/web: major version",)
 
 
 def test_compose_fallback_asks_about_images_it_misses(plan):
@@ -102,6 +123,124 @@ def test_compose_fallback_asks_about_images_it_misses(plan):
     assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "x: &web postgres:16\nweb:\n  ports: !reset []\n  image: *web\n",
+        "web:\n  ports: !reset []\n  image: >-\n    postgres:16\n",
+        "web:\n  ports: !reset []\n  image: # pinned\n    postgres:16\n",
+        'web:\n  ports: !reset []\n  image: "postgres:\\\n    16"\n',
+        "web:\n  ports: !reset []\n  image:\n    repository: postgres\n    tag: 16\n",
+    ],
+)
+def test_compose_fallback_asks_about_images_written_elsewhere(plan, template):
+    [run] = plan({COMPOSE: template.replace("16", "17")}, {COMPOSE: template})
+    assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
+
+
+@pytest.mark.parametrize(
+    "services",
+    [
+        "services:\n  db:\n    ports: !reset []\n    <<: *db16\n",
+        'services: {"db":*db16}\nnetworks: !reset []\n',
+        "services: {'db' :*db16}\nnetworks: !reset []\n",
+    ],
+)
+def test_compose_fallback_asks_when_a_yaml_alias_may_pick_the_image(plan, services):
+    anchors = "x-16: &db16\n  image: postgres:16\nx-17: &db17\n  image: postgres:17\n"
+    template = anchors + services
+    [run] = plan({COMPOSE: template.replace("*db16", "*db17")}, {COMPOSE: template})
+    assert run.reasons == (f"{COMPOSE} can't be read for version changes.",)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "services:\n  web:\n    ports: !reset []\n    image: example.com/web:1.2\n",
+        "services:\n  web:\n    image: example.com/web:1.2\n---\nservices: {}\n",
+        'services:\n  web:\n    ports: !reset []\n    image: example.com/web:1.2\n    command: "ls a:*b"\n',
+    ],
+)
+def test_compose_files_ansible_cannot_parse_are_compared_line_by_line(plan, template):
+    [run] = plan({COMPOSE: template.replace("1.2", "1.3")}, {COMPOSE: template})
+    assert run.steps == (VersionStep("example.com/web", "example.com/web:1.2", "example.com/web:1.3", ()),)
+    assert run.policy == "auto"
+
+
+RESET = "    ports: !reset []\n"
+CONDITION = "{% if true %}\n    ports: []\n{% endif %}\n"
+
+
+@pytest.mark.parametrize("unloadable", [RESET, CONDITION])
+def test_compose_fallback_sees_services_swap_images(plan, unloadable):
+    old = f"services:\n  primary:\n{unloadable}    image: postgres:16\n  standby:\n    image: postgres:17\n"
+    new = old.replace("primary", "other").replace("standby", "primary").replace("other", "standby")
+    [run] = plan({COMPOSE: new}, {COMPOSE: old})
+    assert run.steps == (
+        VersionStep("postgres", "postgres:16", "postgres:17", ("database", "major version")),
+        VersionStep("postgres", "postgres:17", "postgres:16", ("database", "major version", "older version")),
+    )
+
+
+DB = "  db:\n    image: postgres:{}\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (  # A space before the colon
+            f"services:\n  primary:\n{RESET}    image: postgres:16\n  standby:\n    image: postgres:17\n",
+            f"services:\n  primary :\n{RESET}    image: postgres:17\n  standby :\n    image: postgres:16\n",
+        ),
+        (  # A service of the same name in another block, which moves below
+            f"x-examples:\n{DB.format(17)}services:\n{DB.format(16)}{RESET}",
+            f"services:\n{DB.format(17)}{RESET}x-examples:\n{DB.format(16)}",
+        ),
+    ],
+)
+def test_compose_fallback_tells_apart_services_with_alike_names(plan, old, new):
+    [run] = plan({COMPOSE: new}, {COMPOSE: old})
+    assert [(step.old, step.new) for step in run.steps] == [
+        ("postgres:16", "postgres:17"),
+        ("postgres:17", "postgres:16"),
+    ]
+    assert run.policy == "ask"
+
+
+WEB_SERVICE = f"  web:\n{RESET}    image: example.com/web:1.2\n"
+WORKER_SERVICE = "  worker:\n    image: example.com/worker:1.2\n"
+NEWER_WORKER_IN_IF = "{% if true %}\n" + WORKER_SERVICE.replace("1.2", "1.3") + "{% endif %}\n"
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "services:\n" + WORKER_SERVICE + WEB_SERVICE,
+        "services:\n" + WEB_SERVICE + NEWER_WORKER_IN_IF,
+    ],
+    ids=["reordered", "wrapped in if with a minor bump"],
+)
+def test_compose_fallback_stays_automatic_for_harmless_edits(plan, new):
+    [run] = plan({COMPOSE: new}, {COMPOSE: "services:\n" + WEB_SERVICE + WORKER_SERVICE})
+    assert run.policy == "auto"
+
+
+@pytest.mark.parametrize("unloadable", [RESET, CONDITION])
+def test_compose_fallback_minor_bumps_and_other_role_files_stay_automatic(plan, unloadable):
+    template = f"services:\n  web:\n{unloadable}    image: example.com/web:1.2\n"
+    [run] = plan({COMPOSE: template.replace("1.2", "1.3")}, {COMPOSE: template})
+    assert [(step.new, step.reasons) for step in run.steps] == [("example.com/web:1.3", ())]
+    assert run.policy == "auto"
+    [run] = plan({TASK: "- debug: {msg: new}"}, {COMPOSE: template})
+    assert (run.steps, run.policy) == ((), "auto")
+
+
+def test_compose_fallback_compares_each_image_under_one_key(plan):
+    images = "{% if true %}\nx-images:\n  - image: postgres:16\n  - image: example.com/web:1.2\n{% endif %}\n"
+    [run] = plan({COMPOSE: images.replace("16", "17")}, {COMPOSE: images})
+    assert run.reasons == ("postgres: database", "postgres: major version")
+
+
 def test_free_form_docker_container_image(plan):
     task = "- community.docker.docker_container: name=app image=web:"
     [run] = plan({TASK: task + "2"}, {TASK: task + "1"})
@@ -109,20 +248,19 @@ def test_free_form_docker_container_image(plan):
     assert run.policy == "ask"
 
 
-def test_image_allowance_uses_full_names_when_short_names_collide(plan):
-    other = "roles/helper/tasks/main.yml"
-    task = "- docker_container: {image: '"
-    [run] = plan(
-        {TASK: task + "one/web:2'}", other: task + "two/web:2'}"},
-        {
-            TASK: task + "one/web:1'}",
-            other: task + "two/web:1'}",
-            BOOK: "- {hosts: web, roles: [web, helper]}",
-            GROUP: "novare_allow: {web: [major version], one/web: [major version]}",
-        },
-    )
-    assert tuple(step.name for step in run.steps) == ("one/web", "two/web")
-    assert run.reasons == ("two/web: major version",)
+@pytest.mark.parametrize(
+    ("image", "allowed", "policy"),
+    [
+        ("example.com/web", "web", "ask"),
+        ("example.com/web", "example.com/web", "auto"),
+        ("{{ registry }}/web", "{{ registry }}/web", "auto"),
+    ],
+)
+def test_an_image_is_allowed_by_its_full_name(plan, image, allowed, policy):
+    compose = f"services: {{web: {{image: '{image}:1'}}}}"
+    allow = f'novare_allow: {{"{allowed}": [major version, versions can\'t be compared]}}'
+    [run] = plan({COMPOSE: compose.replace(":1", ":2")}, {COMPOSE: compose, GROUP: allow})
+    assert run.policy == policy
 
 
 @pytest.mark.parametrize("new_path", [COMPOSE, "roles/web/files/compose.yml"])
@@ -223,6 +361,26 @@ def test_database_image_uses_version_aliases_and_names_without_suffixes(
     assert run.policy == "ask"
 
 
+@pytest.mark.parametrize(
+    ("image", "old", "new", "reasons"),
+    [
+        ("{{ app }}", "app: web:1.2", "app: web:1.3", ()),
+        ("{{ app }}", "app: web:1.2", "app: web:2.0", ("major version",)),
+        ("{{ app }}", "app: web", "app: other", ("another image", "versions can't be compared")),
+        ("{{ app }}", "", "app: web:1.2", ()),
+        (
+            "{{ registry | default('docker.io') }}/web:1.2",
+            "",
+            "registry: 192.0.2.5:5000",
+            ("versions can't be compared",),
+        ),
+    ],
+)
+def test_variable_that_holds_a_whole_image_or_a_registry(plan, image, old, new, reasons):
+    [run] = plan({DEFAULTS: new}, {DEFAULTS: old, TASK: f'- docker_container: {{image: "{image}"}}'})
+    assert [step.reasons for step in run.steps] == [reasons]
+
+
 @pytest.mark.parametrize("override", [False, True])
 def test_roles_with_conflicting_version_defaults_ask(plan, override):
     [run] = plan(
@@ -306,14 +464,16 @@ def test_host_versions_only_reach_their_host(plan, serial):
     ("settings", "why"),
     [
         ("novare_policy: ask", "The host's policy is ask."),
-        ("novare_policy: false", "novare_policy must be auto or ask."),
-        ("novare_policy: !vault ciphertext", "novare_policy is encrypted."),
-        ('novare_policy: "{{ chosen }}"', "novare_policy is a template."),
+        ("novare_policy: false", "novare_policy must be auto or ask, in plain text."),
+        ("novare_policy: !vault ciphertext", "novare_policy must be auto or ask, in plain text."),
+        ('novare_policy: "{{ chosen }}"', "novare_policy must be auto or ask, in plain text."),
         ("novare_policy: [", "can't be read and may set the policy"),
         ("novare_policy: ask\nnovare_policy: auto", "can't be read and may set the policy"),
         ("novare_allow: {all: older version}", "novare_allow must map"),
         ("novare_allow: {all: [unknown]}", "novare_allow must map"),
         ("novare_allow: {all: [{unknown: true}]}", "novare_allow must map"),
+        ("novare_allow: {5: [major version]}", "novare_allow must map"),
+        ("novare_allow: {~: [major version]}", "novare_allow must map"),
     ],
 )
 def test_bad_or_strict_policy_asks(plan, settings, why):
@@ -359,6 +519,12 @@ def test_an_encrypted_file_does_not_make_a_host_ask(plan):
     assert run.steps == (VersionStep("app_image", "web:1.0.1", "web:1.0.2", ()),)
 
 
+@pytest.mark.parametrize(("text", "policy"), [(VAULT, "auto"), ("[", "ask")])
+def test_role_variables_ask_when_broken_but_not_when_encrypted(plan, text, policy):
+    [run] = plan({TASK: "- debug: {msg: changed}"}, {"roles/web/vars/main/extra.yml": text})
+    assert run.policy == policy
+
+
 @pytest.mark.parametrize("old", ["app_tag: !vault abc", VAULT])
 def test_changed_encrypted_version_asks(plan, old):
     [run] = plan(
@@ -367,6 +533,27 @@ def test_changed_encrypted_version_asks(plan, old):
     )
     assert run.policy == "ask"
     assert any("can't be read" in reason or "can't be compared" in reason for reason in run.reasons)
+
+
+def test_a_boolean_rewritten_as_text_still_asks(plan):
+    compose = "services: {web: {image: 'postgres:{{ 16 if flag is true else 17 }}'}}"
+    [run] = plan({HOST: "flag: 'True'"}, {HOST: "flag: true", COMPOSE: compose})
+    assert run.policy == "ask"
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "changes"),
+    [
+        # It changed
+        (HOST, VAULT, {HOST: VAULT + "33"}),
+        # Only the new commit uses it for this host
+        ("roles/helper/vars/main.yml", None, {BOOK: "- {hosts: web, roles: [web, helper]}"}),
+    ],
+    ids=["changed", "new to the host"],
+)
+def test_an_encrypted_file_asks_when_it_may_hold_a_new_version(plan, path, old, changes):
+    [run] = plan(changes, {path: old or VAULT})
+    assert f"{path} can't be read for version changes." in run.reasons
 
 
 @pytest.mark.parametrize("section", ["priority", "depth"])
@@ -445,6 +632,20 @@ def test_delegating_to_an_ask_host_from_the_playbook(plan):
         },
     )
     assert run.reasons == (f"another host ({PEER})",)
+
+
+def test_delegating_to_a_host_whose_variables_file_is_now_skipped(plan):
+    target = "db-01.example.com"
+    task = f"- debug: {{msg: hello}}\n  delegate_to: {target}"
+    [run] = plan(
+        {TASK: task.replace("hello", "bye"), "inventory/group_vars/db/main.yml": "unused: 1"},
+        {
+            TASK: task,
+            SOURCE: f"{INVENTORY}\ndb: {{hosts: {{{target}: }}}}",
+            "inventory/group_vars/db.yml": "novare_policy: ask",
+        },
+    )
+    assert run.reasons == (f"another host ({target})",)
 
 
 def test_change_analysis_reasons_cannot_be_lifted(plan):

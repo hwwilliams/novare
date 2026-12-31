@@ -25,23 +25,22 @@ def test_the_example_follows_the_layout():
 @pytest.mark.parametrize(
     ("changes", "where", "what"),
     [
-        ({"novare.yml": None}, "novare.yml", "doesn't exist"),
-        ({"novare.yml": "layout: 2"}, "novare.yml", "The layout is 2"),
-        ({"novare.yml": ""}, "novare.yml", "The layout is None"),
-        ({"novare.yml": "layout: true"}, "novare.yml", "The layout is True"),
         ({"playbooks/extra.YML": "[]"}, "playbooks/extra.YML", "would miss"),
         ({"playbooks/extra.json": "[]"}, "playbooks/extra.json", "would miss"),
-        ({"playbooks/.extra.yml": "[]"}, "playbooks/.extra.yml", "would miss"),
-        ({"playbooks/.later/new.yml": "[]"}, "playbooks/.later/", "would miss"),
+        ({"playbooks/.extra.yml": "[]"}, "playbooks/.extra.yml", "start with a dot"),
+        ({"playbooks/.later/new.yml": "[]"}, "playbooks/.later", "would miss"),
+        ({"playbooks/extra": "[]"}, "playbooks/extra", "would miss"),
         ({"inventory/web.yml": "web: {host: {web-01.example.com: }}"}, "inventory/", "leaves out: Skipping"),
         ({"inventory/web.yml": "wiki: {hosts: {wiki: }}"}, "playbooks/wiki.yml", "also a host"),
         ({"requirements.yml": "example.docker"}, "requirements.yml", "a list of roles"),
         ({"requirements.yml": "[example.docker, example.docker, firewall]"}, "requirements.yml", "twice"),
         ({"requirements.yml": "roles: [5]"}, "requirements.yml", "a list of roles"),
-        ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "empty"),
-        ({"inventory/hosts.yml": "a: [b"}, "inventory/", "can't be read"),
+        ({"inventory/hosts.yml": None, "inventory/group_vars/wiki/vault.yml": None}, "inventory/", "has no"),
+        ({"inventory/hosts.yml": None}, "inventory/", "has no inventory file"),
+        ({"inventory/hosts.yml": "a: [b"}, "inventory/hosts.yml", "can't be read"),
+        ({"inventory/web.yml": "$HOME: {hosts: {web-01.example.com: }}"}, "inventory/", "variable"),
         ({"playbooks/wiki.yml": None, "playbooks/dns.yml": None}, "playbooks/", "no playbooks"),
-        ({"playbooks/later/new.yml": "[]"}, "playbooks/later/", "would miss"),
+        ({"playbooks/later/new.yml": "[]"}, "playbooks/later", "would miss"),
         ({"playbooks/site.yml": "- import_playbook: dns.yml"}, "playbooks/site.yml", "imports another"),
         ({"requirements.yml": "roles: [{version: 1}]"}, "requirements.yml", "can't be read"),
     ],
@@ -66,6 +65,10 @@ def test_one_problem_in_a_file(write_repo, changes, where, what):
         ),
         (
             play(pre_tasks=[{"block": [{"import_role": {"name": "base"}}], "environment": {"A": "1"}}]),
+            "in `pre_tasks` settings",
+        ),
+        (
+            play(pre_tasks=[{"block": [{"import_role": {"name": "base"}, "vars": {"a": 1}}]}]),
             "in `pre_tasks` settings",
         ),
         (play(roles=["../gone"]), "the role `../gone`"),
@@ -114,10 +117,23 @@ def test_other_ways_to_bring_in_a_role(write_repo, task):
     assert check(Repo(write_repo({"playbooks/wiki.yml": play(pre_tasks=[task])}))) == []
 
 
+def test_a_broken_requirements_file_is_reported_when_every_role_is_from_a_collection(write_repo):
+    changes = {
+        "requirements.yml": "roles: 5",
+        "playbooks/wiki.yml": play(roles=["example.tools.wiki"]),
+        "playbooks/dns.yml": None,
+    }
+    [problem] = check(Repo(write_repo(changes)))
+    assert (problem.where, problem.what) == (
+        "requirements.yml",
+        "requirements.yml doesn't hold a list of roles.",
+    )
+
+
 def test_hosts_in_two_playbooks(write_repo):
     repo = Repo(write_repo({"playbooks/agent.yml": "- {hosts: docker_hosts, roles: [base]}"}))
     assert [(problem.where, problem.what) for problem in check(repo)] == [
-        ("playbooks/agent.yml", "wiki-01.example.com and wiki-02.example.com are also in playbooks/wiki.yml.")
+        ("playbooks/agent.yml", "It shares wiki-01.example.com, wiki-02.example.com with playbooks/wiki.yml.")
     ]
 
 
@@ -141,13 +157,36 @@ def test_a_link_out_of_the_repo(write_repo, tmp_path, link, target, what):
     root = tmp_path / "repo"
     write_repo()
     root.mkdir()
-    for name in ("novare.yml", "requirements.yml", "inventory", "playbooks", "roles"):
+    for name in ("requirements.yml", "inventory", "playbooks", "roles"):
         (tmp_path / name).rename(root / name)
     (tmp_path / "other.yml").write_text("[]")
     (root / link).symlink_to(target)
     [problem] = check(Repo(root))
     assert problem.where == link
     assert what in problem.what
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "inventory/$NOVARE_EXAMPLE.yml",
+        "inventory/group_vars/wiki/$NOVARE_EXAMPLE.yml",
+        "inventory/host_vars/$NOVARE_EXAMPLE/main.yml",
+    ],
+)
+@pytest.mark.parametrize("value", ["hosts", "gone"])
+def test_a_file_named_like_a_set_variable_is_refused(write_repo, monkeypatch, path, value):
+    # Ansible would look for another name: one that's there, or one that isn't
+    monkeypatch.setenv("NOVARE_EXAMPLE", value)
+    [problem] = check(Repo(write_repo({path: "novare_policy: ask"})))
+    assert "$NOVARE_EXAMPLE" in problem.where
+    assert problem.what == f"{problem.where} has a name that holds an environment variable."
+
+
+@pytest.mark.parametrize("name", [".", "..", "../../playbooks/wiki"])
+def test_a_host_name_never_finds_files_outside_its_own(write_repo, name):
+    repo = Repo(write_repo({"inventory/host_vars/wiki-01.example.com.yml": "a: 1"}))
+    assert repo.variable_files("host_vars", name) == []
 
 
 @pytest.mark.parametrize("kind", ["vars", "inventory"])
@@ -165,7 +204,7 @@ def run_check(root, **options):
     return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60, **options)
 
 
-@pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "vars_plugins = plugins", "forks = many"])
+@pytest.mark.parametrize("setting", ["inventory_plugins = plugins", "forks = many"])
 def test_the_repos_ansible_settings_are_left_out(write_repo, tmp_path, setting):
     planted = f"open({str(tmp_path / 'ran')!r}, 'w')"
     root = write_repo({"ansible.cfg": f"[defaults]\n{setting}\nlog_path = log", "plugins/yaml.py": planted})

@@ -2,13 +2,10 @@
 
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from urllib.parse import urlsplit
 
-
-class SettingsError(Exception):
-    """The settings can't be read or used."""
+from novare import NovareError
 
 
 @dataclass(frozen=True)
@@ -38,70 +35,43 @@ def load_settings(path: Path) -> Settings:
         with path.open("rb") as file:
             values = tomllib.load(file)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-        raise SettingsError("Can't read the settings as TOML.") from None
+        raise NovareError("Can't read the settings as TOML.") from None
 
-    defaults = {
-        "branch": "main",
-        "ssh_key": None,
-        "check_every": 60,
-        "vault_password_file": None,
-        "time_limit_minutes": 60,
-        "keep_logs_days": 30,
-        "telegram_token_file": None,
-        "telegram_chat_id": None,
-    }
-    for key in values.keys() - {"repo", "data", *defaults}:
-        raise SettingsError(f"Unknown setting {key!r}.")
+    for key in values.keys() - {each.name for each in fields(Settings)}:
+        raise NovareError(f"Unknown setting {key!r}.")
     for key in ("repo", "data"):
         if key not in values:
-            raise SettingsError(f"The {key} setting is required.")
-    for key in ("repo", "data", "branch", "ssh_key", "vault_password_file", "telegram_token_file"):
-        if key in values and (
-            not isinstance(values[key], str) or not values[key].strip() or "\0" in values[key]
-        ):
-            raise SettingsError(f"The {key} setting must be nonempty text.")
-    defaults.update(values)
-    chat = defaults["telegram_chat_id"]
-    if type(chat) is int:
-        chat = str(chat)
-    if chat is not None and (not isinstance(chat, str) or not re.fullmatch(r"-?[0-9]+|@\w+", chat)):
-        raise SettingsError("The telegram_chat_id setting must be a chat's number or @name.")
-    if (chat is None) != (defaults["telegram_token_file"] is None):
-        raise SettingsError("Set both telegram_token_file and telegram_chat_id, or neither.")
-    if type(defaults["check_every"]) is not int or defaults["check_every"] < 10:
-        raise SettingsError("The check_every setting must be a whole number of at least 10 seconds.")
-    for key, unit in (("time_limit_minutes", "minute"), ("keep_logs_days", "day")):
-        if type(defaults[key]) is not int or defaults[key] < 1:
-            raise SettingsError(f"The {key} setting must be a whole number of at least 1 {unit}.")
+            raise NovareError(f"The {key} setting is required.")
+    paths = ("data", "ssh_key", "vault_password_file", "telegram_token_file")
+    for key in ("repo", "branch", *paths):
+        if key in values and (not isinstance(values[key], str) or not values[key].strip()):
+            raise NovareError(f"The {key} setting must be nonempty text.")
+    if "telegram_chat_id" in values:
+        chat = values["telegram_chat_id"] = str(values["telegram_chat_id"])
+        if not re.fullmatch(r"-?[0-9]+|@\w+", chat):
+            raise NovareError("The telegram_chat_id setting must be a chat's number or @name.")
+    if ("telegram_chat_id" in values) != ("telegram_token_file" in values):
+        raise NovareError("Set both telegram_token_file and telegram_chat_id, or neither.")
+    for key, least, unit in (
+        ("check_every", 10, "seconds"),
+        ("time_limit_minutes", 1, "minute"),
+        ("keep_logs_days", 1, "day"),
+    ):
+        if key in values and (type(values[key]) is not int or values[key] < least):
+            raise NovareError(f"The {key} setting must be a whole number of at least {least} {unit}.")
 
     anchor = path.absolute().parent
     repo = values["repo"]
     if "://" in repo:
-        try:
-            address = urlsplit(repo)
-            if address.scheme not in ("https", "ssh") or not address.hostname:
-                raise ValueError
-        except ValueError:
-            raise SettingsError("The repo setting must be an HTTPS or SSH address or a local path.") from None
-    elif not re.match(r"^(?:[^/@:]+@)?(?:\[[^\]]+\]|[^/:]+):[^:].*", repo):
-        repo = str(anchor / Path(repo).expanduser())
+        if not repo.startswith(("https://", "ssh://")):
+            raise NovareError("The repo setting must be an HTTPS or SSH address or a local path.")
+    elif ":" not in repo.partition("/")[0]:  # Git reads anything else as host:path
+        values["repo"] = str(anchor / Path(repo).expanduser())
 
-    def local(key: str) -> Path | None:
-        return anchor / Path(defaults[key]).expanduser() if defaults[key] is not None else None
+    for key in paths:
+        if key in values:
+            values[key] = anchor / Path(values[key]).expanduser()
+    if ":" in str(values["data"]):  # Ansible reads it as the end of one folder in a list
+        raise NovareError("The data setting can't point to a folder with a colon in its path.")
 
-    data = anchor / Path(values["data"]).expanduser()
-    if ":" in str(data):  # Ansible reads it as the end of one folder in a list
-        raise SettingsError("The data setting can't point to a folder with a colon in its path.")
-
-    return Settings(
-        repo,
-        data,
-        defaults["branch"],
-        local("ssh_key"),
-        defaults["check_every"],
-        local("vault_password_file"),
-        defaults["time_limit_minutes"],
-        defaults["keep_logs_days"],
-        local("telegram_token_file"),
-        chat,
-    )
+    return Settings(**values)

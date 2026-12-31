@@ -11,3 +11,7 @@ USER_ENVIRONMENT = dict(os.environ)
 for _name in [name for name in os.environ if name.startswith("ANSIBLE_")]:
     del os.environ[_name]
 os.environ["ANSIBLE_CONFIG"] = str(Path(__file__).with_name("ansible.cfg"))
+
+
+class NovareError(Exception):
+    """An error whose text is all the user needs to see."""
