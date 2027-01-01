@@ -1,0 +1,34 @@
+# Novare's service: it watches the branch and runs playbooks. See docs/systemd.md.
+# Change it with `systemctl edit novare`, because an upgrade replaces this file.
+[Unit]
+Description=Novare, which deploys Ansible playbooks after a merge
+Documentation=https://github.com/hwwilliams/novare/blob/main/docs/systemd.md
+
+[Service]
+Type=exec
+User=novare
+Group=novare
+StateDirectory=novare
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/novare
+# Ansible needs a UTF-8 locale. SSH runs jump hosts through SHELL, and the account's own shell runs
+# nothing. The environment file can change both.
+Environment=LANG=C.UTF-8 SHELL=/bin/sh
+EnvironmentFile=/etc/novare/environment
+ExecStart=/opt/novare/venv/bin/novare serve --settings /etc/novare/novare.toml
+
+# Only Novare is signalled, and it stops Ansible itself: it gives it 10 seconds, then kills it. systemd
+# kills whatever is left once Novare has exited.
+KillMode=mixed
+TimeoutStopSec=60
+
+# Exit code 2 means the settings or the queue can't be used. A restart would fail the same way.
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+
+# No sandbox options here. A playbook can work on this computer, with `become` too, and each option
+# limits what it can do.
+
+[Install]
+WantedBy=multi-user.target

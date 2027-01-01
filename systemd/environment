@@ -1,0 +1,6 @@
+# Environment variables for Novare and the playbooks it runs, at /etc/novare/environment.
+# Write one NAME=value on each line, without `export`. Restart Novare after a change.
+# Novare sets a few Ansible variables itself, such as ANSIBLE_CONFIG when your repo has an ansible.cfg.
+#
+# ANSIBLE_FORKS=10
+# HTTPS_PROXY=http://proxy.example.com:3128
