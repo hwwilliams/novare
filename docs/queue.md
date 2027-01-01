@@ -26,7 +26,7 @@ The [web page](web.md) has buttons for approving, retrying, skipping, pausing an
 
 A failed run holds back only the runs that depend on it. The exception is a failure on a [critical host](deploys.md#critical-hosts), which holds back every other run.
 
-A host you've repaired takes new changes again, even while another host of the same run is still broken. A change to it still waits if it touches a file that the failed run changed. It also waits if it touches a file that an unfinished fix for the broken host changes.
+Unless the failed run included a critical host, a host you've repaired takes new changes again while another host of that run is still broken. A change to it still waits if it touches a file that the failed run changed. It also waits if it touches a file that an unfinished fix for the broken host changes.
 
 ## Roll back a deploy
 

@@ -7,7 +7,7 @@ Novare deploys your Ansible playbooks after you merge a change. It works out whi
 ## How it works
 
 1. You merge a change to your Ansible repo.
-2. Novare works out which playbooks and hosts the change reaches, and queues a run for each playbook.
+2. Novare works out which playbooks and hosts the change reaches, and queues the runs.
 3. A run for hosts [set to `auto`](docs/deploys.md#which-hosts-deploy-by-themselves) normally starts by itself. A run for any other host waits until you approve it, so waiting is the default.
 4. Novare runs the playbooks one at a time and keeps their output.
 
@@ -44,7 +44,7 @@ Novare runs on a Linux machine that can reach your hosts over SSH. Your Ansible 
 ## Roadmap
 
 - [One installation guide](https://github.com/hwwilliams/novare/issues/16) for systemd and Docker Compose, with upgrades and recovery.
-- [The web page over the network](https://github.com/hwwilliams/novare/issues/13), with sign-in through a trusted reverse proxy such as Authentik.
+- [The web page over the network](https://github.com/hwwilliams/novare/issues/12), where a trusted reverse proxy signs in one operator group. Authentik will be the first documented example.
 - [A view of the containers actually running](https://github.com/hwwilliams/novare/issues/17) on a host, next to what Git declares.
 
 ## Contributing
