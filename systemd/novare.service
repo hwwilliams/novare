@@ -17,9 +17,12 @@ Environment=LANG=C.UTF-8 SHELL=/bin/sh
 EnvironmentFile=/etc/novare/environment
 ExecStart=/opt/novare/venv/bin/novare serve --settings /etc/novare/novare.toml
 
-# Only Novare is signalled, and it stops Ansible itself: it gives it 10 seconds, then kills it. systemd
-# kills whatever is left once Novare has exited.
+# Only Novare is signalled. It stops Ansible itself, kills it after 10 seconds, and records the run as
+# failed. If systemd signalled Ansible too, a task that ignores SIGTERM would be out of Novare's reach
+# and hold the stop until the timeout. systemd kills whatever is left once Novare has exited.
 KillMode=mixed
+# Time to stop Ansible and record that. If systemd kills Novare first, the next start runs the
+# playbook again.
 TimeoutStopSec=60
 
 # Exit code 2 means the settings or the queue can't be used. A restart would fail the same way.

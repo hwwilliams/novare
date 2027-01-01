@@ -192,16 +192,17 @@ sudo systemctl enable --now novare
 sudo journalctl -u novare -n 20
 ```
 
-The log shows these two lines:
+The log shows these lines:
 
 ```text
 Watching the main branch.
 The queue is paused, so nothing will deploy until you run `novare resume`.
+Commit 1f0c9a2d7b34 counts as already deployed, so only later merges deploy.
 ```
 
-As [at the first start in the quick start](quick-start.md#6-start-novare), the newest commit counts as already deployed. If Novare can't fetch the branch, the log says why.
+Wait for the last line before you merge, and read the log again if it isn't there yet. If Novare can't fetch the branch, or the branch breaks the layout, the log says why.
 
-Both lines come before the first fetch, so wait a few seconds and read the log again. Then merge a small change, such as the one in [step 5 of the quick start](quick-start.md#5-plan-a-change). Within about a minute, the log shows `Planned` and the commit. If it shows neither that nor an error, merge another change. Look at what's queued before you let anything run:
+Then merge a small change, such as the one in [step 5 of the quick start](quick-start.md#5-plan-a-change). Within about a minute, the log shows `Planned` and the commit. If it shows neither that nor an error, check that the push reached your branch. Look at what's queued before you let anything run:
 
 ```sh
 novarectl status
@@ -248,9 +249,18 @@ Then stop the service:
 sudo systemctl stop novare
 ```
 
-**A stop during a run can leave a host half deployed.** A reboot does the same. Novare asks Ansible to stop, kills it after 10 seconds if it hasn't, and then exits. Until the next start, `status` still lists the run as `running`. At the next start, Novare marks it failed and queues it to run once more without asking. It waits if the queue is paused, so you can `skip` it.
+**A stop during a run can leave a host half deployed.** A reboot stops the service too. Novare asks Ansible to stop, kills it after 10 seconds if it hasn't, marks the run failed and exits. The log says:
 
-If Novare crashes, systemd starts it again after 30 seconds. If it can't use its settings or its queue, it stays stopped. `systemctl status novare` then shows `failed`, and `sudo journalctl -u novare -n 20` says why. Fix the problem and run `sudo systemctl restart novare`. Restart it after a change to the settings or the environment file too, and pause first so the restart doesn't stop a run.
+```text
+Run #1 failed. Novare was stopped during this run.
+Stopped.
+```
+
+Novare doesn't run that playbook again by itself. `novarectl retry 1` queues it again, and `novarectl skip 1` drops it. While the failure is open, a later merge that changes something on one of its hosts waits for your approval.
+
+A crash, a power cut or a forced kill leaves no time to record the stop. At the next start, Novare then marks the run failed and **runs the playbook once more without asking**, unless the queue is paused. After a crash, that start comes 30 seconds later, so run `novarectl pause` first to hold the run. Do the same before you start Novare again if the log says `Can't record the stop`. A held run waits under a new number, and you can `skip` it.
+
+If Novare can't use its settings or its queue, it stays stopped. `systemctl status novare` then shows `failed`, and `sudo journalctl -u novare -n 20` says why. Fix the problem and run `sudo systemctl restart novare`. Restart it after a change to the settings or the environment file too, and pause first so the restart doesn't stop a run.
 
 The service starts without waiting for the network, because Novare tries a failed fetch again.
 

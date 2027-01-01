@@ -32,10 +32,10 @@ def test_ssh_can_start_a_jump_host():
     assert "SHELL=/bin/sh" in unit_of("novare.service")["Environment"].split()  # Not the account's nologin
 
 
-def test_systemd_leaves_novare_time_to_stop_ansible():
+def test_systemd_leaves_novare_time_to_stop_ansible_and_record_it():
     serve = unit_of("novare.service")
-    assert serve["KillMode"] == "mixed"  # Only Novare gets SIGTERM, and it stops Ansible itself
-    assert int(serve["TimeoutStopSec"]) >= STOP_AFTER + 30  # With room to clean up afterwards
+    assert serve["KillMode"] == "mixed"  # Only Novare gets SIGTERM, so it can find all that Ansible started
+    assert int(serve["TimeoutStopSec"]) >= STOP_AFTER + 30  # With room to record the stop afterwards
 
 
 def test_systemd_does_not_restart_into_the_same_error(tmp_path):
