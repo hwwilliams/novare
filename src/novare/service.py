@@ -52,6 +52,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
         if problem := queue.snapshot().problem:
             return False, problem.message
+        code, failure = None, STOPPED  # What a stop records, until the playbook has ended
         try:
             run = queue.start_next()
             if run is None:
@@ -65,7 +66,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         except KeyboardInterrupt:
             # A closed terminal refuses output, and that error mustn't take the place of the stop
             with contextlib.suppress(OSError):
-                _record_stop(queue, say)
+                _record_stop(queue, say, code, failure)
             raise
         say(_ended(done))
         return True, None
@@ -73,12 +74,12 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         return False, str(err)
 
 
-def _record_stop(queue: Queue, say: Callable[[str], None]) -> None:
-    """Fail the run that a stop cut short, so that the next start doesn't repeat it."""
+def _record_stop(queue: Queue, say: Callable[[str], None], code: int | None, failure: str | None) -> None:
+    """Record how a run ended that a stop left marked as running, so that the next start doesn't repeat it."""
     try:
         # This service holds the lock, so a run that's marked as running is its own
         if running := queue.snapshot().running:
-            done = queue.finish(running.id, None, failure=STOPPED)
+            done = queue.finish(running.id, code, failure=failure)
             say(_ended(done))
     except NovareError as err:  # The next start then finds the run still marked as running
         say(f"Can't record the stop, so the next start may run the playbook again without asking. {err}")

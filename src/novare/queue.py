@@ -606,16 +606,20 @@ class Queue:
             return _snapshot(db), tuple(map(_run, finished))
 
     def unsent(self) -> tuple[QueuedRun, ...]:
-        """Each run that waits for approval or failed lately, and hasn't had that message."""
+        """Each run that waits for approval or failed lately, and hasn't had that message.
+
+        A run that a stop failed counts however long ago that was, because no service was there to send it.
+        """
         with _connect(self.path) as db:
             rows = db.execute(
                 """SELECT * FROM runs
                    WHERE (status = 'waiting'
-                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL AND ended_at >= ?))
+                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL AND ended_at >= ?)
+                          OR (status = 'failed' AND failure = ?))
                    AND NOT EXISTS (SELECT 1 FROM sent WHERE run_id = runs.id AND sent.kind =
                        CASE WHEN runs.status = 'waiting' THEN 'approval' ELSE 'failure' END)
                    ORDER BY id""",
-                (self._clock() - NEWS_FOR,),
+                (self._clock() - NEWS_FOR, STOPPED),
             )
             return tuple(map(_run, rows))
 

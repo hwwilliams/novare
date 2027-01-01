@@ -9,7 +9,7 @@ from conftest import ASK, CHANGE, git
 
 from novare import NovareError, cli, service
 from novare.merges import UNKNOWN_END
-from novare.queue import QueueError
+from novare.queue import Queue, QueueError
 from novare.service import step
 
 
@@ -276,6 +276,16 @@ def test_a_run_that_a_stop_cut_short_fails_and_is_not_repeated(plan_change, sett
     assert said[-1] == "Run #1 failed. Novare was stopped during this run."
 
 
+def test_a_run_that_a_stop_failed_is_still_news_days_later(plan_change, settings, queue, monkeypatch):
+    plan_change()
+    with queue.service() as lock:
+        run_and_stop(settings, queue, lock, monkeypatch)
+    later = Queue(settings.queue_file, clock=lambda: time.time() + 3 * 24 * 60 * 60)
+    assert [run.id for run in later.unsent()] == [1]
+    queue.retry(1)  # Someone has seen it
+    assert later.unsent() == ()
+
+
 def test_a_merge_after_a_stop_asks_before_it_starts(plan_change, commit, settings, queue, monkeypatch):
     second = plan_change()
     with queue.service() as lock:
@@ -287,28 +297,41 @@ def test_a_merge_after_a_stop_asks_before_it_starts(plan_change, commit, setting
     assert newest.status == "waiting" and UNKNOWN_END in newest.reasons
 
 
-@pytest.mark.parametrize(("stopped_at", "status"), [("started", "failed"), ("saved", "done")])
+@pytest.mark.parametrize(
+    ("stopped_at", "status", "line"),
+    [
+        ("started", "failed", ["Run #1 failed. Novare was stopped during this run."]),
+        ("saving", "done", ["Run #1 done."]),  # The playbook ended, so its result is what's saved
+        ("saved", "done", []),
+    ],
+)
 def test_a_stop_just_before_or_after_the_playbook(
-    plan_change, settings, queue, monkeypatch, stopped_at, status
+    plan_change, settings, queue, monkeypatch, stopped_at, status, line
 ):
     plan_change()
     monkeypatch.setattr(service, "run_playbook", lambda *args: 0)
-    if stopped_at == "saved":  # The result is in the queue, and nothing has read it yet
-        finish = queue.finish
-        monkeypatch.setattr(queue, "finish", lambda *args, **kwargs: stop(finish(*args, **kwargs)))
+    finish = queue.finish
+
+    def stopped_finish(*args, **kwargs):
+        monkeypatch.setattr(queue, "finish", finish)  # Only the first save is cut short
+        if stopped_at == "saved":  # The result is in the queue, and nothing has read it yet
+            finish(*args, **kwargs)
+        stop()
+
+    if stopped_at != "started":
+        monkeypatch.setattr(queue, "finish", stopped_finish)
 
     said = []
 
-    def say(line):
-        said.append(line)
-        if stopped_at == "started" and " started: " in line:
+    def say(text):
+        said.append(text)
+        if stopped_at == "started" and " started: " in text:
             stop()
 
     with queue.service() as lock, pytest.raises(KeyboardInterrupt):
         step(settings, queue, lock, say)
     assert [run.status for run in queue.history()] == [status]
-    # Only a run with no saved end is recorded, and gets a line
-    assert said[1:] == (["Run #1 failed. Novare was stopped during this run."] if status == "failed" else [])
+    assert said[1:] == line  # Nothing more once the result is saved
 
 
 def test_a_stop_that_cannot_be_recorded_leaves_the_run_to_repeat(plan_change, settings, queue, monkeypatch):
