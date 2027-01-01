@@ -115,7 +115,7 @@ sudo install -o root -g novare -m 0640 systemd/novare.toml systemd/environment /
 sudoedit /etc/novare/novare.toml
 ```
 
-The [settings table](../README.md#run-the-service) lists every setting. If you set `data` to another folder, such as `/srv/novare`, make it for the account first, outside `/home`:
+The [settings table](configuration.md#settings) lists every setting. If you set `data` to another folder, such as `/srv/novare`, make it for the account first, outside `/home`:
 
 ```sh
 sudo install -d -o novare -g novare -m 0700 /srv/novare
@@ -129,7 +129,7 @@ If your repo has Ansible Vault values, give the account its own copy of the pass
 sudo install -o root -g novare -m 0440 ~/.vault-pass /etc/novare/vault-pass
 ```
 
-For [Telegram messages](../README.md#messages), make the token's file, paste the token into it, and set both Telegram settings:
+For [Telegram messages](configuration.md#telegram-messages), make the token's file, paste the token into it, and set both Telegram settings:
 
 ```sh
 sudo install -o root -g novare -m 0440 /dev/null /etc/novare/telegram-token
@@ -236,13 +236,13 @@ novarectl approve 1
 
 ## Control it
 
-`novarectl` runs a Novare command as the `novare` account, with its settings. Use it for every [command that controls the queue](../README.md#control-the-queue). Where Novare prints or sends a command such as `novare approve 3`, type `novarectl approve 3`.
+`novarectl` runs a Novare command as the `novare` account, with its settings. Use it for every [command that controls the queue](queue.md#commands). Where Novare prints or sends a command such as `novare approve 3`, type `novarectl approve 3`.
 
 To plan or check a change in your own clone, run Novare as yourself, as in `/opt/novare/venv/bin/novare plan main`.
 
 ## The web page
 
-The [web page](../README.md#see-it-on-a-web-page) is a second unit, which you can leave off. Start it after `novare`:
+The [web page](web.md) is a second unit, which you can leave off. Start it after `novare`:
 
 ```sh
 sudo systemctl enable --now novare-web

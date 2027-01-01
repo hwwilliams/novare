@@ -76,7 +76,7 @@ check_every = 10
 - `check_every = 10` looks for a new merge every 10 seconds instead of every 60.
 - If your repo has Ansible Vault values, add `vault_password_file` with the path to the password file, such as `"~/.vault-pass"`.
 
-The [settings table](../README.md#run-the-service) lists the other settings.
+The [settings table](configuration.md#settings) lists the other settings.
 
 Run `novare serve` and every command that controls it from `~/novare-try`, because they read the `novare.toml` in the current folder. In the wrong folder, they can use a settings file you didn't mean. A `NOVARE_SETTINGS` variable in your shell wins over the folder's file, so unset it first.
 
@@ -120,7 +120,7 @@ ask playbooks/web.yml on web-01.example.com
   The host's policy is ask.
 ```
 
-Your playbook's name takes the place of `web.yml`. Read every line of the plan. A role that reads other hosts' settings can bring more hosts into it, in the same run or in another one. If any run says `auto`, set its hosts to `ask` before you go on. Run `novare plan` like this before any later merge too, because a change to a role or a group's settings can reach [many more hosts](layout.md#what-a-merge-deploys) than you expect.
+Your playbook's name takes the place of `web.yml`. Read every line of the plan. A role that reads other hosts' settings can bring more hosts into it, in the same run or in another one. If any run says `auto`, set its hosts to `ask` before you go on. Run `novare plan` like this before any later merge too, because a change to a role or a group's settings can reach [many more hosts](deploys.md) than you expect.
 
 Nothing reads `try_novare`, but the run still applies the whole playbook to the host. It changes whatever on the host already differs from your repo. To see most of those changes first, run the playbook the way you usually do, with `--limit web-01.example.com --check --diff`.
 
