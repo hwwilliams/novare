@@ -171,9 +171,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     def answer(form: dict[str, str], done: bool, text: str) -> RedirectResponse:
         """Send the browser back to its page, so a reload doesn't repeat the change."""
-        back = form.get("page", "")
-        if not re.fullmatch(r"/(runs/[0-9]+)?", back):
-            back = "/"
+        asked = re.fullmatch(r"/runs/([0-9]{1,19})", form.get("page", ""))
+        back = f"/runs/{int(asked[1])}" if asked else "/"  # Never the form's own text
         said = f"{'done' if done else 'not'}:{text}"
         # The answer stays in the address, so the page's own reloads keep showing it
         return RedirectResponse(f"{back}?{urlencode({'said': said, 'sig': signature(said)})}", 303)
