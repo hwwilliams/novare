@@ -47,6 +47,7 @@ Novare runs on a Linux machine that can reach your hosts over SSH. Your Ansible 
 
 - [One installation guide](https://github.com/hwwilliams/novare/issues/16) for systemd and Docker Compose, with upgrades and recovery.
 - [The web page over the network](https://github.com/hwwilliams/novare/issues/12), where a trusted reverse proxy signs in one operator group. Authentik will be the first documented example.
+- [Waiting while a host is busy](https://github.com/hwwilliams/novare/issues/108): a check you write as a playbook will hold a run until the host is ready, such as when nobody is using its app. A later step would [close an app to new users while it deploys](https://github.com/hwwilliams/novare/issues/110).
 - [A view of the containers actually running](https://github.com/hwwilliams/novare/issues/17) on a host, next to what Git declares.
 
 ## Contributing
