@@ -2,7 +2,17 @@
 
 This runs Novare in a container. First try it with a demo repo whose one host is the container itself, so nothing connects to another machine. Then point it at [your own repo](#use-your-own-repo). To run Novare without containers, [install it as a systemd service](../docs/systemd.md).
 
-You need a Linux machine with Git and [Docker Compose](https://docs.docker.com/compose/). No image is published yet, so you build it from the source:
+You need a Linux machine with Git and [Docker Compose](https://docs.docker.com/compose/). Each [release](https://github.com/hwwilliams/novare/releases) publishes an image for x86-64 machines. To run a release, such as 0.1.0, switch to its tag and pull its image:
+
+```sh
+git clone https://github.com/hwwilliams/novare.git
+cd novare
+git checkout v0.1.0
+cd compose
+docker compose pull novare
+```
+
+If there's no release yet, you want what's newer than the last one, or your machine has another processor, such as Arm, build the image from the source instead:
 
 ```sh
 git clone https://github.com/hwwilliams/novare.git
@@ -128,8 +138,24 @@ docker compose exec novare novare status
 docker compose --profile web down
 ```
 
-To upgrade, note the commit that `git rev-parse --short HEAD` prints, then run `git switch main`, `git pull`, `docker compose build` and `docker compose up -d`. Add `--profile web` to the last one if you use the page. Then resume the queue.
+To upgrade, first note the commit that `git rev-parse --short HEAD` prints. For a release, run these, with the new version's number:
 
-A newer Novare can't convert an older queue yet. Then it says the queue is damaged, and Docker keeps restarting it. The file is left as it was, so go back to the commit you noted and build again. `docker compose logs novare` says why a container keeps restarting, such as a mistake in the settings.
+```sh
+git fetch --tags
+git checkout v0.1.0
+docker compose pull novare
+```
+
+To build from the source instead, run these:
+
+```sh
+git switch main
+git pull
+docker compose build
+```
+
+Then run `docker compose up -d`, and add `--profile web` if you use the page. Then resume the queue.
+
+A newer Novare can't convert an older queue yet. Then it says the queue is damaged, and Docker keeps restarting it. The file is left as it was, so go back with `git checkout` and the commit you noted, and pull or build its image again. `docker compose logs novare` says why a container keeps restarting, such as a mistake in the settings.
 
 After a change to the settings, pause, wait until no run is `running`, then restart with `docker compose --profile web restart` and resume.

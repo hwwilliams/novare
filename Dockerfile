@@ -17,6 +17,9 @@ COPY src src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM base
+# Links the published image to this repo
+LABEL org.opencontainers.image.source=https://github.com/hwwilliams/novare \
+    org.opencontainers.image.licenses=GPL-3.0-or-later
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends git openssh-client tzdata \
     && rm -rf /var/lib/apt/lists/*

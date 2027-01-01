@@ -95,7 +95,7 @@ The page's "Hosts" link lists each host with the commit of its last successful N
 
 ## Planned
 
-- **Releases** with a Python wheel and a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
+- **One installation guide** for systemd and Docker Compose, with upgrades and recovery. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
 - **The web page over the network:** a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
@@ -126,6 +126,19 @@ To look around in the repo, the queue and the output afterward, name a folder th
 ```sh
 uv run pytest tests/test_end_to_end.py --keep ../novare-try
 ```
+
+## Release a version
+
+A release is a [GitHub release](https://github.com/hwwilliams/novare/releases) with a wheel, and a container image on GitHub's registry. Set the version in `pyproject.toml` and everywhere the docs and `compose/compose.yaml` name it, run `uv lock`, and merge that. Then tag the merge and push the tag:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The `Release` workflow checks that both start and report that version, then publishes them. It refuses a tag that already has a release.
+
+GitHub makes a new image private. After the first release, open the `novare` package's settings, change its visibility to public, and check that `docker pull` works after `docker logout ghcr.io`.
 
 ## License
 
