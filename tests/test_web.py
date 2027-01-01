@@ -583,7 +583,12 @@ def test_asks_before_it_skips(busy, queue, press, visit, name):
         page = visit(f"{path}?skip={run.id}")
         assert 'http-equiv="refresh"' not in page  # A reload would close the question
         assert said(page) is None
-        assert f"Skip run #{run.id}? A later merge that changes the same hosts includes its change" in page
+        question = re.search(r'<div class="confirm">\s*(.*?)\s*<div class="actions">', page, re.DOTALL)[1]
+        after = " Runs that this failure holds back can then start." if name == "failed" else ""
+        assert question == (
+            f"Skip run #{run.id}? A later merge that changes the same hosts includes its change, "
+            f"and asks first.{after}"
+        )
         assert f'<a class="button" href="{path}#run-{run.id}">Keep it</a>' in page
         assert f"?skip={run.id}" not in page  # The buttons give way to the question
     assert status_of(queue, run) != "skipped"
