@@ -35,7 +35,9 @@ data = "data"
 | `telegram_token_file` | | A file that holds your Telegram bot's token. Set it together with the next one |
 | `telegram_chat_id` | | The number or `@name` of the chat that gets messages |
 
-Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
+Novare doesn't use Git's credential helpers, so use an SSH address or a local path for a private repo.
+
+Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. It runs with Novare's own copy of `ansible-core` 2.22, so the Ansible you have installed isn't used. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
 
 Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout.
 
