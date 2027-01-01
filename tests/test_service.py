@@ -8,6 +8,7 @@ import pytest
 from conftest import CHANGE, git
 
 from novare import NovareError, cli, service
+from novare.queue import Queue
 from novare.service import step
 
 
@@ -24,6 +25,32 @@ def test_deploys_a_merge(commit, settings, queue):
     assert queue.snapshot().deployed == {"app-01.example.com": second}
     assert said[-1] == "Run #1 done."
     assert "second" in (settings.data / "logs" / "1.log").read_text()
+
+
+def test_a_new_installation_plans_a_merge_and_starts_nothing_until_resumed(commit, settings, monkeypatch):
+    # Beside the app host, which deploys by itself, one with no policy
+    files = {
+        "inventory/hosts.yml": "app: {hosts: {app-01.example.com: }}\ndb: {hosts: {db-01.example.com: }}",
+        "playbooks/db.yml": "- {hosts: db, roles: [app]}",
+    }
+    started = []
+    monkeypatch.setattr(service, "run_playbook", lambda _, run, lock: started.append(run.hosts) or 0)
+    queue = Queue(settings.queue_file)  # As `novare serve` makes it at its first start
+    first = commit(files)
+    with queue.service() as lock:
+        assert step(settings, queue, lock, str) == (True, None)
+        commit({**files, **CHANGE}, first)
+        assert step(settings, queue, lock, str) == (True, None)  # Planned
+        assert step(settings, queue, lock, str) == (False, None)
+        assert queue.snapshot().paused and started == []
+        queue.set_paused(False)
+        assert step(settings, queue, lock, str) == (True, None)
+        assert step(settings, queue, lock, str) == (False, None)
+    assert started == [("app-01.example.com",)]
+    assert {run.hosts: run.status for run in queue.history()} == {
+        ("app-01.example.com",): "done",
+        ("db-01.example.com",): "waiting",
+    }
 
 
 def test_reports_a_merge_and_what_no_run_covers(commit, settings, queue):
