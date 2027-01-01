@@ -18,3 +18,12 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      time: "05:00"
+    groups:
+      images:
+        patterns: ["*"]

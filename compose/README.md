@@ -1,0 +1,130 @@
+# Run Novare with Docker Compose
+
+This runs Novare in a container. First try it with a demo repo whose one host is the container itself, so nothing connects to another machine. Then point it at [your own repo](#use-your-own-repo). To run Novare without containers, [install it as a systemd service](../docs/systemd.md).
+
+You need a Linux machine with Git and [Docker Compose](https://docs.docker.com/compose/). No image is published yet, so you build it from the source:
+
+```sh
+git clone https://github.com/hwwilliams/novare.git
+cd novare/compose
+docker compose build
+```
+
+Run the commands below from this folder.
+
+## Try the demo
+
+Make the demo repo, then start Novare:
+
+```sh
+docker compose run --rm --entrypoint sh novare /usr/local/share/novare/demo.sh create
+docker compose up -d
+docker compose logs novare
+```
+
+Wait until the log says that the newest commit counts as already deployed. The queue starts paused, so nothing deploys until you resume it:
+
+```sh
+docker compose exec novare novare resume
+docker compose exec novare sh /usr/local/share/novare/demo.sh change
+```
+
+Novare finds the commit within about 10 seconds. The demo's host asks first, so look at the run and approve it:
+
+```sh
+docker compose exec novare novare status
+docker compose exec novare novare show 1
+docker compose exec -e LOGNAME="$USER" novare novare approve 1
+```
+
+`-e LOGNAME="$USER"` records your user name as who approved the run. `novare log 1` then prints Ansible's output, and the playbook has written the release it deployed:
+
+```sh
+docker compose exec novare cat /var/lib/novare/deployed
+```
+
+Every other [command that controls the queue](../README.md#control-the-queue) runs the same way, after `docker compose exec novare`.
+
+## What goes where
+
+| In the container | What it holds | Where it comes from |
+|---|---|---|
+| `/etc/novare` | `novare.toml` and secrets such as a Vault password | The `config` folder, read-only |
+| `/var/lib/novare/.ssh` | SSH keys, `known_hosts` and SSH settings | The `ssh` folder, read-only |
+| `/var/lib/novare/data` | The queue, the output of runs and Novare's copy of your repo | The `data` volume |
+
+Replacing the container keeps all three. `docker compose down` does too, but `docker compose down --volumes` deletes the queue and the saved output.
+
+The image holds no keys or settings. Novare runs in it as user and group 1000, with its own `ansible-core`, Git and OpenSSH. If a playbook needs a Python library or a program that isn't there, build your own image on top of this one.
+
+## Use your own repo
+
+Your repo has to follow [the layout Novare requires](../docs/layout.md). While you try Novare, keep [every host on `ask`](../docs/quick-start.md#2-make-your-hosts-wait-for-you), and don't let another `novare serve` deploy the same repo.
+
+If you tried the demo, delete its queue first with `docker compose down --volumes`.
+
+Make folders for your settings and keys outside the clone, and name them in a file called `.env` in this folder:
+
+```sh
+mkdir -p ~/novare-config ~/novare-ssh
+printf 'NOVARE_CONFIG=%s\nNOVARE_SSH=%s\n' ~/novare-config ~/novare-ssh > .env
+```
+
+Save your settings as `~/novare-config/novare.toml`. The [settings table](../README.md#run-the-service) lists every one.
+
+```toml
+repo = "git@example.com:you/ansible.git"
+data = "/var/lib/novare/data"
+ssh_key = "/var/lib/novare/.ssh/repo_key"
+```
+
+For Ansible Vault values or Telegram messages, put the password or token file in `~/novare-config` too, and name it in the settings by its path in the container, such as `/etc/novare/vault-pass`.
+
+The container can't answer a question, so its keys have no passphrase. Make one key for your hosts and one that only reads your repo:
+
+```sh
+ssh-keygen -t ed25519 -N '' -f ~/novare-ssh/id_ed25519
+ssh-keygen -t ed25519 -N '' -f ~/novare-ssh/repo_key
+```
+
+- Add `id_ed25519.pub` to `~/.ssh/authorized_keys` of the user that Ansible logs in to on each host.
+- Add `repo_key.pub` to your Git server as a key that can only read the repo.
+- If your repo doesn't set `ansible_user`, set that user in `~/novare-ssh/config`, as `User deploy` under `Host *`.
+- Put the host keys of your hosts and your Git server in `~/novare-ssh/known_hosts`. Check each fingerprint against the server's own before you trust it. The container only connects to a server whose key is there.
+
+The container reads these folders as user 1000, and SSH refuses a private key that other users can read:
+
+```sh
+chmod -R go-rwx ~/novare-ssh
+sudo chown -R 1000:1000 ~/novare-config ~/novare-ssh
+```
+
+Then run `docker compose up -d`, and read `docker compose logs novare` until the newest commit counts as already deployed. After that, merge, check the plan with `status` and `show`, and resume the queue.
+
+A play that uses `connection: local` or `delegate_to: localhost` works inside the container, not on the machine that runs it.
+
+## The web page
+
+The [web page](../README.md#see-it-on-a-web-page) is a second container, which you can leave off:
+
+```sh
+docker compose --profile web up -d
+```
+
+It listens at `http://127.0.0.1:8731/` on the machine that runs Docker. It uses the host's network to do that. **It has no sign-in, so every user of that machine can read the output of runs there, and its buttons can start a deploy.**
+
+## Stop and upgrade
+
+Pause first, and wait until `status` no longer lists a run as `running`. **A stop during a run can leave a host half deployed.**
+
+```sh
+docker compose exec novare novare pause
+docker compose exec novare novare status
+docker compose --profile web down
+```
+
+To upgrade, note the commit that `git rev-parse --short HEAD` prints, then run `git pull`, `docker compose build` and `docker compose up -d`. Add `--profile web` to the last one if you use the page. Then resume the queue.
+
+A newer Novare can't convert an older queue yet. Then it stops, and says the queue is damaged. The file is left as it was, so go back to the commit you noted and build again.
+
+Restart the container after a change to the settings with `docker compose restart novare`.

@@ -1,0 +1,4 @@
+# The demo's settings. For your own repo, see "Use your own repo" in compose/README.md.
+repo = "/var/lib/novare/demo"
+data = "/var/lib/novare/data"
+check_every = 10
