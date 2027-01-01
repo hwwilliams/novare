@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from conftest import git, put, start_history
 
-from novare.queue import Queue, QueueError
+from novare.queue import Queue
 from novare.runner import _descendants
 
 NOVARE = Path(sys.executable).with_name("novare")
@@ -139,9 +139,8 @@ def test_deploys_from_a_merge_to_a_finished_run(folder):
             time.sleep(0.2)
 
     def first_commit_counted():
-        # No command says this, so read the queue. A commit made sooner would count as deployed.
-        with contextlib.suppress(QueueError):  # The queue may not be there yet
-            return Queue(folder / "data" / "queue.db", create=False).snapshot().planned == first
+        # A commit made before this line would count as deployed
+        return f"Commit {first[:12]} counts as already deployed" in (folder / "serve.log").read_text()
 
     with serving(folder, env) as service:
         wait_until(first_commit_counted, "the first commit to be counted as deployed")
