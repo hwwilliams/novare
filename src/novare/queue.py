@@ -159,7 +159,7 @@ class Snapshot:
     failed_paths: dict[str, set[str]]  # By host, from skipped failures too
 
 
-def _snapshot(db: sqlite3.Connection) -> Snapshot:
+def _snapshot(db: sqlite3.Connection, *, history: bool = True) -> Snapshot:
     state = db.execute("SELECT * FROM state").fetchone()
     commit, problem = state["problem_commit"], state["problem_text"]
     running = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
@@ -172,8 +172,9 @@ def _snapshot(db: sqlite3.Connection) -> Snapshot:
         pending=_undeployed_bases(db),
         running=_run(running) if running is not None else None,
         opened=tuple(_open_runs(db)),
-        skipped=_newest_runs(db, "skipped", ignore="replaced"),
-        dropped=_newest_runs(db, "replaced"),
+        # Each goes through every run, and only planning reads them
+        skipped=_newest_runs(db, "skipped", ignore="replaced") if history else {},
+        dropped=_newest_runs(db, "replaced") if history else {},
         failed_paths=_failed_paths(db),
     )
 
@@ -609,10 +610,10 @@ class Queue:
         """A snapshot and, by host, the run that last deployed it, read at once too.
 
         It has every host the queue has counted as deployed or saved a run for, so a host that has left
-        the inventory stays.
+        the inventory stays. The snapshot leaves skipped and dropped empty.
         """
         with _connect(self.path) as db:
-            now = _snapshot(db)
+            now = _snapshot(db, history=False)
             hosts = dict.fromkeys((*now.deployed, *now.pending))  # Pending: saved in a run, never deployed
             latest = {}
             # The later one wins, and "later" is when it finished, as the page says

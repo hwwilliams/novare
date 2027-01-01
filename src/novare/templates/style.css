@@ -82,6 +82,8 @@ h2 { font-size: 15px; margin: 28px 0 10px; }
   padding: 10px 14px; border-top: 1px solid var(--line); }
 .host:first-child { border-top: 0; }
 .host .dot { position: static; margin-top: 3px; }
+.host strong { font-weight: 600; }
+.host.running .dot { box-shadow: 0 0 0 4px color-mix(in srgb, var(--run) 25%, transparent); }
 .host.waiting { box-shadow: inset 4px 0 0 var(--wait-dot); }
 .host.failed { box-shadow: inset 4px 0 0 var(--fail); }
 .now, .detail { color: var(--muted); }
@@ -98,6 +100,9 @@ pre.log { background: var(--code-bg); color: var(--code-ink); border-radius: 8px
 @media (max-width: 480px) {
   dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
   dd { margin-bottom: 8px; }
+}
+/* A row stacks while its page, less the padding, is 480px or narrower */
+@media (max-width: 512px) {
   .host { grid-template-columns: 16px minmax(0, 1fr); }
   .host .last { grid-column: 2; margin-top: 4px; }
 }

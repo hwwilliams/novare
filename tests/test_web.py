@@ -1055,9 +1055,9 @@ def test_each_host_of_a_run_gets_it(timed, visit):
     queue, now = timed
     both = Run("playbooks/app.yml", ("one.example.com", "two.example.com"), ())
     deploy(queue, now, "a", PlannedRun(both, "base" * 10, ()))
-    assert set(hosts(visit("/hosts"))["All hosts"].values()) == {
-        "Deployed 2026-01-05 12:01 run #1 · aaaaaaaaaaaa"
-    }
+    assert hosts(visit("/hosts"))["All hosts"] == dict.fromkeys(
+        ("one", "two"), "Deployed 2026-01-05 12:01 run #1 · aaaaaaaaaaaa"
+    )
 
 
 @pytest.mark.parametrize("end", ["failed", "skipped", "replaced"])
@@ -1161,6 +1161,13 @@ def test_a_row_shows_its_most_urgent_run_first(queue, visit):
     queue.start_next()
     queue.add_merge("c" * 40, [planned("web", "c")])  # Run 4 replaces run 3
     assert row() == ("running", [("2", "is running"), ("4", "is next in line")])
+
+
+def test_the_hosts_page_does_not_read_what_only_planning_needs(queue):
+    queue.add_merge("a" * 40, [planned("web", "a", policy="ask")])
+    queue.skip(1)
+    assert queue.snapshot().skipped
+    assert queue.deploys()[0].skipped == {}
 
 
 def test_a_failed_run_from_another_day_is_dated(timed, visit):
