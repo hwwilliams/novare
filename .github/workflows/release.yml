@@ -41,7 +41,7 @@ jobs:
           name: release
           path: dist/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7 # A failed publish can be run again
 
   publish:
     needs: build
@@ -58,10 +58,17 @@ jobs:
         with:
           name: release
           path: dist
+      - name: A published version is never replaced
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$GITHUB_REF_NAME is already released."
+            exit 1
+          fi
       - name: Push the image that was checked
         run: |
           version=${GITHUB_REF_NAME#v}
           docker load --input dist/image.tar
+          docker tag novare:release "ghcr.io/hwwilliams/novare:$version"
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "ghcr.io/hwwilliams/novare:$version"
       - name: Create the release

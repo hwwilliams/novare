@@ -129,14 +129,16 @@ uv run pytest tests/test_end_to_end.py --keep ../novare-try
 
 ## Release a version
 
-A release is a [GitHub release](https://github.com/hwwilliams/novare/releases) with a wheel, and a container image on GitHub's registry. Set the version in `pyproject.toml` and everywhere the docs and `compose/compose.yaml` name it, and merge that. Then tag the merge and push the tag:
+A release is a [GitHub release](https://github.com/hwwilliams/novare/releases) with a wheel, and a container image on GitHub's registry. Set the version in `pyproject.toml` and everywhere the docs and `compose/compose.yaml` name it, run `uv lock`, and merge that. Then tag the merge and push the tag:
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The `Release` workflow checks that both start and report that version, then publishes them.
+The `Release` workflow checks that both start and report that version, then publishes them. It refuses a tag that already has a release.
+
+GitHub makes a new image private. After the first release, open the `novare` package's settings, change its visibility to public, and check that `docker pull` works after `docker logout ghcr.io`.
 
 ## License
 

@@ -4,14 +4,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 version=$(uv version --short)
-image=ghcr.io/hwwilliams/novare:$version
+# A name of its own, so running this never replaces an image you use
+image=novare:release
 
 uv build --wheel --clear --out-dir dist
 uv export --frozen --no-dev --no-emit-project --output-file dist/requirements.txt >/dev/null
 
 # Installed as docs/systemd.md installs it
 venv=$(mktemp -d)
-trap 'rm -rf "$venv"' EXIT
+trap 'rm -rf "$venv"; docker image rm "$image" >/dev/null 2>&1 || true' EXIT
 uv venv --quiet --python 3.13 "$venv"
 uv pip install --quiet --python "$venv" --require-hashes -r dist/requirements.txt
 uv pip install --quiet --python "$venv" --no-deps dist/novare-*.whl

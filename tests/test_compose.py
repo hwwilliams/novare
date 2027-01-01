@@ -21,5 +21,6 @@ def test_compose_runs_the_version_of_this_source():
 def test_the_install_steps_download_the_version_of_this_source():
     steps = (ROOT / "docs/systemd.md").read_text()
     assert f"git checkout v{VERSION}\n" in steps
+    assert f"git checkout v{VERSION}\n" in (ROOT / "compose/README.md").read_text()
     assert f"/download/v{VERSION}/novare-{VERSION}-py3-none-any.whl\n" in steps
     assert f"/download/v{VERSION}/requirements.txt\n" in steps
