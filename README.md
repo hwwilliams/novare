@@ -93,8 +93,8 @@ The page's "Hosts" link lists each host with the commit of its last successful N
 
 ## Planned
 
-- **Installation** as a systemd service or with Docker Compose, from a Python wheel or a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
-- **The web page over the network:** a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
+- **Releases** with a Python wheel and a matching container image, and installation with Docker Compose. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
+- **More on the web page:** each host's last successful deploy by Novare. To use it over the network, a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
 ## Your repo
