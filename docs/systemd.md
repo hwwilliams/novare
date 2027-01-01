@@ -19,18 +19,34 @@ In the steps below, `web-01.example.com` stands for one of your hosts and `git@e
 | `/etc/novare` | Settings, environment variables and secrets | root |
 | `/var/lib/novare` | The account's home, with its SSH keys, and Novare's data folder | the `novare` account |
 
-## 1. Build Novare
+## 1. Get Novare
 
-No release is published yet, so you build a wheel from the source. If `~/novare` exists already, such as from the quick start, check it for work of yours and delete it first. Then run these as yourself:
+You need the source for the unit files, and a wheel of Novare. If `~/novare` exists already, such as from the quick start, check it for work of yours and delete it first. Then run these as yourself:
 
 ```sh
 git clone https://github.com/hwwilliams/novare.git ~/novare
 cd ~/novare
+```
+
+Each [release](https://github.com/hwwilliams/novare/releases) has the wheel, and `requirements.txt`, which pins the version of every package that Novare needs. To install a release, such as 0.1.0, switch to its tag and download both into `dist/`:
+
+```sh
+git checkout v0.1.0
+mkdir -p dist
+cd dist
+curl -fLO https://github.com/hwwilliams/novare/releases/download/v0.1.0/novare-0.1.0-py3-none-any.whl
+curl -fLO https://github.com/hwwilliams/novare/releases/download/v0.1.0/requirements.txt
+cd ..
+```
+
+If there's no release yet, or you want what's newer than the last one, build both from the source instead:
+
+```sh
 uv build --wheel --clear
 uv export --frozen --no-dev --no-emit-project --output-file dist/requirements.txt
 ```
 
-The first command builds a wheel in `dist/`. The second makes a file there that pins the version of every package that Novare needs. Run the commands in the next steps from `~/novare` too.
+Run the commands in the next steps from `~/novare` too.
 
 ## 2. Create the account
 
@@ -273,7 +289,7 @@ novarectl pause
 novarectl status
 ```
 
-When no run is `running`, get the new source, build it and stop Novare. Note the commit that `git rev-parse` prints, which is the one you run now:
+When no run is `running`, get the new source, build it and stop Novare. To move to a release instead of building, follow [step 1](#1-get-novare) from `git checkout`, after `git fetch --tags`. Note the commit that `git rev-parse` prints, which is the one you run now:
 
 ```sh
 cd ~/novare
