@@ -1,4 +1,5 @@
 import contextlib
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -191,8 +192,8 @@ def test_the_repos_own_role_wins_over_an_installed_one(deploy, galaxy):
 
 
 def test_leftovers_are_deleted_and_ones_that_cannot_be_do_not_fail_runs(deploy, tmp_path):
-    older = tmp_path / DATA / "novare-run-older"  # As a crash leaves behind
-    older.mkdir()
+    crashed = tmp_path / DATA / "novare-run-crashed"
+    crashed.mkdir()
     stuck = tmp_path / DATA / "novare-run-old" / "stuck"
     stuck.mkdir(parents=True)
     (stuck / "file").touch()
@@ -200,7 +201,7 @@ def test_leftovers_are_deleted_and_ones_that_cannot_be_do_not_fail_runs(deploy, 
     try:
         code, log = deploy()
         assert code == 0, log
-        assert not older.exists()
+        assert not crashed.exists()
     finally:
         stuck.chmod(0o700)
 
@@ -216,39 +217,37 @@ def test_passes_the_vault_password_file(deploy, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("now", "error"), [(60, NovareError), (KeyboardInterrupt, KeyboardInterrupt)], ids=["limit", "stop"]
+    ("arrives", "error"),
+    [(subprocess.TimeoutExpired("ansible", 60), NovareError), (KeyboardInterrupt(), KeyboardInterrupt)],
+    ids=["time limit", "service stopped"],
 )
-def test_the_playbook_is_asked_to_stop_at_its_time_limit_or_when_the_service_stops(
-    deploy, monkeypatch, tmp_path, now, error
-):
+def test_the_playbook_is_asked_to_stop_and_given_time_to(deploy, monkeypatch, tmp_path, arrives, error):
     ready = tmp_path / "ready"
     # Stands in for a playbook that needs a moment to stop, and says by its code that it had one
-    script = f"trap 'sleep 0.2; exit 7' TERM; touch '{ready}'; sleep 30 & wait"
+    script = f"trap 'sleep 0.2; exit 7' TERM; touch '{ready}'; sleep 5 & wait"
     popen, started = runner.subprocess.Popen, []
 
     def start(command, **options):
         if command[0] != sys.executable:
             return popen(command, **options)
-        started.append(popen(["sh", "-c", script], **options))
-        for _ in range(600):  # The clock is a stand-in here, so count the waits
-            if ready.exists():
-                break
-            runner.time.sleep(0.01)
-        return started[0]
+        process = popen(["sh", "-c", script], **options)
+        started.append(process)
+        wait = process.wait
 
-    # When the run starts, and when it starts to wait, which is also where Ctrl+C can arrive
-    times = iter([0, now])
+        def cut_short(timeout=None):
+            process.wait = wait  # Only the first wait is cut short
+            for _ in range(600):
+                if ready.exists() or process.poll() is not None:
+                    break
+                runner.time.sleep(0.01)
+            raise arrives
 
-    def clock():
-        time = next(times)
-        if time is KeyboardInterrupt:
-            raise KeyboardInterrupt
-        return time
+        process.wait = cut_short
+        return process
 
     monkeypatch.setattr(runner.subprocess, "Popen", start)
-    monkeypatch.setattr(runner.time, "monotonic", clock)
     with pytest.raises(error):
-        deploy(time_limit_minutes=1)
+        deploy()
     assert started[0].returncode == 7  # It was stopped, and not killed before it could finish
 
 

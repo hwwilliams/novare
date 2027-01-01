@@ -65,13 +65,11 @@ def test_refuses_symlinks_in_either_commit(history):
 
 @pytest.mark.parametrize("name", ["..", ".GIT"])
 def test_refuses_a_path_that_could_leave_the_folder_or_pose_as_git(history, monkeypatch, name):
-    root, save = history
+    root, _ = history
     unpacked = root / "unpacked"
     unpacked.mkdir()
     monkeypatch.setattr("tempfile.tempdir", str(unpacked))  # So a file that gets out stays in the test
-    (root / "file").touch()
-    save()
-    blob = git(root, "rev-parse", "HEAD:file")
+    blob = git(root, "hash-object", "-w", "--stdin", stdin="")
     # `git add` never makes such a tree, but Git reads one that a repo brings along
     inner = git(root, "mktree", stdin=f"100644 blob {blob}\toutside\n")
     tree = git(root, "mktree", stdin=f"040000 tree {inner}\t{name}\n")

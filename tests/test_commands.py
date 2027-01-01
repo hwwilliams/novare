@@ -78,10 +78,10 @@ def test_resume_then_pause(queue, plan_change, run_step, novare):
 def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatch):
     second = plan_change(ASK)
     _, out = novare("status")
-    assert "#1 needs your approval" in out and queue.find_run(1).reasons[0] in out
+    run = queue.find_run(1)
+    assert "#1 needs your approval" in out and run.reasons[0] in out
     _, out = novare("show", 1)
     assert f"Commit: {second}" in out and "roles/app/tasks/main.yml" in out and "Policy: ask" in out
-    run = queue.find_run(1)
     assert out.startswith(f"#1 waiting: playbooks/app.yml on {HOST} ({second[:12]})\n")
     assert f"\nHosts: {HOST}\n" in out and f"\nChanges since: {run.base}\n" in out
     assert f"\nWhy:\n  {run.reasons[0]}\n" in out

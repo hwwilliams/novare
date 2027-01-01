@@ -247,8 +247,13 @@ def test_an_installed_role_is_reached_by_what_another_playbook_reads(plan):
 
 @pytest.mark.parametrize(
     "role",
-    [{TASKS: "- include_role: {name: ./helper}"}, {"roles/web/tasks/extra.yml": VAULT}],
-    ids=["used by path", "unreadable"],
+    [
+        {TASKS: "- include_role: {name: ./helper}"},
+        {"roles/web/tasks/extra.yml": VAULT},
+        {"roles/web/meta/main.yml": "dependencies: 5"},
+        {"roles/web/meta/main.yml": "dependencies: [5]"},
+    ],
+    ids=["used by path", "unreadable", "dependencies not a list", "dependency not a name"],
 )
 @pytest.mark.parametrize(
     "change",
@@ -301,13 +306,6 @@ def test_an_encrypted_role_name_is_never_decrypted(plan):
     task = "- include_role: {name: !vault abc}"
     [run] = plan({"roles/helper/tasks/main.yml": "[]"}, {TASKS: task}).playbooks
     assert run.hosts == {WEB, PEER}
-
-
-@pytest.mark.parametrize("dependencies", ["5", "[5]"])
-def test_a_role_with_dependencies_that_are_not_role_names_is_one_novare_cannot_follow(plan, dependencies):
-    meta = {"roles/web/meta/main.yml": f"dependencies: {dependencies}"}
-    [run] = plan({"roles/helper/tasks/main.yml": "[]"}, meta).playbooks
-    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
 def test_a_change_in_which_group_wins(plan):
