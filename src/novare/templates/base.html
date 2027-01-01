@@ -13,10 +13,43 @@
 <body>
 <main class="page">
 <header>
+<div>
 <h1>Novare</h1>
 <p>Deploys <code>{{ branch }}</code> of {{ repo }}</p>
+</div>
+{% if paused is defined and not paused %}
+<form method="post" action="/pause">
+  <input type="hidden" name="page" value="{{ back }}">
+  <button>Pause</button>
+</form>
+{% endif %}
 </header>
+{% if answer is defined and answer %}
+<div class="banner answer {{ answer[0] }}" role="status">
+  <span>{{ answer[1] }}</span> <a href="{{ back }}">Close</a>
+</div>
+{% endif %}
+{% if paused is defined and paused %}
+<div class="banner paused">
+  <span>Paused. Nothing new starts until you resume.</span>
+  <form method="post" action="/resume">
+    <input type="hidden" name="page" value="{{ back }}">
+    <button class="primary">Resume</button>
+  </form>
+</div>
+{% endif %}
+{% if problem is defined and problem %}
+<div class="banner problem">
+<strong>{{ problem[0] }}</strong>
+<pre>
+{% for text in problem[1:] %}{{ text }}
+{% endfor %}</pre>
+</div>
+{% endif %}
 {% block content %}{% endblock %}
+{% if paused is defined %}
+<p class="note">Every user of the computer that runs Novare can use these buttons and read the output of runs.</p>
+{% endif %}
 </main>
 </body>
 </html>

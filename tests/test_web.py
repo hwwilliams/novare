@@ -12,6 +12,7 @@ import tracemalloc
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 
@@ -24,9 +25,11 @@ POLICY = "The host's policy is ask."
 SHARED = "roles/base/tasks/main.yml"
 
 
-def fetch(app, path, host="localhost", method="GET"):
+def fetch(app, path, host="localhost", method="GET", headers=(), body=b""):
     """Ask the app for a page without a server, and return the status, headers and text."""
     sent = []
+    path, _, query = path.partition("?")
+    sent_headers = [(name.encode(), value.encode()) for name, value in dict(headers).items()]
 
     async def ask():
         done = asyncio.Event()
@@ -36,7 +39,7 @@ def fetch(app, path, host="localhost", method="GET"):
             nonlocal received
             if not received:
                 received = True
-                return {"type": "http.request", "body": b""}
+                return {"type": "http.request", "body": body}
             await done.wait()
             return {"type": "http.disconnect"}
 
@@ -52,8 +55,8 @@ def fetch(app, path, host="localhost", method="GET"):
             "scheme": "http",
             "path": path,
             "root_path": "",
-            "query_string": b"",
-            "headers": [] if host is None else [(b"host", host.encode())],
+            "query_string": query.encode(),
+            "headers": ([] if host is None else [(b"host", host.encode())]) + sent_headers,
             "server": ("127.0.0.1", 80),
         }
         await app(scope, receive, send)
@@ -151,7 +154,7 @@ def test_the_front_page_lines_up_every_run(busy, queue, visit):
     assert history[0][1].startswith("Skipped, ") and history[1][1].startswith("Done, ")
     assert POLICY in page and "The playbook exited with code 2." in page
     assert f"Run #{busy['failed'].id} has an open failure." in page
-    assert '<li class="stop held">' in page
+    assert '<li class="stop held" id=' in page
     assert "Paused" not in page and "Nothing is queued" not in page and "banner" not in page
     assert '<meta http-equiv="refresh" content="10">' in page
 
@@ -178,7 +181,7 @@ def test_a_blocked_run_that_waits_says_both_why(queue, settings, visit):
 
 def test_a_held_runs_page_says_it_is_held(busy, visit):
     page = visit(f"/runs/{busy['blog'].id}")
-    assert re.search(r'<li class="stop held">.*?<span class="state">Held</span>', page, re.DOTALL)
+    assert re.search(r'<li class="stop held" id=.*?<span class="state">Held</span>', page, re.DOTALL)
 
 
 def test_an_approved_runs_card_no_longer_says_why_it_waited(busy, queue, visit):
@@ -453,33 +456,409 @@ def test_every_answer_stops_scripts_and_other_sites(busy, settings):
     for path, host in (("/", "localhost"), ("/runs/1", "localhost"), ("/no", "localhost"), ("/", "x")):
         _, headers, page = fetch(app, path, host=host)
         assert headers["content-security-policy"] == (
-            "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; "
+            "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; "
             "frame-ancestors 'none'"
         )
         assert headers["cache-control"] == "no-store"
         assert headers["x-content-type-options"] == "nosniff"
-        assert headers["referrer-policy"] == "no-referrer"
+        assert headers["referrer-policy"] == "same-origin"
         assert "<script" not in page and " style=" not in page
         assert all(
-            link.startswith("/") and link[1:2] != "/" for link in re.findall('(?:href|src)="(.*?)"', page)
+            link.startswith("/") and link[1:2] != "/"
+            for link in re.findall('(?:href|src|action)="(.*?)"', page)
         )
     status, headers, style = fetch(app, "/style.css")
     assert status == 200 and headers["content-type"].startswith("text/css")
     assert "url(" not in style and "@import" not in style
 
 
-def test_it_only_reads(busy, settings, queue):
+def test_looking_at_a_page_changes_nothing(busy, settings, queue):
     app = web.create_app(settings)
+    changes = {"/runs/{number}/{action}", "/pause", "/resume"}
     for route in app.routes:
-        assert route.methods == {"GET"}, route.path
+        assert route.methods == ({"POST"} if route.path in changes else {"GET"}), route.path
     before = settings.queue_file.read_bytes()
-    for path in ("/", *(f"/runs/{number}" for number in range(1, 9))):
-        assert fetch(app, path)[0] == 200
-        assert fetch(app, path, method="POST")[0] == 405
+    for number in range(1, 9):
+        assert fetch(app, f"/runs/{number}")[0] == 200
+        assert fetch(app, f"/runs/{number}?skip={number}")[0] == 200
+        for action in ("approve", "retry", "skip"):
+            assert fetch(app, f"/runs/{number}/{action}")[0] == 405
+    for path in ("/pause", "/resume"):
+        assert fetch(app, path)[0] == 405
+    assert fetch(app, "/")[0] == 200
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert fetch(app, path)[0] == 404
     assert settings.queue_file.read_bytes() == before
     # The service's lock file only appears when something takes the lock
+    assert not settings.queue_file.with_name("queue.db.lock").exists()
+
+
+# What a browser sends with a form on the page itself
+OWN = {"origin": "http://localhost", "sec-fetch-site": "same-origin"}
+
+
+def post(app, path, fields=None, headers=OWN, host="localhost"):
+    """Send a form as a browser would."""
+    headers = {**headers, "content-type": "application/x-www-form-urlencoded"}
+    return fetch(app, path, host, "POST", headers, urlencode(fields or {}).encode())
+
+
+def forms(page):
+    """The forms on a page, by where each posts to, with their hidden fields."""
+    return {
+        action: dict(re.findall(r'name="(\w+)" value="(.*?)"', body))
+        for action, body in re.findall(r'<form method="post" action="(.*?)">(.*?)</form>', page, re.DOTALL)
+    }
+
+
+def said(page):
+    """The answer to a click that a page shows."""
+    found = re.search(r'<div class="banner answer (\w+)" role="status">\s*<span>(.*?)</span>', page)
+    return found and (found[1], found[2])
+
+
+@pytest.fixture
+def press(settings):
+    """Load a page, press one of its buttons later, and follow the redirect to what it shows."""
+    app = web.create_app(settings)
+
+    def load(path="/"):
+        shown = forms(html.unescape(fetch(app, path)[2]))
+
+        def click(action):
+            status, headers, text = post(app, action, shown[action])
+            assert status == 303, text
+            return html.unescape(fetch(app, headers["location"])[2])
+
+        return click
+
+    return load
+
+
+def status_of(queue, run):
+    return queue.find_run(run.id).status
+
+
+def test_each_run_has_the_buttons_its_state_allows(busy, visit):
+    page = visit()
+    dns, failed = busy["dns"].id, busy["failed"].id
+    held_or_ready = [busy[name].id for name in ("blog", "first", "second")]
+    assert set(forms(page)) == {"/pause", f"/runs/{dns}/approve", f"/runs/{failed}/retry"}
+    assert set(re.findall(r'href="/\?skip=(\d+)#run-\1"', page)) == {
+        str(number) for number in (dns, failed, *held_or_ready)
+    }
+    assert forms(page)[f"/runs/{dns}/approve"] == {"commit": "d" * 40, "page": "/", "was": ""}
+    assert f">Approve run #{dns}</button>" in page and f">Retry run #{failed}</button>" in page
+    assert f'aria-label="Skip run #{dns}">Skip</a>' in page  # Says which run, without the card around it
+    assert "Every user of the computer that runs Novare can use these buttons" in page
+    for name in ("running", "done"):  # Nothing can be done to them
+        assert set(forms(visit(f"/runs/{busy[name].id}"))) == {"/pause"}
+    assert set(forms(visit(f"/runs/{dns}"))) == {"/pause", f"/runs/{dns}/approve"}
+
+
+def test_approves_as_the_command_does(busy, queue, press, settings_file, capsys):
+    dns = busy["dns"]
+    page = press()(f"/runs/{dns.id}/approve")
+    assert said(page) == ("done", f"Approved run #{dns.id}.")
+    approved = queue.find_run(dns.id)
+    assert (approved.status, approved.approved_by) == ("ready", "the web page")
+    assert cli.main(["show", str(dns.id), "--settings", str(settings_file)]) == 0
+    assert "Approved by the web page at " in capsys.readouterr().out
+
+
+def test_retries_a_failed_run_and_goes_back_to_its_page(busy, queue, press):
+    failed = busy["failed"]
+    page = press(f"/runs/{failed.id}")(f"/runs/{failed.id}/retry")
+    new = queue.history()[0]
+    assert (new.follows, new.status, new.commit) == (failed.id, "ready", failed.commit)
+    assert said(page) == ("done", f"Run #{failed.id} is queued again as run #{new.id}.")
+    assert f"<title>Run #{failed.id} - Novare</title>" in page
+    assert status_of(queue, failed) == "replaced"
+
+
+@pytest.mark.parametrize("name", ["dns", "failed", "blog", "first"])
+def test_asks_before_it_skips(busy, queue, press, visit, name):
+    run = busy[name]
+    for path in ("/", f"/runs/{run.id}"):
+        page = visit(f"{path}?skip={run.id}")
+        assert 'http-equiv="refresh"' not in page  # A reload would close the question
+        assert said(page) is None
+        assert f"Skip run #{run.id}? A later merge that changes the same hosts includes its change" in page
+        assert f'<a class="button" href="{path}#run-{run.id}">Keep it</a>' in page
+        assert f"?skip={run.id}" not in page  # The buttons give way to the question
+    assert status_of(queue, run) != "skipped"
+    page = press(f"/?skip={run.id}")(f"/runs/{run.id}/skip")
+    assert status_of(queue, run) == "skipped"
+    kind, text = said(page)
+    assert kind == "done"
+    assert text == (
+        f"Skipped run #{run.id}. A later merge that changes the same hosts includes its change, "
+        "and asks first."
+    )
+
+
+def test_skip_asks_about_one_run_only(busy, visit):
+    page = visit(f"/?skip={busy['dns'].id}")
+    assert set(forms(page)) == {
+        "/pause",
+        f"/runs/{busy['dns'].id}/skip",
+        f"/runs/{busy['failed'].id}/retry",
+    }
+    question = "? A later merge that changes the same hosts"
+    assert question not in visit()
+    assert question not in visit(f"/runs/{busy['failed'].id}?skip={busy['dns'].id}")
+
+
+@pytest.mark.parametrize("name", ["running", "done"])
+def test_says_so_when_there_is_no_longer_anything_to_skip(busy, visit, name):
+    number = busy[name].id
+    for path in ("/", f"/runs/{number}"):
+        page = visit(f"{path}?skip={number}")
+        assert said(page) == ("not", f"Run #{number} can't be skipped any more.")
+        assert f"/runs/{number}/skip" not in forms(page)
+    assert 'http-equiv="refresh"' in visit(f"/?skip={number}")
+
+
+def test_pauses_and_resumes(busy, queue, press, visit):
+    page = press()("/pause")
+    assert queue.snapshot().paused
+    running = busy["running"].id
+    assert said(page) == ("done", f"Paused. Run #{running} is still running, and will finish.")
+    assert "Paused. Nothing new starts until you resume." in page
+    assert set(forms(page)) >= {"/resume"} and "/pause" not in forms(page)
+    page = press(f"/runs/{running}")("/resume")
+    assert not queue.snapshot().paused and said(page) == ("done", "Resumed.")
+    assert f"<title>Run #{running} - Novare</title>" in page and "Nothing new starts" not in page
+    assert f'<a href="/runs/{running}">Close</a>' in page
+    assert f"<title>Run #{running} - Novare</title>" in press(f"/runs/{running}")("/pause")
+
+
+def test_a_runs_page_has_the_banners_too(busy, queue, visit):
+    queue.set_paused(True)
+    queue.set_problem("e" * 40, "playbooks/wiki.yml")
+    page = visit(f"/runs/{busy['done'].id}")
+    assert "Nothing new starts until you resume." in page and "Nothing will deploy until" in page
+
+
+@pytest.mark.parametrize("action", ["approve", "skip"])
+def test_a_run_that_a_merge_replaced_is_left_alone(busy, queue, press, action):
+    dns = busy["dns"]
+    click = press(f"/?skip={dns.id}" if action == "skip" else "/")
+    queue.add_merge("e" * 40, [planned("dns", "roles/dns/a", policy="ask", book="dns")])
+    page = click(f"/runs/{dns.id}/{action}")
+    nothing = "approved" if action == "approve" else "skipped"
+    assert said(page) == (
+        "not",
+        f"A newer merge replaced run #{dns.id}, so nothing was {nothing}. Check what's queued now.",
+    )
+    new = queue.history()[0]
+    assert (new.status, new.approved_by, new.hosts) == ("waiting", None, dns.hosts)
+
+
+@pytest.mark.parametrize(
+    "name, action, path",
+    [("dns", "approve", "/"), ("failed", "retry", "/"), ("first", "skip", "/?skip={}")],
+)
+def test_only_the_commit_the_page_showed_is_changed(busy, settings, queue, name, action, path):
+    """A queue that was made again numbers its runs from 1, so the number alone doesn't name a run."""
+    run = busy[name]
+    app = web.create_app(settings)
+    address = f"/runs/{run.id}/{action}"
+    fields = forms(fetch(app, path.format(run.id))[2])[address]
+    assert fields["commit"] == run.commit
+    before = settings.queue_file.read_bytes()
+    for wrong in ({**fields, "commit": "f" * 40}, {"page": "/", "was": fields["was"]}):
+        status, headers, _ = post(app, address, wrong)
+        assert status == 303
+        page = html.unescape(fetch(app, headers["location"])[2])
+        assert said(page)[1].startswith(f"Run #{run.id} isn't the run the page showed, so nothing was ")
+    assert settings.queue_file.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "name, action, path, again",
+    [
+        ("dns", "approve", "/", "Run #{n} was already approved by the web page, "),
+        ("failed", "retry", "/", "A retry or a newer merge replaced run #{n}, so nothing was retried."),
+        ("first", "skip", "/?skip={}", "Run #{n} is already skipped."),
+    ],
+)
+def test_the_second_press_says_what_already_happened(busy, queue, press, name, action, path, again):
+    run = busy[name]
+    path = path.format(run.id)
+    one_tab, another = press(path), press(path)
+    assert said(one_tab(f"/runs/{run.id}/{action}"))[0] == "done"
+    runs = queue.history()
+    kind, text = said(another(f"/runs/{run.id}/{action}"))
+    assert kind == "not" and text.startswith(again.format(n=run.id)), text
+    assert queue.history() == runs
+
+
+@pytest.mark.parametrize(
+    "shown, then, action, answer",
+    [
+        ("dns", "skip", "approve", "Run #{n} is already skipped."),
+        ("first", "start", "skip", "Run #{n} is running, so nothing was skipped."),
+    ],
+)
+def test_says_what_became_of_the_run(queue, press, shown, then, action, answer):
+    queue.add_merge("a" * 40, [planned(shown, "a", policy="ask" if action == "approve" else "auto")])
+    click = press("/?skip=1" if action == "skip" else "/")
+    queue.skip(1) if then == "skip" else queue.start_next()
+    assert said(click(f"/runs/1/{action}")) == ("not", answer.format(n=1))
+
+
+def test_a_skip_of_an_approved_run_that_started_says_it_is_running(queue, press):
+    queue.add_merge("a" * 40, [planned("dns", "a", policy="ask")])
+    queue.approve(1, "me")
+    click = press("/?skip=1")
+    queue.start_next()
+    assert said(click("/runs/1/skip")) == ("not", "Run #1 is running, so nothing was skipped.")
+
+
+def test_a_run_that_failed_after_the_page_showed_it_is_not_skipped(queue, press, settings):
+    queue.add_merge("a" * 40, [planned("dns", "a")])
+    click = press("/?skip=1")
+    queue.start_next()
+    queue.finish(1, 2)
+    assert said(click("/runs/1/skip")) == (
+        "not",
+        "Run #1 failed after the page showed it, so nothing was skipped. Skip it again if you still want to.",
+    )
+    assert queue.find_run(1).status == "failed"
+    press("/?skip=1")("/runs/1/skip")  # The page shows the failure now
+    assert queue.find_run(1).status == "skipped"
+
+
+def test_a_run_that_is_not_there(queue, settings):
+    app = web.create_app(settings)
+    status, headers, _ = post(app, "/runs/9/approve", {"commit": "a"})
+    assert status == 303
+    assert said(html.unescape(fetch(app, headers["location"])[2])) == ("not", "Run #9 doesn't exist.")
+    for path in ("/runs/x/approve", "/runs/-1/skip", "/runs/1/delete", "/runs/99999999999999999999/skip"):
+        assert post(app, path)[0] == 404, path
+
+
+def requests(busy):
+    """Each button, filled in correctly, with whether the queue must be paused for it to change something."""
+    dns, failed = busy["dns"], busy["failed"]
+    return [
+        (f"/runs/{dns.id}/approve", {"commit": dns.commit}, False),
+        (f"/runs/{failed.id}/retry", {"commit": failed.commit}, False),
+        (f"/runs/{dns.id}/skip", {"commit": dns.commit}, False),
+        ("/pause", {}, False),
+        ("/resume", {}, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    "host, headers",
+    [
+        ("localhost", {}),
+        ("localhost", {"origin": "https://example.com"}),
+        ("localhost", {"origin": "null"}),  # A sandboxed frame, or a page that hides where it is
+        ("localhost", {"origin": "https://localhost"}),
+        ("localhost:8731", {"origin": "http://localhost:3000"}),  # Another program's page
+        ("localhost:8731", {"origin": "http://127.0.0.1:8731"}),
+        ("localhost:8731", {"origin": "http://localhost"}),
+        ("localhost", {"origin": "http://localhost.example.com"}),
+        ("localhost", {"sec-fetch-site": "cross-site"}),
+        ("localhost", {"sec-fetch-site": "none"}),
+        ("localhost", {"origin": "http://localhost", "sec-fetch-site": "same-site"}),
+        ("localhost", {"origin": "http://localhost", "sec-fetch-site": "cross-site"}),
+        ("localhost", {"origin": "https://example.com", "sec-fetch-site": "same-origin"}),
+        ("localhost", {"referer": "http://localhost/"}),
+    ],
+)
+def test_another_website_cannot_press_a_button(busy, settings, queue, host, headers):
+    app = web.create_app(settings)
+    for path, fields, paused in requests(busy):
+        queue.set_paused(paused)
+        before = settings.queue_file.read_bytes()
+        status, answered, page = post(app, path, fields, headers, host)
+        assert (status, page) == (
+            403,
+            "This request didn't come from Novare's own page, so nothing changed.\n",
+        )
+        assert answered["cache-control"] == "no-store"
+        assert settings.queue_file.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "host, headers",
+    [
+        ("localhost:9000", {"origin": "http://localhost:9000"}),  # Forwarded over SSH from another port
+        ("127.0.0.1:8731", {"origin": "http://127.0.0.1:8731", "sec-fetch-site": "same-origin"}),
+        ("[::1]:9000", {"origin": "http://[::1]:9000"}),
+        ("localhost", {"sec-fetch-site": "same-origin"}),
+    ],
+)
+def test_every_button_works_from_the_page_itself(busy, settings, queue, host, headers):
+    app = web.create_app(settings)
+    for path, fields, paused in requests(busy):
+        if path.endswith("/skip"):
+            continue  # The run is approved by now
+        queue.set_paused(paused)
+        before = settings.queue_file.read_bytes()
+        assert post(app, path, fields, headers, host)[0] == 303
+        assert settings.queue_file.read_bytes() != before, path
+
+
+def test_a_wrong_host_cannot_press_a_button(busy, settings, queue):
+    """A website whose name resolves to this computer sends an Origin and a Host that agree."""
+    before = settings.queue_file.read_bytes()
+    for path, fields, _ in requests(busy):
+        headers = {"origin": "http://example.com", "sec-fetch-site": "same-origin"}
+        assert post(web.create_app(settings), path, fields, headers, "example.com")[0] == 400
+    assert settings.queue_file.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "back",
+    ["https://example.com", "//example.com", "/runs/1/../../x", "/runs/1?skip=1", "/\nSet-Cookie: a=b"],
+)
+def test_goes_back_only_to_its_own_pages(queue, settings, back):
+    status, headers, _ = post(web.create_app(settings), "/pause", {"page": back})
+    assert status == 303 and headers["location"].startswith("/?said=")
+
+
+def test_only_the_server_can_write_an_answer(queue, settings, visit):
+    app = web.create_app(settings)
+    location = post(app, "/pause", {"page": "/"})[1]["location"]
+    page = html.unescape(fetch(app, location)[2])
+    assert said(page) == ("done", "Paused.")
+    assert said(html.unescape(fetch(app, location)[2])) == said(page)  # A reload keeps it
+    assert 'http-equiv="refresh" content="10"' in page and '<a href="/">Close</a>' in page
+    for forged in (
+        location.replace("Paused", "Approved"),
+        "/?said=done%3APaused.&sig=%C3%A9",
+        "/?said=done%3APaused.",
+        "/runs/1?said=done%3APaused.&sig=" + "0" * 64,
+    ):
+        assert said(fetch(app, forged)[2]) is None, forged
+    other = web.create_app(settings)  # As after a restart
+    assert said(fetch(other, location)[2]) is None
+
+
+def test_a_button_says_why_the_queue_cannot_be_changed(settings, queue):
+    app = web.create_app(settings)
+    settings.queue_file.write_bytes(b"")
+    for path in ("/pause", "/runs/1/approve"):
+        status, headers, _ = post(app, path, {"commit": "a"})
+        assert status == 303
+        assert "is+damaged" in headers["location"] and "said=not%3A" in headers["location"]
+    settings.queue_file.unlink()
+    assert "There%27s+no+queue" in post(app, "/resume")[1]["location"]
+    assert not settings.queue_file.exists()
+
+
+def test_the_buttons_never_take_the_services_lock(queue, settings, press):
+    queue.add_merge("a" * 40, [planned("dns", "a", policy="ask")])
+    with queue.service():
+        press()("/runs/1/approve")
+    assert queue.find_run(1).status == "ready"
+    settings.queue_file.with_name("queue.db.lock").unlink()
+    press()("/pause")
     assert not settings.queue_file.with_name("queue.db.lock").exists()
 
 
@@ -534,8 +913,17 @@ def test_the_command_serves_this_computer_only(queue, settings_file):
                 response = connection.getresponse()
                 return response.status, response.read().decode(), response.headers
 
-        status, page, headers = get("127.0.0.1", f"localhost:{port + 1}")  # Forwarded from another port
+        forwarded = f"localhost:{port + 1}"  # Forwarded from another port
+        status, page, headers = get("127.0.0.1", forwarded)
         assert status == 200 and "Nothing is queued." in page and headers["server"] is None
+
+        def pause(origin):
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
+                connection.request("POST", "/pause", "page=%2F", {"Host": forwarded, "Origin": origin})
+                return connection.getresponse().status
+
+        assert pause(f"http://localhost:{port}") == 403 and not queue.snapshot().paused
+        assert pause(f"http://{forwarded}") == 303 and queue.snapshot().paused
         assert get("127.0.0.1", "example.com")[0] == 400
         with pytest.raises(ConnectionRefusedError):
             get("127.0.0.2", "localhost")  # It listens on one address, not on all of them
