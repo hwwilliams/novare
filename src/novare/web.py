@@ -1,4 +1,4 @@
-"""The web page that shows the queue, the history and the output of runs, with buttons to control it."""
+"""The web page that shows the queue, the hosts, the history and the output of runs, with buttons."""
 
 import contextlib
 import hmac
@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import socket
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -67,6 +68,8 @@ WORDS = {
 }
 APPROVER = "the web page"  # Recorded as who approved. Any user of this computer can press the button.
 NOTHING = {"approve": "nothing was approved", "retry": "nothing was retried", "skip": "nothing was skipped"}
+NEEDS_YOU = ("waiting", "failed")  # The states that wait for a person
+URGENT = (*NEEDS_YOU, "running", "ready", "held")  # Every state of an unfinished run, most urgent first
 RunNumber = Annotated[int, Path(ge=0, lt=2**63)]  # SQLite's integers
 
 
@@ -78,6 +81,17 @@ class Stop:
     state: str  # The run's status, or "held". It picks the dot and its colour.
     word: str
     lines: tuple[str, ...] = ()  # Why it isn't going ahead
+
+
+@dataclass(frozen=True)
+class Host:
+    """One host on the hosts page."""
+
+    name: str
+    state: str  # Of its most urgent unfinished run, or "done" or "never". It picks the dot and the edge.
+    unfinished: list[tuple[QueuedRun, str, str]]  # Each run, its state and what to say of it
+    last: QueuedRun | None  # The run that last deployed it
+    finished: str | None  # When that run finished
 
 
 def serve_page(settings: Settings, port: int, say: Callable[[str], None]) -> None:
@@ -171,8 +185,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     def answer(form: dict[str, str], done: bool, text: str) -> RedirectResponse:
         """Send the browser back to its page, so a reload doesn't repeat the change."""
-        asked = re.fullmatch(r"/runs/([0-9]{1,19})", form.get("page", ""))
-        back = f"/runs/{int(asked[1])}" if asked else "/"  # Never the form's own text
+        # Only an address of the page's own, whatever else the form says
+        asked = re.fullmatch(r"/hosts|/runs/[0-9]{1,19}", form.get("page", ""))
+        back = asked[0] if asked else "/"
         said = f"{'done' if done else 'not'}:{text}"
         # The answer stays in the address, so the page's own reloads keep showing it
         return RedirectResponse(f"{back}?{urlencode({'said': said, 'sig': signature(said)})}", 303)
@@ -221,6 +236,18 @@ def create_app(settings: Settings) -> FastAPI:
             asking=asking,
             answer=_too_late(skip, asking) or heard(said, sig),
             **_front(now, finished),
+        )
+
+    @app.get("/hosts")
+    def hosts_page(said: str = "", sig: str = "") -> HTMLResponse:
+        now, deploys = queue().deploys()
+        return page(
+            "hosts.html",
+            refresh=REFRESH,
+            back="/hosts",
+            answer=heard(said, sig),
+            **_banners(now),
+            groups=_host_groups(now, deploys),
         )
 
     @app.get("/runs/{number}")
@@ -327,17 +354,13 @@ def _banners(now: Snapshot) -> dict:
 
 def _front(now: Snapshot, finished: tuple[QueuedRun, ...]) -> dict:
     """What the queue page shows."""
-    opened = [(item, open_state(item)) for item in now.opened]
-    next_in_line = None  # Nothing starts while the newest commit can't be planned
-    if now.problem is None:
-        next_in_line = next((item.run.id for item, state in opened if state == "ready"), None)
+    next_in_line = _next_in_line(now)
     stops = [
-        _stop(item.run, state, item.blocking_reason, next_in_line=item.run.id == next_in_line)
-        for item, state in opened
+        _stop(item.run, open_state(item), item.blocking_reason, next_in_line=item.run.id == next_in_line)
+        for item in now.opened
     ]
-    yours = [stop for state in ("waiting", "failed") for stop in stops if stop.state == state]
     sections = [
-        ("1 run needs you" if len(yours) == 1 else f"{len(yours)} runs need you", yours),
+        _needing_you(stops, "run"),
         # The next to start is at the bottom, beside what's running
         ("In line", [stop for stop in reversed(stops) if stop.state in ("held", "ready")]),
         (
@@ -351,6 +374,56 @@ def _front(now: Snapshot, finished: tuple[QueuedRun, ...]) -> dict:
         "sections": sections,
         "history": [_stop(run, run.status) for run in finished],
     }
+
+
+def _needing_you[T: (Stop, Host)](items: list[T], noun: str) -> tuple[str, list[T]]:
+    """The runs or hosts that wait for a person, and the heading for them."""
+    yours = [item for state in NEEDS_YOU for item in items if item.state == state]
+    title = f"1 {noun} needs you" if len(yours) == 1 else f"{len(yours)} {noun}s need you"
+    return title, yours
+
+
+def _next_in_line(now: Snapshot) -> int | None:
+    """The run that starts next. Nothing starts while the newest commit can't be planned."""
+    if now.problem is not None:
+        return None
+    return next((item.run.id for item in now.opened if open_state(item) == "ready"), None)
+
+
+def _host_groups(now: Snapshot, deploys: dict[str, QueuedRun | None]) -> list[tuple[str, list[Host]]]:
+    """What the hosts page shows: the hosts that need you, and then the rest."""
+    unfinished = [(item.run, open_state(item)) for item in now.opened]
+    if now.running is not None:
+        unfinished.append((now.running, "running"))
+    next_in_line = _next_in_line(now)
+    by_host = defaultdict(list)
+    for run, state in sorted(unfinished, key=lambda pair: URGENT.index(pair[1])):
+        words = _doing(run, state, run.id == next_in_line)
+        for name in run.hosts:
+            by_host[name].append((run, state, words))
+
+    hosts = []
+    for name in sorted(deploys, key=lambda name: (name.casefold(), name)):
+        runs, last = by_host.get(name, []), deploys[name]
+        state = runs[0][1] if runs else "done" if last else "never"
+        hosts.append(Host(name, state, runs, last, last and shown_time(last.ended_at)))
+
+    title, yours = _needing_you(hosts, "host")
+    rest = [host for host in hosts if host.state not in NEEDS_YOU]
+    groups = [(title, yours), ("Other hosts" if yours else "All hosts", rest)]
+    return [(title, listed) for title, listed in groups if listed]
+
+
+def _doing(run: QueuedRun, state: str, next_in_line: bool) -> str:
+    """What an unfinished run is doing, to follow its number."""
+    if state == "waiting":
+        return "needs your approval"
+    if state == "failed":
+        when = shown_time(run.ended_at)
+        return f"failed {when}" if " " in when else f"failed at {when}"
+    if state == "ready":
+        return "is next in line" if next_in_line else "is ready"
+    return f"is {state}"
 
 
 def _stop(run: QueuedRun, state: str, blocked: str | None = None, next_in_line: bool = False) -> Stop:
