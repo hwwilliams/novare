@@ -12,7 +12,7 @@ uv export --frozen --no-dev --no-emit-project --output-file dist/requirements.tx
 # Installed as docs/systemd.md installs it
 venv=$(mktemp -d)
 trap 'rm -rf "$venv"' EXIT
-uv venv --quiet --clear --python 3.13 "$venv"
+uv venv --quiet --python 3.13 "$venv"
 uv pip install --quiet --python "$venv" --require-hashes -r dist/requirements.txt
 uv pip install --quiet --python "$venv" --no-deps dist/novare-*.whl
 test "$("$venv/bin/novare" --version)" = "novare $version"

@@ -289,14 +289,25 @@ novarectl pause
 novarectl status
 ```
 
-When no run is `running`, get the new source, build it and stop Novare. To move to a release instead of building, follow [step 1](#1-get-novare) from `git checkout`, after `git fetch --tags`. Note the commit that `git rev-parse` prints, which is the one you run now:
+When no run is `running`, note the commit that `git rev-parse` prints, which is the one you run now:
 
 ```sh
 cd ~/novare
 git rev-parse --short HEAD
+```
+
+Then get the new version. For a release, run `git fetch --tags` and `rm -rf dist`, and follow [step 1](#1-get-novare) from `git checkout`, with the new version's number. To build from the source instead, run these:
+
+```sh
+git switch main
 git pull
 uv build --wheel --clear
 uv export --frozen --no-dev --no-emit-project --output-file dist/requirements.txt
+```
+
+Then stop Novare:
+
+```sh
 sudo systemctl stop novare-web novare
 ```
 
@@ -316,7 +327,7 @@ novarectl resume
 
 If you use the web page, run `sudo systemctl start novare-web` too.
 
-A newer Novare can change the format of its queue, and it can't convert an older queue yet. Then the service stays stopped, and `novarectl status` says the queue is damaged. The file is left as it was. To go back, run `git checkout` with the commit you noted, and then build and install again. Run `git switch main` before your next upgrade.
+A newer Novare can change the format of its queue, and it can't convert an older queue yet. Then the service stays stopped, and `novarectl status` says the queue is damaged. The file is left as it was. To go back, run `git checkout` with the commit you noted, and then build and install again.
 
 ## What the units restrict
 
