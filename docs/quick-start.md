@@ -1,6 +1,6 @@
 # Try Novare on your own hosts
 
-This runs Novare from a copy of its source and deploys one change to one host, after you approve it. Installing it as a service is [planned](https://github.com/hwwilliams/novare/issues/16).
+This runs Novare from a copy of its source and deploys one change to one host, after you approve it. To keep it running, [install it as a systemd service](systemd.md).
 
 In the steps below, `web-01.example.com` stands for the host you try first and `~/ansible` for your clone of your Ansible repo.
 
