@@ -1,16 +1,22 @@
 # Novare's container image. compose/README.md says how to run it.
 FROM ghcr.io/astral-sh/uv:0.11.23@sha256:d0a0a753ab981624b49c97abc98821c1c09f4ca69d1ef5cee69c501be3d88479 AS uv
 
-FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS build
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS base
+
+FROM base AS build
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /src
-COPY pyproject.toml uv.lock README.md LICENSE ./
-COPY src src
 # The versions in uv.lock, on the image's own Python
-RUN UV_PROJECT_ENVIRONMENT=/opt/novare uv sync --locked --no-dev --no-editable \
-    --python /usr/local/bin/python3 --no-python-downloads --compile-bytecode
+ENV UV_PROJECT_ENVIRONMENT=/opt/novare UV_PYTHON=/usr/local/bin/python3 UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1
+# The dependencies get a layer of their own, so a source change doesn't install them again
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY README.md LICENSE ./
+COPY src src
+RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+FROM base
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends git openssh-client \
     && rm -rf /var/lib/apt/lists/*

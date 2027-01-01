@@ -19,4 +19,4 @@ def test_compose_runs_the_version_of_this_source():
         for line in (ROOT / "compose/compose.yaml").read_text().splitlines()
         if line.strip().startswith("image:")
     ]
-    assert images == [f"ghcr.io/hwwilliams/novare:{version}"] * 2
+    assert images == [f"ghcr.io/hwwilliams/novare:{version}"]
