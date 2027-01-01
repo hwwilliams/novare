@@ -5,7 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from conftest import CHANGE, git
+from conftest import ASK, CHANGE, git
 
 from novare import NovareError, cli, service
 from novare.service import step
@@ -235,3 +235,24 @@ def test_the_first_start_says_what_counts_as_deployed(commit, settings, queue):
         step(settings, queue, lock, said.append)
         step(settings, queue, lock, said.append)
     assert said == [f"Commit {first[:12]} counts as already deployed, so only later merges deploy."]
+
+
+def test_names_each_run_that_starts_to_wait_once(commit, settings, queue):
+    first = commit(ASK)
+    said = []
+    with queue.service() as lock:
+        step(settings, queue, lock, str)
+        second = commit({**ASK, **CHANGE}, first)
+        step(settings, queue, lock, said.append)
+        third = commit({**ASK, **CHANGE, "ansible.cfg": "[defaults]"}, second)
+        step(settings, queue, lock, said.append)
+        step(settings, queue, lock, said.append)
+    with queue.service() as lock:  # After a restart
+        step(settings, queue, lock, said.append)
+    assert said == [
+        f"Planned {second[:12]}.",
+        f"Run #1 needs your approval: playbooks/app.yml on app-01.example.com ({second[:12]}). "
+        "See it with `novare show 1`, and approve it with `novare approve 1`.",
+        f"Planned {third[:12]}.",
+        "No run covers a change in ansible.cfg. Ansible settings can affect any run.",
+    ]

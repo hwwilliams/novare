@@ -166,7 +166,14 @@ git merge try-novare
 git push
 ```
 
-Within about 10 seconds, `novare serve` prints `Planned` and the commit. Then look at the queue:
+Within about 10 seconds, `novare serve` prints what it planned and which run waits for you:
+
+```text
+Planned 4bae83470a81.
+Run #1 needs your approval: playbooks/web.yml on web-01.example.com (4bae83470a81). See it with `novare show 1`, and approve it with `novare approve 1`.
+```
+
+Look at the queue before you approve anything:
 
 ```sh
 cd ~/novare-try

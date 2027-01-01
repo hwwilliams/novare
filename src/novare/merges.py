@@ -14,6 +14,7 @@ from novare.changes import Changes, find_changes, inventory_variables, target_ho
 from novare.check import check
 from novare.commands import plain
 from novare.commits import changed_paths, read_commit, run_git
+from novare.messages import how_to_approve
 from novare.plan import SERIAL, Run, make_plan
 from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
@@ -159,7 +160,17 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
             say(f"Planned {tip[:12]}.")
             for note in plan["notes"]:
                 say(plain(f"No run covers a change in {note.path}. {note.reason}"))  # One line each
+            _say_waiting(queue, opened, say)
         return True
+
+
+def _say_waiting(queue: Queue, before: tuple[OpenRun, ...], say: Callable[[str], None]) -> None:
+    """Name each run that this plan made wait for approval."""
+    known = {item.run.id for item in before}  # A run only starts to wait as a new one
+    for item in queue.snapshot().opened:
+        run = item.run
+        if run.status == "waiting" and run.id not in known:
+            say(plain(f"Run #{run.id} needs your approval: {run.target}. {how_to_approve(run)}"))
 
 
 def _plan(
