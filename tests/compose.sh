@@ -1,0 +1,47 @@
+#!/bin/sh
+# Builds the image and follows compose/README.md's demo, then replaces the container and checks that the
+# queue and the output are still there. It needs Docker, and it deletes the demo's volume when it ends.
+set -eu
+cd "$(dirname "$0")/../compose"
+export COMPOSE_PROJECT_NAME=novare-test
+
+compose() { docker compose --profile web "$@"; }
+novare() { compose exec -T novare novare "$@"; }
+finish() {
+    status=$?
+    [ "$status" -eq 0 ] || compose logs || true
+    compose down --volumes --rmi local || true
+}
+trap finish EXIT
+
+wait_for() { # What to look for, then the command whose output has it
+    text=$1
+    shift
+    tries=0
+    until "$@" 2>&1 | grep -qF -- "$text"; do
+        tries=$((tries + 1))
+        if [ "$tries" -ge 60 ]; then
+            echo "Never saw: $text" >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+compose build novare
+compose run --rm -T --entrypoint sh novare /usr/local/share/novare/demo.sh create
+test "$(compose run --rm -T --entrypoint id novare -u)" = 1000
+compose up -d
+wait_for "counts as already deployed" compose logs novare
+novare resume
+compose exec -T novare sh /usr/local/share/novare/demo.sh change
+wait_for "needs your approval" novare status
+compose exec -T -e LOGNAME=tester novare novare approve 1
+wait_for "Run #1 done." compose logs novare
+compose exec -T novare grep -qx "release 2" /var/lib/novare/deployed
+wait_for "playbooks/demo.yml" curl --silent --fail http://127.0.0.1:8731/
+
+compose up -d --force-recreate
+wait_for "#1 done" novare history
+wait_for "PLAY RECAP" novare log 1
+wait_for "Watching the main branch." compose logs novare

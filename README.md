@@ -13,7 +13,7 @@ The first time `novare serve` can fetch the branch and its layout passes, it cou
 
 To try Novare on your own hosts, follow the [quick start](docs/quick-start.md). It runs Novare from a copy of its source and deploys one change after you approve it.
 
-To keep it running on a Linux machine, [install it as a systemd service](docs/systemd.md).
+To keep it running on a Linux machine, [install it as a systemd service](docs/systemd.md) or [run it with Docker Compose](compose/README.md).
 
 ## Run the service
 
@@ -95,7 +95,7 @@ The page's "Hosts" link lists each host with the commit of its last successful N
 
 ## Planned
 
-- **Releases** with a Python wheel and a matching container image, and installation with Docker Compose. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
+- **Releases** with a Python wheel and a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
 - **The web page over the network:** a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 

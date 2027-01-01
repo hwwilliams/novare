@@ -1,0 +1,29 @@
+# Novare in a container. README.md in this folder says how to use it.
+services:
+  novare:
+    image: ghcr.io/hwwilliams/novare:0.1.0
+    build: ..
+    # Ansible starts processes that something has to clean up after
+    init: true
+    restart: unless-stopped
+    # Time to stop a run and record that it stopped
+    stop_grace_period: 60s
+    volumes: &volumes
+      - data:/var/lib/novare
+      - ${NOVARE_CONFIG:-./config}:/etc/novare:ro
+      - ${NOVARE_SSH:-./ssh}:/var/lib/novare/.ssh:ro
+      - ./demo.sh:/usr/local/share/novare/demo.sh:ro
+
+  # The web page, which is optional. It has no sign-in and listens on 127.0.0.1 only, which takes the
+  # host's network.
+  web:
+    image: ghcr.io/hwwilliams/novare:0.1.0
+    command: ["web"]
+    profiles: [web]
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    volumes: *volumes
+
+volumes:
+  data:

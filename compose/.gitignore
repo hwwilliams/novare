@@ -1,0 +1,5 @@
+# Your keys and settings never belong in Git
+/ssh/
+/config/*
+!/config/novare.toml
+.env
