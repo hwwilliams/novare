@@ -1,4 +1,4 @@
-# Novare's settings, at /etc/novare/novare.toml. The README's settings table lists every one.
+# Novare's settings, at /etc/novare/novare.toml. docs/configuration.md lists every one.
 repo = "git@example.com:you/ansible.git"
 data = "/var/lib/novare/data"
 # The key that fetches the repo. Ansible uses its own, in /var/lib/novare/.ssh/id_ed25519.

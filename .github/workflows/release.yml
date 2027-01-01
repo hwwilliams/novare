@@ -77,7 +77,7 @@ jobs:
           docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
           cat > notes.md <<NOTES
           Install it [as a systemd service]($docs/docs/systemd.md) with the wheel and \`requirements.txt\`
-          below, or [with Docker Compose]($docs/compose/README.md) with this image:
+          below, or [with Docker Compose]($docs/docs/docker-compose.md) with this image:
 
               docker pull ghcr.io/hwwilliams/novare:$version
 

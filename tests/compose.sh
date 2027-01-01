@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the image and follows compose/README.md's demo, then replaces the container and checks that the
+# Builds the image and follows the demo in docs/docker-compose.md, then replaces the container and checks that the
 # queue and the output are still there. It needs Docker, and it deletes the demo's volume when it ends.
 set -eu
 cd "$(dirname "$0")/../compose"

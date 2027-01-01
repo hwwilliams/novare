@@ -1,4 +1,4 @@
-# Novare in a container. README.md in this folder says how to use it.
+# Novare in a container. docs/docker-compose.md says how to use it.
 # One name for every clone. A second installation on the same computer sets COMPOSE_PROJECT_NAME.
 name: novare
 
