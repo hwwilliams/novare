@@ -69,7 +69,7 @@ WORDS = {
 APPROVER = "the web page"  # Recorded as who approved. Any user of this computer can press the button.
 NOTHING = {"approve": "nothing was approved", "retry": "nothing was retried", "skip": "nothing was skipped"}
 NEEDS_YOU = ("waiting", "failed")  # The states that wait for a person
-URGENT = (*NEEDS_YOU, "running", "held", "ready")  # Every state of an unfinished run, most urgent first
+URGENT = (*NEEDS_YOU, "running", "ready", "held")  # Every state of an unfinished run, most urgent first
 RunNumber = Annotated[int, Path(ge=0, lt=2**63)]  # SQLite's integers
 
 

@@ -1048,6 +1048,7 @@ def test_a_host_shows_when_its_last_successful_run_finished(timed, visit):
     assert hosts(page) == {"All hosts": {"web": "Deployed 2026-01-05 12:10 run #2 · bbbbbbbbbbbb"}}
     assert '<a href="/runs/2">run #2</a>' in page
     assert "last successful Novare deploy" in page
+    assert 'http-equiv="refresh" content="10"' in page
 
 
 def test_each_host_of_a_run_gets_it(timed, visit):
@@ -1141,6 +1142,25 @@ def test_a_host_in_two_unfinished_runs_shows_both_and_counts_once(queue, visit):
     found = hosts(visit("/hosts"))
     assert list(found) == ["1 host needs you"]
     assert found["1 host needs you"]["web"].startswith("Run #2 needs your approval Run #1 is running")
+
+
+def test_a_row_shows_its_most_urgent_run_first(queue, visit):
+    def row():
+        body = visit("/hosts")
+        [(state, runs)] = re.findall(
+            r'<li class="host (\w+)">(?:(?!</li>).)*?<strong>web\.(.*?)</li>', body, re.DOTALL
+        )
+        return state, re.findall(r"Run #(\d+)</a> ([\w ]+)", runs)
+
+    # Run 3 has the same playbook as db's failed run, so it's held and web's other run goes first
+    queue.add_merge("a" * 40, [planned("db", "a")])
+    queue.start_next()
+    queue.finish(1, 2)
+    queue.add_merge("b" * 40, [planned("web", "b"), planned("web", "a")])
+    assert row() == ("ready", [("2", "is next in line"), ("3", "is held")])
+    queue.start_next()
+    queue.add_merge("c" * 40, [planned("web", "c")])  # Run 4 replaces run 3
+    assert row() == ("running", [("2", "is running"), ("4", "is next in line")])
 
 
 def test_a_failed_run_from_another_day_is_dated(timed, visit):
