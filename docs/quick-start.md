@@ -216,7 +216,7 @@ Read why with `novare log 1`. After you repair the host or your SSH setup, `nova
 
 ## Stop Novare
 
-**Stopping during a run can leave the host half deployed,** and the next start runs it once more without asking. Pause first:
+**Stopping during a run can leave the host half deployed.** Pause first:
 
 ```sh
 cd ~/novare-try
@@ -231,7 +231,14 @@ If it also says that a run is still running, wait until `novare status` no longe
 
 The queue stays paused until you run `novare resume`. Without the pause, the next start runs whatever is ready, including `auto` runs for merges made while Novare was stopped.
 
-If you did stop during a run, run `novare pause` and then start `novare serve` again. It marks the run failed and queues it under a new number. Find that number with `novare status`, and drop the run with `novare skip`.
+If you did stop during a run, Novare stops the playbook and marks the run failed:
+
+```text
+Run #1 failed. Novare was stopped during this run.
+Stopped.
+```
+
+It doesn't run the playbook again by itself. Run it again with `novare retry 1`, or drop it with `novare skip 1`.
 
 ## Remove it
 

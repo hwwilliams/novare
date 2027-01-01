@@ -160,17 +160,10 @@ def test_says_when_the_queue_cannot_record_a_message(queue, plan_change, telegra
     assert telegram.said == ["Can't keep track of messages. The disk is full. Trying again later."]
 
 
-def test_says_an_interrupted_run_is_queued_again(settings, queue, plan_change, telegram, monkeypatch):
+def test_says_an_interrupted_run_is_queued_again(queue, plan_change, telegram):
     plan_change()
-
-    def interrupt(*args):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(service, "run_playbook", interrupt)
-    with queue.service() as lock:
-        with pytest.raises(KeyboardInterrupt):
-            step(settings, queue, lock, str)
-        queue.recover()
+    queue.start_next()  # Then the service ended, with no chance to record how the run did
+    queue.recover()
     telegram.messenger().send_runs(queue)
     assert "how this run ended. It's queued again" in telegram.sent[0]
 

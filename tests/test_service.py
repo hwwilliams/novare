@@ -8,6 +8,8 @@ import pytest
 from conftest import ASK, CHANGE, git
 
 from novare import NovareError, cli, service
+from novare.merges import UNKNOWN_END
+from novare.queue import QueueError
 from novare.service import step
 
 
@@ -146,14 +148,9 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(
     plan_change, settings, queue, monkeypatch
 ):
     second = plan_change()
-
-    def interrupt(*args):
-        raise KeyboardInterrupt
+    queue.start_next()  # Then the service ended, with no chance to record how the run did
 
     with queue.service() as lock:
-        monkeypatch.setattr(service, "run_playbook", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            step(settings, queue, lock, str)
 
         def refuse(*args):
             raise NovareError("Can't check out the commit.")
@@ -256,3 +253,86 @@ def test_names_each_run_that_starts_to_wait_once(commit, settings, queue):
         f"Planned {third[:12]}.",
         "No run covers a change in ansible.cfg. Ansible settings can affect any run.",
     ]
+
+
+def stop(*args):
+    """As Ctrl+C or SIGTERM ends what the service is doing."""
+    raise KeyboardInterrupt
+
+
+def run_and_stop(settings, queue, lock, monkeypatch, say=str):
+    monkeypatch.setattr(service, "run_playbook", stop)
+    with pytest.raises(KeyboardInterrupt):
+        step(settings, queue, lock, say)
+    monkeypatch.setattr(service, "run_playbook", lambda *args: pytest.fail("A run started"))
+
+
+def test_a_run_that_a_stop_cut_short_fails_and_is_not_repeated(plan_change, settings, queue, monkeypatch):
+    plan_change()
+    said = []
+    with queue.service() as lock:
+        run_and_stop(settings, queue, lock, monkeypatch, said.append)
+        assert step(settings, queue, lock, said.append) == (False, None)
+    assert [run.status for run in queue.history()] == ["failed"]
+    assert said[-1] == "Run #1 failed. Novare was stopped during this run."
+
+
+def test_a_merge_after_a_stop_asks_before_it_starts(plan_change, commit, settings, queue, monkeypatch):
+    second = plan_change()
+    with queue.service() as lock:
+        run_and_stop(settings, queue, lock, monkeypatch)
+        commit({"roles/app/tasks/main.yml": "- debug: {msg: third}"}, second)
+        assert step(settings, queue, lock, str) == (True, None)
+        assert step(settings, queue, lock, str) == (False, None)
+    newest = queue.history(1)[0]
+    assert newest.status == "waiting" and UNKNOWN_END in newest.reasons
+
+
+@pytest.mark.parametrize(("stopped_at", "status"), [("started", "failed"), ("saved", "done")])
+def test_a_stop_just_before_or_after_the_playbook(
+    plan_change, settings, queue, monkeypatch, stopped_at, status
+):
+    plan_change()
+    monkeypatch.setattr(service, "run_playbook", lambda *args: 0)
+    if stopped_at == "saved":  # The result is in the queue, and nothing has read it yet
+        finish = queue.finish
+        monkeypatch.setattr(queue, "finish", lambda *args, **kwargs: stop(finish(*args, **kwargs)))
+
+    def say(line):
+        if stopped_at == "started" and " started: " in line:
+            stop()
+
+    with queue.service() as lock, pytest.raises(KeyboardInterrupt):
+        step(settings, queue, lock, say)
+    assert [run.status for run in queue.history()] == [status]
+
+
+def test_a_stop_that_cannot_be_recorded_leaves_the_run_to_repeat(plan_change, settings, queue, monkeypatch):
+    plan_change()
+    said = []
+
+    def full(*args, **kwargs):
+        raise QueueError("The disk is full.")
+
+    with queue.service() as lock:
+        with monkeypatch.context() as broken:
+            broken.setattr(queue, "finish", full)
+            run_and_stop(settings, queue, lock, monkeypatch, said.append)
+        assert said[-1] == (
+            "Can't record the stop, so the next start may run the playbook again without asking. "
+            "The disk is full."
+        )
+        assert step(settings, queue, lock, str) == (True, None)
+    assert [run.status for run in queue.history()] == ["ready", "replaced"]
+
+
+def test_a_closed_terminal_does_not_keep_the_service_from_stopping(plan_change, settings, queue, monkeypatch):
+    plan_change()
+
+    def closed(line):
+        if " started: " not in line:
+            raise OSError("The terminal is gone.")
+
+    with queue.service() as lock:
+        run_and_stop(settings, queue, lock, monkeypatch, closed)
+    assert [run.status for run in queue.history()] == ["failed"]

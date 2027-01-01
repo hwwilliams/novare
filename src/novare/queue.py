@@ -51,6 +51,7 @@ CREATE TABLE sent (
 # An older failure isn't news, such as when messages are first turned on.
 NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare couldn't record how this run ended."
+STOPPED = "Novare was stopped during this run."
 CRITICAL = "failed on a critical host, so this needs your approval."
 LEFT = "It includes a host that no playbook reaches any more."
 DEPLOYED = """

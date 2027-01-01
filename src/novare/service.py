@@ -1,12 +1,13 @@
 """Watches the branch and runs what's ready, one playbook at a time."""
 
+import contextlib
 import time
 from collections.abc import Callable
 
 from novare import NovareError
 from novare.merges import check_merges
 from novare.messages import Messenger
-from novare.queue import Queue
+from novare.queue import STOPPED, Queue
 from novare.runner import run_playbook
 from novare.settings import Settings
 
@@ -50,19 +51,36 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         # A newer commit that can't be planned may undo or change what's waiting, so hold it all.
         if problem := queue.snapshot().problem:
             return False, problem.message
-        run = queue.start_next()
-        if run is None:
-            return False, None
-        say(f"Run #{run.id} started: {run.target}")
         try:
-            code, failure = run_playbook(settings, run, lock), None
-        except (NovareError, OSError) as err:
-            code, failure = None, str(err)
-        done = queue.finish(run.id, code, failure=failure)
+            run = queue.start_next()
+            if run is None:
+                return False, None
+            say(f"Run #{run.id} started: {run.target}")
+            try:
+                code, failure = run_playbook(settings, run, lock), None
+            except (NovareError, OSError) as err:
+                code, failure = None, str(err)
+            done = queue.finish(run.id, code, failure=failure)
+        except KeyboardInterrupt:
+            # A closed terminal refuses output, and that error mustn't take the place of the stop
+            with contextlib.suppress(OSError):
+                _record_stop(queue, say)
+            raise
         say(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else ""))
         return True, None
     except (NovareError, OSError) as err:
         return False, str(err)
+
+
+def _record_stop(queue: Queue, say: Callable[[str], None]) -> None:
+    """Fail the run that a stop cut short, so that the next start doesn't repeat it."""
+    try:
+        # This service holds the lock, so a run that's marked as running is its own
+        if running := queue.snapshot().running:
+            done = queue.finish(running.id, None, failure=STOPPED)
+            say(f"Run #{done.id} failed. {done.failure}")
+    except NovareError as err:  # The next start then finds the run still marked as running
+        say(f"Can't record the stop, so the next start may run the playbook again without asking. {err}")
 
 
 def _remove_old_logs(settings: Settings) -> None:

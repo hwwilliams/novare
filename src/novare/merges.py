@@ -16,7 +16,7 @@ from novare.commands import plain
 from novare.commits import changed_paths, read_commit, run_git
 from novare.messages import how_to_approve
 from novare.plan import SERIAL, Run, make_plan
-from novare.queue import INTERRUPTED, LEFT, OpenRun, PlannedRun, Queue
+from novare.queue import INTERRUPTED, LEFT, STOPPED, OpenRun, PlannedRun, Queue
 from novare.repo import CannotRead, Repo
 from novare.settings import Settings
 
@@ -221,7 +221,8 @@ def _plan(
         paths[host].update(failed_paths[host])
 
     # Such a run may have deployed a newer commit than the one recorded, so any plan could be a downgrade.
-    unknown = {host for item in opened for failed, host in item.failures if failed.failure == INTERRUPTED}
+    cut_short = (INTERRUPTED, STOPPED)
+    unknown = {host for item in opened for failed, host in item.failures if failed.failure in cut_short}
     candidates = _ask(candidates, unknown, UNKNOWN_END)
 
     # A skipped change or revert comes back only when a later merge reaches the same host.
