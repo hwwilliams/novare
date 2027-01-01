@@ -115,6 +115,14 @@ class QueuedRun(Run):
         return bool(self.critical_hosts)
 
 
+class RunChanged(QueueError):
+    """The run isn't in a state for this change, or isn't the run the caller saw."""
+
+    def __init__(self, message: str, run: QueuedRun):
+        super().__init__(message)
+        self.run = run  # As the change found it
+
+
 @dataclass(frozen=True)
 class OpenRun:
     run: QueuedRun
@@ -208,14 +216,17 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
     return replace(run, id=cursor.lastrowid)
 
 
-def _find(db: sqlite3.Connection, run_id: int, *allowed: str) -> QueuedRun:
+def _find(db: sqlite3.Connection, run_id: int, *allowed: str, commit: str | None = None) -> QueuedRun:
     known = -(2**63) <= run_id < 2**63  # SQLite refuses any other integer
     row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone() if known else None
     if row is None:
         raise NoSuchRun(f"Run #{run_id} doesn't exist.")
-    if allowed and row["status"] not in allowed:
-        raise QueueError(f"Run #{run_id} is {row['status']}. It must be {' or '.join(allowed)}.")
-    return _run(row)
+    run = _run(row)
+    if commit is not None and run.commit != commit:
+        raise RunChanged(f"Run #{run_id} isn't at commit {commit[:12]}.", run)
+    if allowed and run.status not in allowed:
+        raise RunChanged(f"Run #{run_id} is {run.status}. It must be {' or '.join(allowed)}.", run)
+    return run
 
 
 def _open(db: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -460,9 +471,10 @@ class Queue:
             _save_plan(db, commit)
             return True
 
-    def approve(self, run_id: int, who: str) -> QueuedRun:
+    # A `commit` is the one the caller saw. The change is made only if the run is still at it.
+    def approve(self, run_id: int, who: str, *, commit: str | None = None) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            _find(db, run_id, "waiting")
+            _find(db, run_id, "waiting", commit=commit)
             db.execute(
                 "UPDATE runs SET status = 'ready', approved_by = ?, approved_at = ? WHERE id = ?",
                 (who, self._clock(), run_id),
@@ -521,9 +533,9 @@ class Queue:
                 self._retry(db, run)
             return run
 
-    def retry(self, run_id: int) -> QueuedRun:
+    def retry(self, run_id: int, *, commit: str | None = None) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            return self._retry(db, _find(db, run_id, "failed"))
+            return self._retry(db, _find(db, run_id, "failed", commit=commit))
 
     def _retry(self, db: sqlite3.Connection, run: QueuedRun) -> QueuedRun:
         db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run.id,))
@@ -544,9 +556,10 @@ class Queue:
             ),
         )
 
-    def skip(self, run_id: int) -> QueuedRun:
+    def skip(self, run_id: int, *, commit: str | None = None, allowed: tuple[str, ...] = OPEN) -> QueuedRun:
+        """A caller that saw the run can narrow `allowed`, so that a run which has since failed stays."""
         with _connect(self.path, write=True) as db:
-            _find(db, run_id, *OPEN)
+            _find(db, run_id, *allowed, commit=commit)
             db.execute(
                 "UPDATE runs SET status = 'skipped', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                 (self._clock(), run_id),
