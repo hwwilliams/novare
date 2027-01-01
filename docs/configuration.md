@@ -1,6 +1,6 @@
 # Configure Novare
 
-Novare reads its settings from a TOML file. This page covers that file, Telegram messages and how Novare runs a playbook.
+Novare reads its settings from a TOML file. This page covers that file, Telegram messages, and how Novare finds a merge and runs a playbook.
 
 ## The settings file
 
@@ -53,6 +53,10 @@ The messages name your hosts and playbooks. A message about a failed fetch also 
 To set it up, make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather) and send the bot a first message. Then put its token in a file that only Novare's user can read.
 
 A message that can't be sent is tried again at later checks. If a message goes out but Novare can't record that, it repeats about once a minute until the queue can be written again. Novare doesn't send for a failure that is more than a day old.
+
+## How Novare finds a merge
+
+Novare finds a new merge by fetching the branch every `check_every` seconds while it has nothing to run. It has no webhook support, so your Git server never needs to reach Novare's machine. It doesn't check while a playbook runs, so it sees a merge made during a run after that run ends.
 
 ## How a playbook runs
 

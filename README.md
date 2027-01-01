@@ -11,6 +11,8 @@ Novare deploys your Ansible playbooks after you merge a change. It works out whi
 3. A run for hosts [set to `auto`](docs/deploys.md#which-hosts-deploy-by-themselves) normally starts by itself. A run for any other host waits until you approve it, so waiting is the default.
 4. Novare runs the playbooks one at a time and keeps their output.
 
+Novare [fetches the branch to find new merges](docs/configuration.md#how-novare-finds-a-merge). It needs no webhook, so your Git server never has to reach Novare's machine.
+
 Nothing deploys when you first start Novare. It counts the newest commit as already deployed, and its queue starts paused until you run `novare resume`.
 
 ## Features
