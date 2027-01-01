@@ -75,7 +75,7 @@ A failed run holds back only the runs that depend on it, except on a critical ho
 
 ## See it on a web page
 
-`novare web` serves a page at `http://127.0.0.1:8731/` with what's queued and why it waits, the last 20 finished runs, and each run's details and output. Run it as the same user as `novare serve`, with the same [settings file](#run-the-service). `--port` picks another port.
+`novare web` serves a page at `http://127.0.0.1:8731/` with what's queued and why it waits, the last 20 finished runs, each run's details and output, and [each host's last deploy](#each-hosts-last-deploy). Run it as the same user as `novare serve`, with the same [settings file](#run-the-service). `--port` picks another port.
 
 Its buttons approve, retry and skip runs, and pause and resume the queue, under the same rules as [the commands](#control-the-queue). The page asks you to confirm a skip. An approval covers the run and commit that the page showed, so if a newer merge replaced that run, nothing is approved. A run you approve here records "the web page" as who approved it.
 
@@ -87,10 +87,14 @@ ssh -L 8731:127.0.0.1:8731 you@novare.example.com
 
 Every user of the computer that runs Novare can open the page and press its buttons, which can start a deploy. They can also read the output of runs, which can hold secrets that a playbook printed. While the port is forwarded, every user of the computer you forwarded it to can do the same. A button works only from the page itself, so another website can't press it through your browser.
 
+### Each host's last deploy
+
+The page's "Hosts" link lists each host with the commit of its last successful Novare deploy, when that run finished and a link to it. Hosts with a run that waits for your approval or failed come first. A failed, skipped or replaced run leaves the last success as it was, and a host without one says so. A deploy you run yourself doesn't count. The list has every host Novare has seen, so one you removed from your inventory stays on it.
+
 ## Planned
 
 - **Installation** as a systemd service or with Docker Compose, from a Python wheel or a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
-- **More on the web page:** each host's last successful deploy by Novare. To use it over the network, a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
+- **The web page over the network:** a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
 ## Your repo

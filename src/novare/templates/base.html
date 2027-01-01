@@ -24,6 +24,10 @@
 </form>
 {% endif %}
 </header>
+<nav class="tabs" aria-label="Pages">
+  <a href="/"{% block queue_tab %}{% endblock %}>Queue</a>
+  <a href="/hosts"{% block hosts_tab %}{% endblock %}>Hosts</a>
+</nav>
 {% if answer is defined and answer %}
 <div class="banner answer {{ answer[0] }}" role="status">
   <span>{{ answer[1] }}</span> <a href="{{ back }}">Close</a>
@@ -48,7 +52,7 @@
 {% endif %}
 {% block content %}{% endblock %}
 {% if paused is defined %}
-<p class="note">Every user of the computer that runs Novare can use these buttons and read the output of runs.</p>
+<p class="note">{% block about %}{% endblock %}Every user of the computer that runs Novare can use these buttons and read the output of runs.</p>
 {% endif %}
 </main>
 </body>

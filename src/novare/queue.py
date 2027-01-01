@@ -605,6 +605,25 @@ class Queue:
             )
             return _snapshot(db), tuple(map(_run, finished))
 
+    def deploys(self) -> tuple[Snapshot, dict[str, QueuedRun | None]]:
+        """A snapshot and, by host, the run that last deployed it, read at once too.
+
+        It has every host the queue has counted as deployed or saved a run for, so a host that has left
+        the inventory stays.
+        """
+        with _connect(self.path) as db:
+            hosts = dict.fromkeys(host for (host,) in db.execute("SELECT host FROM deployed"))
+            # Python unpacks the lists, as in _failed_paths
+            for (stored,) in db.execute("SELECT DISTINCT hosts FROM runs"):
+                hosts.update(dict.fromkeys(json.loads(stored)))
+            latest = {}
+            # The later one wins, and "later" is when it finished, as the page says
+            done = db.execute("SELECT id, hosts FROM runs WHERE status = 'done' ORDER BY ended_at, id")
+            for run_id, stored in done:
+                latest.update(dict.fromkeys(json.loads(stored), run_id))
+            find = cache(lambda run_id: _find(db, run_id))  # One run can be the last for many hosts
+            return _snapshot(db), hosts | {host: find(run_id) for host, run_id in latest.items()}
+
     def unsent(self) -> tuple[QueuedRun, ...]:
         """Each run that waits for approval or failed lately, and hasn't had that message.
 

@@ -387,7 +387,7 @@ def test_text_from_the_repo_and_the_playbooks_stays_text(settings, queue):
     queue.add_merge("c" * 40, [PlannedRun(other, evil, (evil + broken,))])
     queue.set_problem("b" * 40, f"{evil}\n{control}")
     settings = replace(settings, repo=f"/srv/{evil}{broken}", branch=evil + broken)
-    for path in ("/", "/runs/1", "/runs/2"):
+    for path in ("/", "/hosts", "/runs/1", "/runs/2"):
         status, _, page = fetch(web.create_app(settings), path)
         assert status == 200, page
         assert "<script" not in page and "<img" not in page and "&lt;script&gt;" in page
@@ -445,7 +445,7 @@ def test_answers_this_computer_on_any_port(settings, queue, host):
     ],
 )
 def test_refuses_any_other_host_name(settings, queue, host):
-    for path in ("/", "/runs/1", "/style.css"):
+    for path in ("/", "/hosts", "/runs/1", "/style.css"):
         status, headers, page = fetch(web.create_app(settings), path, host=host)
         assert (status, page) == (400, "Open this page as localhost or 127.0.0.1.\n")
         assert "Content-Security-Policy".lower() in headers
@@ -453,7 +453,8 @@ def test_refuses_any_other_host_name(settings, queue, host):
 
 def test_every_answer_stops_scripts_and_other_sites(busy, settings):
     app = web.create_app(settings)
-    for path, host in (("/", "localhost"), ("/runs/1", "localhost"), ("/no", "localhost"), ("/", "x")):
+    paths = ("/", "/hosts", "/runs/1", "/no")
+    for path, host in (*((path, "localhost") for path in paths), ("/", "x")):
         _, headers, page = fetch(app, path, host=host)
         assert headers["content-security-policy"] == (
             "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; "
@@ -486,6 +487,7 @@ def test_looking_at_a_page_changes_nothing(busy, settings, queue):
     for path in ("/pause", "/resume"):
         assert fetch(app, path)[0] == 405
     assert fetch(app, "/")[0] == 200
+    assert fetch(app, "/hosts")[0] == 200
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert fetch(app, path)[0] == 404
     assert settings.queue_file.read_bytes() == before
@@ -860,6 +862,15 @@ def test_goes_back_only_to_its_own_pages(queue, settings, back):
     assert status == 303 and headers["location"].startswith("/?said=")
 
 
+def test_a_pause_from_the_hosts_page_comes_back_to_it(queue, settings, visit):
+    app = web.create_app(settings)
+    assert forms(visit("/hosts"))["/pause"] == {"page": "/hosts"}
+    location = post(app, "/pause", {"page": "/hosts"})[1]["location"]
+    assert location.startswith("/hosts?said=")
+    page = html.unescape(fetch(app, location)[2])
+    assert said(page) == ("done", "Paused.") and forms(page)["/resume"] == {"page": "/hosts"}
+
+
 def test_only_the_server_can_write_an_answer(queue, settings, visit):
     app = web.create_app(settings)
     location = post(app, "/pause", {"page": "/"})[1]["location"]
@@ -903,11 +914,13 @@ def test_the_buttons_never_take_the_services_lock(queue, settings, press):
 def test_it_works_while_the_service_holds_the_lock(queue, visit):
     with queue.service():
         assert "Nothing is queued." in visit()
+        assert "No hosts yet." in visit("/hosts")
 
 
 def test_it_never_creates_or_replaces_a_queue(settings, visit):
     assert "There's no queue at" in visit(status=503)
     assert "There's no queue at" in visit("/runs/1", status=503)
+    assert "There's no queue at" in visit("/hosts", status=503)
     assert list(settings.data.iterdir()) == []
     settings.queue_file.write_bytes(b"")
     assert "is damaged." in visit(status=503)
@@ -991,3 +1004,146 @@ def test_the_command_needs_a_queue_and_a_free_port(settings, settings_file, caps
     for wrong in (["--port", "65536"], ["--port", "-1"], ["--host", "0.0.0.0"]):
         with pytest.raises(SystemExit):
             cli.main(["web", "--settings", str(settings_file), *wrong])
+
+
+def hosts(page):
+    """Each heading on the hosts page, with what it says of every host under it, by name."""
+    found = {}
+    for part in page.split("<h2>")[1:]:
+        title, _, body = part.partition("</h2>")
+        found[title] = {
+            name: " ".join(re.sub(r"<[^>]*>", " ", rest).split())
+            for name, rest in re.findall(r"<strong>(.*?)\.example\.com</strong>(.*?)</li>", body, re.DOTALL)
+        }
+    return found
+
+
+NEVER = "No successful Novare deploy yet"
+NOON = datetime(2026, 1, 5, 12, 0).timestamp()
+
+
+@pytest.fixture
+def timed(settings):
+    """A queue that isn't paused, whose clock is the first item of the list beside it."""
+    now = [NOON]
+    queue = Queue(settings.queue_file, clock=lambda: now[0])
+    queue.set_paused(False)
+    return queue, now
+
+
+def deploy(queue, now, commit, *runs, exit_code=0, minutes=1):
+    """Plan these runs and finish the next one."""
+    queue.add_merge(commit * 40, list(runs))
+    run = queue.start_next()
+    now[0] += minutes * 60
+    queue.finish(run.id, exit_code)
+    return run
+
+
+def test_a_host_shows_when_its_last_successful_run_finished(timed, visit):
+    queue, now = timed
+    deploy(queue, now, "a", planned("web", "a"), minutes=5)
+    deploy(queue, now, "b", planned("web", "a"), minutes=5)
+    page = visit("/hosts")
+    assert hosts(page) == {"All hosts": {"web": "Deployed 2026-01-05 12:10 run #2 · bbbbbbbbbbbb"}}
+    assert '<a href="/runs/2">run #2</a>' in page
+    assert "last successful Novare deploy" in page
+
+
+def test_each_host_of_a_run_gets_it(timed, visit):
+    queue, now = timed
+    both = Run("playbooks/app.yml", ("one.example.com", "two.example.com"), ())
+    deploy(queue, now, "a", PlannedRun(both, "base" * 10, ()))
+    assert set(hosts(visit("/hosts"))["All hosts"].values()) == {
+        "Deployed 2026-01-05 12:01 run #1 · aaaaaaaaaaaa"
+    }
+
+
+@pytest.mark.parametrize("end", ["failed", "skipped", "replaced"])
+def test_a_run_that_does_not_succeed_leaves_the_last_success(timed, visit, end):
+    queue, now = timed
+    deploy(queue, now, "a", planned("web", "a"))
+    if end == "failed":
+        deploy(queue, now, "b", planned("web", "a"), exit_code=2)
+    else:
+        queue.add_merge("b" * 40, [planned("web", "a", policy="ask")])
+        if end == "skipped":
+            queue.skip(2)
+        else:
+            queue.add_merge("c" * 40, [planned("web", "a", policy="ask")])
+    [shown] = [text for group in hosts(visit("/hosts")).values() for text in group.values()]
+    assert shown.endswith("Deployed 2026-01-05 12:01 run #1 · aaaaaaaaaaaa")
+
+
+def test_a_retried_run_that_finishes_last_is_the_last_success(timed, visit):
+    """It carries an older commit than the newer merge's run, and it's what the host has now."""
+    queue, now = timed
+    queue.add_merge("a" * 40, [planned("web", "a")])
+    queue.start_next()
+    queue.add_merge("b" * 40, [planned("web", "a")])  # Run 2 is queued while run 1 runs
+    queue.finish(1, 2)
+    queue.retry(1)  # Run 3, which waits for run 2
+    for number in (2, 3):
+        now[0] += 60
+        assert queue.start_next().id == number
+        queue.finish(number, 0)
+    assert "run #3 · aaaaaaaaaaaa" in hosts(visit("/hosts"))["All hosts"]["web"]
+
+
+def test_a_host_never_deployed_says_so_after_the_first_start_and_other_merges(queue, visit):
+    queue.set_first_commit("a" * 40, ["web.example.com", "db.example.com"])
+    queue.add_merge("b" * 40, [], unchanged_hosts=["web.example.com", "db.example.com"])
+    page = visit("/hosts")
+    assert hosts(page) == {"All hosts": {"db": NEVER, "web": NEVER}}
+
+
+def test_a_host_that_left_the_inventory_stays(timed, visit):
+    queue, now = timed
+    queue.set_first_commit("a" * 40, ["gone.example.com"])
+    deploy(queue, now, "b", planned("web", "a"))
+    queue.add_merge("c" * 40, [], unchanged_hosts=["web.example.com"])
+    assert list(hosts(visit("/hosts"))["All hosts"]) == ["gone", "web"]
+
+
+def test_hosts_that_need_you_come_first(busy, queue, visit):
+    queue.set_first_commit("d" * 40, ["Zulu.example.com", "able.example.com"])
+    page = visit("/hosts")
+    found = hosts(page)
+    assert list(found) == ["2 hosts need you", "Other hosts"]
+    # Approval first, then failed. The rest go by name, whatever its case.
+    assert list(found["2 hosts need you"]) == ["dns", "wiki"]
+    assert list(found["Other hosts"]) == ["able", "blog", "first", "mail", "mon", "old", "second", "Zulu"]
+    assert found["2 hosts need you"]["dns"].startswith(f"Run #{busy['dns'].id} needs your approval")
+    assert re.fullmatch(
+        rf"Run #{busy['failed'].id} failed at \d\d:\d\d {NEVER}", found["2 hosts need you"]["wiki"]
+    )
+    others = found["Other hosts"]
+    assert others["mon"].startswith(f"Run #{busy['running'].id} is running")
+    assert others["blog"].startswith(f"Run #{busy['blog'].id} is held")
+    assert others["first"].startswith(f"Run #{busy['first'].id} is next in line")
+    assert others["second"].startswith(f"Run #{busy['second'].id} is ready")
+    assert others["mail"].startswith("Deployed ") and others["old"] == NEVER
+    states = dict(re.findall(r'<li class="host (\w+)">.*?<strong>(\w+)\.', page, re.DOTALL))
+    assert set(states) == {"waiting", "failed", "running", "held", "ready", "done", "never"}
+
+
+def test_a_host_in_two_unfinished_runs_shows_both_and_counts_once(queue, visit):
+    queue.add_merge("a" * 40, [planned("web", "a")])
+    queue.start_next()
+    queue.add_merge("b" * 40, [planned("web", "a", policy="ask")])
+    found = hosts(visit("/hosts"))
+    assert list(found) == ["1 host needs you"]
+    assert found["1 host needs you"]["web"].startswith("Run #2 needs your approval Run #1 is running")
+
+
+def test_a_failed_run_from_another_day_is_dated(timed, visit):
+    queue, now = timed
+    deploy(queue, now, "a", planned("web", "a"), exit_code=2)
+    assert "Run #1 failed 2026-01-05 12:01" in hosts(visit("/hosts"))["1 host needs you"]["web"]
+
+
+def test_only_the_hosts_page_is_marked_as_current(queue, visit):
+    queue.add_merge("a" * 40, [planned("web", "a")])
+    assert '<a href="/hosts" aria-current="page">' in visit("/hosts")
+    assert '<a href="/" aria-current="page">' in visit("/")
+    assert '<a href="/" aria-current="true">' in visit("/runs/1")

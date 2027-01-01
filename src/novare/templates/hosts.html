@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}Hosts - Novare{% endblock %}
+{% block hosts_tab %} aria-current="page"{% endblock %}
+
+{% block content %}
+{% if groups %}
+<p class="lead">Each host's last successful Novare deploy, and when that run finished.</p>
+{% else %}
+<p class="empty">No hosts yet. Novare lists them after it first reads your <code>{{ branch }}</code> branch.</p>
+{% endif %}
+{% for title, hosts in groups %}
+<h2>{{ title }}</h2>
+<ul class="host-list">
+  {% for host in hosts %}
+  <li class="host {{ host.state }}">
+    <span class="dot"></span>
+    <div>
+      <strong>{{ host.name }}</strong>
+      {% for run, state, words in host.unfinished %}
+      <div class="now {{ state }}"><a href="/runs/{{ run.id }}">Run #{{ run.id }}</a> {{ words }}</div>
+      {% endfor %}
+    </div>
+    {% if host.last %}
+    <div class="last">
+      Deployed {{ host.finished }}
+      <div class="detail"><a href="/runs/{{ host.last.id }}">run #{{ host.last.id }}</a> · <code>{{ host.last.commit[:12] }}</code></div>
+    </div>
+    {% else %}
+    <div class="last detail">No successful Novare deploy yet</div>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endfor %}
+{% endblock %}
+
+{% block about %}This lists every host Novare has seen, so one you removed from your inventory stays here. A deploy you run yourself doesn't count. {% endblock %}

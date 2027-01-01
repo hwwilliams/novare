@@ -22,6 +22,8 @@
 {% endif %}
 {% endmacro %}
 
+{% block queue_tab %} aria-current="page"{% endblock %}
+
 {% block content %}
 {% if empty %}
 <p class="empty">Nothing is queued. Merge a change to the <code>{{ branch }}</code> branch and its runs appear here.</p>
