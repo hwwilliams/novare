@@ -42,6 +42,7 @@ ADDRESS = "127.0.0.1"
 HISTORY = 20  # As many runs as `novare history` lists
 SHOWN = 500_000  # Bytes of a run's output, from its end
 REFRESH = 10  # Seconds between reloads of a page that can still change
+FORM_BYTES = 10_000  # Far more than a button's form holds
 HEADERS = {
     # Nothing loads but the page's own style sheet, so text that slips through can't run anything.
     # A form can post only to the page itself, and no other page can show this one in a frame.
@@ -130,7 +131,12 @@ def from_this_page(headers: Mapping[str, str]) -> bool:
 
 
 async def _form(request: Request) -> dict[str, str]:
-    return dict(parse_qsl((await request.body()).decode("latin-1")))
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > FORM_BYTES:
+            raise HTTPException(413)
+    return dict(parse_qsl(body.decode("latin-1")))
 
 
 Form = Annotated[dict[str, str], Depends(_form)]
@@ -245,7 +251,7 @@ def create_app(settings: Settings) -> FastAPI:
                 text = f"Approved run #{number}."
             elif action == "retry":
                 again = store.retry(number, commit=commit)
-                text = f"Run #{number} is queued again as run #{again.id}."
+                text = f"Run #{number} was queued again as run #{again.id}."
             else:
                 # A run that failed after the page showed it stays, so it goes on holding others back
                 shown = ("failed",) if form.get("was") == "failed" else ("waiting", "ready")
@@ -261,16 +267,15 @@ def create_app(settings: Settings) -> FastAPI:
         return answer(form, True, text)
 
     def set_paused(paused: bool, form: dict[str, str]) -> RedirectResponse:
+        # The answer stays on the page, so it says only what the click did. The banner says what's so now.
         try:
             store = queue()
+            if store.snapshot().paused == paused:
+                return answer(form, False, "Already paused." if paused else "The queue isn't paused.")
             store.set_paused(paused)
-            running = store.snapshot().running if paused else None
         except (NovareError, OSError) as err:
             return answer(form, False, str(err))
-        text = "Paused." if paused else "Resumed."
-        if running:
-            text += f" Run #{running.id} is still running, and will finish."
-        return answer(form, True, text)
+        return answer(form, True, "Paused." if paused else "Resumed.")
 
     @app.post("/pause")
     def pause(form: Form) -> RedirectResponse:
@@ -292,18 +297,17 @@ def _why_not(run: QueuedRun, action: str, commit: str) -> str:
     name, nothing = f"Run #{run.id}", NOTHING[action]
     if run.commit != commit:
         return f"{name} isn't the run the page showed, so {nothing}."
-    if action == "approve" and run.approved_by:
-        when = shown_time(run.approved_at)
-        return f"{name} was already approved by {run.approved_by}, {when}. It's {run.status} now."
     if run.status == "replaced":
         # A retry only replaces a run that failed
         by = "A newer merge" if run.failure is None else "A retry or a newer merge"
         return f"{by} replaced run #{run.id}, so {nothing}. Check what's queued now."
+    if action == "approve" and run.approved_by:
+        return f"{name} was already approved by {run.approved_by}, {shown_time(run.approved_at)}."
     if run.status == "skipped":
         return f"{name} is already skipped."
     if action == "skip" and run.status == "failed":
         return f"{name} failed after the page showed it, so {nothing}. Skip it again if you still want to."
-    return f"{name} is {run.status}, so {nothing}."
+    return f"{name} was {run.status}, so {nothing}."
 
 
 def _too_late(skip: int | None, asking: int | None) -> tuple[str, str] | None:
@@ -314,9 +318,10 @@ def _too_late(skip: int | None, asking: int | None) -> tuple[str, str] | None:
 
 
 def _banners(now: Snapshot) -> dict:
-    """Whether the queue is paused, and why nothing can deploy."""
+    """Whether the queue is paused, what still runs then, and why nothing can deploy."""
     return {
         "paused": now.paused,
+        "finishing": now.running.id if now.paused and now.running else None,
         "problem": None if now.problem is None else now.problem.message.split("\n"),
     }
 

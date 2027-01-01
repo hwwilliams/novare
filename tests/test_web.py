@@ -571,7 +571,7 @@ def test_retries_a_failed_run_and_goes_back_to_its_page(busy, queue, press):
     page = press(f"/runs/{failed.id}")(f"/runs/{failed.id}/retry")
     new = queue.history()[0]
     assert (new.follows, new.status, new.commit) == (failed.id, "ready", failed.commit)
-    assert said(page) == ("done", f"Run #{failed.id} is queued again as run #{new.id}.")
+    assert said(page) == ("done", f"Run #{failed.id} was queued again as run #{new.id}.")
     assert f"<title>Run #{failed.id} - Novare</title>" in page
     assert status_of(queue, failed) == "replaced"
 
@@ -623,8 +623,11 @@ def test_pauses_and_resumes(busy, queue, press, visit):
     page = press()("/pause")
     assert queue.snapshot().paused
     running = busy["running"].id
-    assert said(page) == ("done", f"Paused. Run #{running} is still running, and will finish.")
-    assert "Paused. Nothing new starts until you resume." in page
+    assert said(page) == ("done", "Paused.")
+    still = f"Run #{running} is still running, and will finish."
+    assert f"<span>Paused. Nothing new starts until you resume. {still}</span>" in page
+    queue.finish(running, 0)  # The answer stays in the address, and the banner says what's so now
+    assert still not in visit()
     assert set(forms(page)) >= {"/resume"} and "/pause" not in forms(page)
     page = press(f"/runs/{running}")("/resume")
     assert not queue.snapshot().paused and said(page) == ("done", "Resumed.")
@@ -678,8 +681,13 @@ def test_only_the_commit_the_page_showed_is_changed(busy, settings, queue, name,
 @pytest.mark.parametrize(
     "name, action, path, again",
     [
-        ("dns", "approve", "/", "Run #{n} was already approved by the web page, "),
-        ("failed", "retry", "/", "A retry or a newer merge replaced run #{n}, so nothing was retried."),
+        ("dns", "approve", "/", r"Run #{n} was already approved by the web page, \d\d:\d\d\."),
+        (
+            "failed",
+            "retry",
+            "/",
+            "A retry or a newer merge replaced run #{n}, so nothing was retried. Check what's queued now.",
+        ),
         ("first", "skip", "/?skip={}", "Run #{n} is already skipped."),
     ],
 )
@@ -690,7 +698,7 @@ def test_the_second_press_says_what_already_happened(busy, queue, press, name, a
     assert said(one_tab(f"/runs/{run.id}/{action}"))[0] == "done"
     runs = queue.history()
     kind, text = said(another(f"/runs/{run.id}/{action}"))
-    assert kind == "not" and text.startswith(again.format(n=run.id)), text
+    assert kind == "not" and re.fullmatch(again.format(n=run.id), text), text
     assert queue.history() == runs
 
 
@@ -698,7 +706,7 @@ def test_the_second_press_says_what_already_happened(busy, queue, press, name, a
     "shown, then, action, answer",
     [
         ("dns", "skip", "approve", "Run #{n} is already skipped."),
-        ("first", "start", "skip", "Run #{n} is running, so nothing was skipped."),
+        ("first", "start", "skip", "Run #{n} was running, so nothing was skipped."),
     ],
 )
 def test_says_what_became_of_the_run(queue, press, shown, then, action, answer):
@@ -713,7 +721,34 @@ def test_a_skip_of_an_approved_run_that_started_says_it_is_running(queue, press)
     queue.approve(1, "me")
     click = press("/?skip=1")
     queue.start_next()
-    assert said(click("/runs/1/skip")) == ("not", "Run #1 is running, so nothing was skipped.")
+    assert said(click("/runs/1/skip")) == ("not", "Run #1 was running, so nothing was skipped.")
+
+
+def test_a_replaced_run_that_was_approved_says_it_was_replaced(queue, press):
+    queue.add_merge("a" * 40, [planned("dns", "a", policy="ask")])
+    click = press()
+    queue.approve(1, "me")
+    queue.add_merge("b" * 40, [planned("dns", "a", policy="ask")])
+    assert said(click("/runs/1/approve"))[1].startswith("A newer merge replaced run #1, ")
+
+
+@pytest.mark.parametrize(
+    "paused, action, answer",
+    [(False, "/pause", "Already paused."), (True, "/resume", "The queue isn't paused.")],
+)
+def test_the_second_press_of_pause_or_resume_writes_nothing(queue, settings, press, paused, action, answer):
+    queue.set_paused(paused)
+    one_tab, another = press(), press()
+    assert said(one_tab(action))[0] == "done"
+    before = settings.queue_file.read_bytes()
+    assert said(another(action)) == ("not", answer)
+    assert settings.queue_file.read_bytes() == before
+
+
+def test_a_form_far_larger_than_a_buttons_is_refused(queue, settings):
+    app = web.create_app(settings)
+    assert post(app, "/pause", {"page": "x" * web.FORM_BYTES})[0] == 413
+    assert not queue.snapshot().paused
 
 
 def test_a_run_that_failed_after_the_page_showed_it_is_not_skipped(queue, press, settings):
@@ -796,8 +831,6 @@ def test_another_website_cannot_press_a_button(busy, settings, queue, host, head
 def test_every_button_works_from_the_page_itself(busy, settings, queue, host, headers):
     app = web.create_app(settings)
     for path, fields, paused in requests(busy):
-        if path.endswith("/skip"):
-            continue  # The run is approved by now
         queue.set_paused(paused)
         before = settings.queue_file.read_bytes()
         assert post(app, path, fields, headers, host)[0] == 303
