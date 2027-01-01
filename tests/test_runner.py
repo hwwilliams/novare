@@ -1,9 +1,11 @@
 import contextlib
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from ansible.parsing.vault import VaultLib, VaultSecret
 from conftest import git, put
 
 from novare import NovareError, runner
@@ -92,11 +94,16 @@ def test_reports_a_failed_playbook(deploy):
 
 def test_uses_the_repo_settings_and_the_users_environment(deploy, monkeypatch):
     monkeypatch.setitem(runner.USER_ENVIRONMENT, "GREETING", "from the service")
+    # These would decide by themselves whether Python reads the repo's yaml.py
+    for name in ("PYTHONPATH", "PYTHONSAFEPATH"):
+        monkeypatch.delitem(runner.USER_ENVIRONMENT, name, raising=False)
     code, log = deploy(
         {
             # Novare overrides the second setting, which would leave the run without hosts
             "ansible.cfg": "[defaults]\ndisplay_skipped_hosts = False\n[inventory]\nenable_plugins = ini\n",
             "playbooks/app.yml": "- hosts: app\n  gather_facts: false\n  roles: [greet]\n",
+            # Ansible starts in the repo, whose files mustn't stand in for Python's modules
+            "yaml.py": "raise ImportError('Ansible read a module from the repo')",
             "roles/greet/tasks/main.yml": "- debug: {msg: \"{{ lookup('env', 'GREETING') }}\"}\n"
             "- {name: left out, debug: , when: false}\n",
         }
@@ -108,7 +115,7 @@ def test_uses_the_repo_settings_and_the_users_environment(deploy, monkeypatch):
 
 @pytest.fixture
 def galaxy(monkeypatch):
-    """Stand in for ansible-galaxy. It installs a role and records the environment it was given."""
+    """Stand in for ansible-galaxy. It installs a role and a collection, and records its environment."""
     installs = []
     run_ansible = runner._ansible
 
@@ -121,6 +128,8 @@ def galaxy(monkeypatch):
         tasks = Path(env["ANSIBLE_ROLES_PATH"]) / "greet" / "tasks"
         tasks.mkdir(parents=True)
         (tasks / "main.yml").write_text("- debug: {msg: installed copy}")
+        collection = Path(env["ANSIBLE_COLLECTIONS_PATH"]) / "ansible_collections/example/stuff"
+        put(collection, {"roles/hello/tasks/main.yml": "- debug: {msg: from the collection}"})
         return 0
 
     monkeypatch.setattr(runner, "_ansible", ansible)
@@ -136,17 +145,22 @@ def test_installs_requirements_once_for_each_version(deploy, galaxy, tmp_path):
     older = data / "novare-requirements" / "older"
     older.mkdir(parents=True)
     (data / "requirements" / "mine").mkdir(parents=True)
-    code, log = deploy({"requirements.yml": REQUIREMENTS, "playbooks/app.yml": USES_ROLE})
+    uses_both = USES_ROLE.replace("[greet]", "[greet, example.stuff.hello]")
+    code, log = deploy({"requirements.yml": REQUIREMENTS, "playbooks/app.yml": uses_both})
     assert code == 0, log
-    assert "installed copy" in log
+    assert "installed copy" in log and "from the collection" in log
     # The install sees only its own folder, so nothing elsewhere counts as installed.
     assert Path(galaxy[0]["ANSIBLE_COLLECTIONS_PATH"]).parent.parent == data / "novare-requirements"
     assert not older.exists() and (data / "requirements" / "mine").exists()
     folder = tmp_path / "repo-copy"
     folder.mkdir()
     (folder / "requirements.yml").write_text(REQUIREMENTS)
-    runner._install(Settings("unused", data), folder, {}, runner._ansible)
+    again = runner._install(Settings("unused", data), folder, {}, runner._ansible)
     assert len(galaxy) == 1
+    assert (again / "roles" / "greet").is_dir()
+    (folder / "requirements.yml").write_text(REQUIREMENTS + "# changed\n")
+    assert runner._install(Settings("unused", data), folder, {}, runner._ansible) != again
+    assert len(galaxy) == 2
 
 
 @pytest.mark.parametrize(
@@ -180,7 +194,9 @@ def test_the_repos_own_role_wins_over_an_installed_one(deploy, galaxy):
     assert "repo copy" in log and "installed copy" not in log
 
 
-def test_leftovers_that_cannot_be_deleted_do_not_fail_runs(deploy, tmp_path):
+def test_leftovers_are_deleted_and_ones_that_cannot_be_do_not_fail_runs(deploy, tmp_path):
+    crashed = tmp_path / DATA / "novare-run-crashed"
+    crashed.mkdir()
     stuck = tmp_path / DATA / "novare-run-old" / "stuck"
     stuck.mkdir(parents=True)
     (stuck / "file").touch()
@@ -188,8 +204,54 @@ def test_leftovers_that_cannot_be_deleted_do_not_fail_runs(deploy, tmp_path):
     try:
         code, log = deploy()
         assert code == 0, log
+        assert not crashed.exists()
     finally:
         stuck.chmod(0o700)
+
+
+def test_passes_the_vault_password_file(deploy, tmp_path):
+    password = tmp_path / "password"
+    password.write_text("example password\n")
+    vault = VaultLib([("default", VaultSecret(b"example password"))])
+    secret = vault.encrypt(b"greeting: from the vault").decode()
+    code, log = deploy({"inventory/group_vars/app.yml": secret}, vault_password_file=password)
+    assert code == 0, log  # The playbook uses the value, which Ansible keeps out of its output
+    assert f"ran on {FIRST}" in log
+
+
+@pytest.mark.parametrize(
+    ("arrives", "error"),
+    [(subprocess.TimeoutExpired("ansible", 60), NovareError), (KeyboardInterrupt(), KeyboardInterrupt)],
+    ids=["time limit", "service stopped"],
+)
+def test_the_playbook_is_asked_to_stop_and_given_time_to(deploy, monkeypatch, tmp_path, arrives, error):
+    ready = tmp_path / "ready"
+    # Stands in for a playbook that needs a moment to stop, and says by its code that it had one
+    script = f"trap 'sleep 0.2; exit 7' TERM; touch '{ready}'; sleep 5 & wait"
+    popen, started = runner.subprocess.Popen, []
+
+    def start(command, **options):
+        if command[0] != sys.executable:
+            return popen(command, **options)
+        process = popen(["sh", "-c", script], **options)
+        started.append(process)
+        wait = process.wait
+
+        def cut_short(timeout=None):
+            process.wait = wait  # Only the first wait is cut short
+            for _ in range(600):
+                if ready.exists() or process.poll() is not None:
+                    break
+                runner.time.sleep(0.01)
+            raise arrives
+
+        process.wait = cut_short
+        return process
+
+    monkeypatch.setattr(runner.subprocess, "Popen", start)
+    with pytest.raises(error):
+        deploy()
+    assert started[0].returncode == 7  # It was stopped, and not killed before it could finish
 
 
 def test_the_time_limit_stops_a_task_that_ignores_sigterm(deploy, monkeypatch, tmp_path):
