@@ -123,7 +123,8 @@ def test_lost_output_and_unknown_runs(settings, queue, plan_change, run_step, no
     run_step()
     (settings.data / "logs" / "1.log").unlink()
     code, out = novare("log", 1)
-    assert code == 2 and "30 days old" in out
+    assert code == 2 and "Its output was deleted. Novare deletes output older than 30 days." in out
+    assert "failed" not in out
     for command in ("show", "log", "approve", "retry", "skip"):
         for number in (9, 2**63, -(2**63) - 1):  # SQLite refuses the last two
             code, out = novare(command, number)
