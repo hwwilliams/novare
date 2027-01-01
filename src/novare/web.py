@@ -477,9 +477,7 @@ def _details(settings: Settings, queue: Queue, number: int) -> dict:
         output, cut = _end_of_output(settings, run)
     except QueueError as err:
         missing = str(err)
-        if run.status == "running":  # The queue names the log just before the playbook creates it
-            missing = "No output yet."
-        elif run.log_file is None and run.status in ("waiting", "ready"):
+        if run.log_file is None and run.status in ("waiting", "ready"):
             missing = "This run hasn't started, so it has no output."
     return {
         **_banners(now),

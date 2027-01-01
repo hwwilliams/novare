@@ -120,9 +120,15 @@ def open_output(settings: Settings, run: QueuedRun) -> BinaryIO:
     try:
         return (settings.logs / run.log_file).open("rb")
     except FileNotFoundError:
+        if run.status == "running":  # The queue names the log just before the playbook creates it
+            raise QueueError("No output yet.") from None
+        cause = "Its output was deleted."
+        if run.failure:
+            cause = "It failed before writing any, or its output was deleted."
+        unit = "day" if settings.keep_logs_days == 1 else "days"
         raise QueueError(
-            f"There's no output for run #{run.id}. It failed before writing any, or it's more than "
-            f"{settings.keep_logs_days} days old."
+            f"There's no output for run #{run.id}. {cause} "
+            f"Novare deletes output older than {settings.keep_logs_days} {unit}."
         ) from None
 
 
