@@ -99,7 +99,7 @@ The page's "Hosts" link lists each host with the commit of its last successful N
 
 - **One installation guide** for systemd and Docker Compose, with upgrades and recovery. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
 - **The web page over the network:** a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
-- **Waiting while a host is busy:** a check you write as a playbook will hold a run until the host is ready, such as when nobody is using its app. See the [plan for the check](https://github.com/hwwilliams/novare/issues/108).
+- **Waiting while a host is busy:** a check you write as a playbook will hold a run until the host is ready, such as when nobody is using its app. See the [plan for the check](https://github.com/hwwilliams/novare/issues/108). A later step would [close an app to new users while it deploys](https://github.com/hwwilliams/novare/issues/110).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
 ## Your repo
