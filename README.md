@@ -138,7 +138,9 @@ git push origin v0.1.0
 
 The `Release` workflow checks that both start and report that version, then publishes them. It refuses a tag that already has a release.
 
-GitHub makes a new image private. After the first release, open the `novare` package's settings, change its visibility to public, and check that `docker pull` works after `docker logout ghcr.io`.
+If publishing fails, such as when GitHub's registry is unavailable, re-run the failed job, which publishes the same build. The build is kept for seven days.
+
+After the first release from a new repo, such as a fork, check that `docker pull` works after `docker logout ghcr.io`. If it's refused, change the image package's visibility to public in its settings.
 
 ## License
 
