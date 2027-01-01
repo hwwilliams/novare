@@ -128,7 +128,7 @@ docker compose exec novare novare status
 docker compose --profile web down
 ```
 
-To upgrade, note the commit that `git rev-parse --short HEAD` prints, then run `git pull`, `docker compose build` and `docker compose up -d`. Add `--profile web` to the last one if you use the page. Then resume the queue.
+To upgrade, note the commit that `git rev-parse --short HEAD` prints, then run `git switch main`, `git pull`, `docker compose build` and `docker compose up -d`. Add `--profile web` to the last one if you use the page. Then resume the queue.
 
 A newer Novare can't convert an older queue yet. Then it says the queue is damaged, and Docker keeps restarting it. The file is left as it was, so go back to the commit you noted and build again. `docker compose logs novare` says why a container keeps restarting, such as a mistake in the settings.
 
