@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 
 from novare import NovareError
+from novare.commands import plain
 from novare.merges import check_merges
 from novare.messages import Messenger
 from novare.queue import STOPPED, Queue
@@ -55,7 +56,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
             run = queue.start_next()
             if run is None:
                 return False, None
-            say(f"Run #{run.id} started: {run.target}")
+            say(plain(f"Run #{run.id} started: {run.target}"))
             try:
                 code, failure = run_playbook(settings, run, lock), None
             except (NovareError, OSError) as err:
@@ -66,7 +67,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
             with contextlib.suppress(OSError):
                 _record_stop(queue, say)
             raise
-        say(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else ""))
+        say(plain(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else "")))
         return True, None
     except (NovareError, OSError) as err:
         return False, str(err)
