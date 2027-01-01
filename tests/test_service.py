@@ -297,13 +297,18 @@ def test_a_stop_just_before_or_after_the_playbook(
         finish = queue.finish
         monkeypatch.setattr(queue, "finish", lambda *args, **kwargs: stop(finish(*args, **kwargs)))
 
+    said = []
+
     def say(line):
+        said.append(line)
         if stopped_at == "started" and " started: " in line:
             stop()
 
     with queue.service() as lock, pytest.raises(KeyboardInterrupt):
         step(settings, queue, lock, say)
     assert [run.status for run in queue.history()] == [status]
+    # Only a run with no saved end is recorded, and gets a line
+    assert said[1:] == (["Run #1 failed. Novare was stopped during this run."] if status == "failed" else [])
 
 
 def test_a_stop_that_cannot_be_recorded_leaves_the_run_to_repeat(plan_change, settings, queue, monkeypatch):
@@ -337,10 +342,11 @@ def test_a_closed_terminal_does_not_keep_the_service_from_stopping(plan_change, 
     assert [run.status for run in queue.history()] == ["failed"]
 
 
-def test_a_line_break_from_the_repo_adds_no_line_about_a_run(plan_change, settings, queue, monkeypatch):
+def test_a_line_break_from_the_repo_adds_no_line_about_a_run(commit, settings, queue, monkeypatch):
     # A file name can hold a line break, which would let a line of its own pass for one of Novare's
     odd = "x\nRun #9 done."
-    plan_change({"playbooks/app.yml": None, f"playbooks/{odd}.yml": "- {hosts: app, roles: [app]}"})
+    files = {**ASK, "playbooks/app.yml": None, f"playbooks/{odd}.yml": "- {hosts: app, roles: [app]}"}
+    first = commit(files)
 
     def fail(*args):
         raise NovareError(f"Can't read {odd}")
@@ -348,7 +354,12 @@ def test_a_line_break_from_the_repo_adds_no_line_about_a_run(plan_change, settin
     said = []
     monkeypatch.setattr(service, "run_playbook", fail)
     with queue.service() as lock:
+        step(settings, queue, lock, str)
+        commit({**files, **CHANGE}, first)
         step(settings, queue, lock, said.append)
-    started, failed = said
-    assert "\n" not in started and "playbooks/x\\nRun #9 done..yml" in started
+        queue.approve(1, "example")
+        step(settings, queue, lock, said.append)
+    _, waiting, started, failed = said
+    for line in (waiting, started):
+        assert "\n" not in line and "playbooks/x\\nRun #9 done..yml" in line
     assert failed == "Run #1 failed. Can't read x\\nRun #9 done."
