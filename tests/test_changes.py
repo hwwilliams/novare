@@ -3,7 +3,14 @@ from textwrap import dedent
 import pytest
 from conftest import put
 
-from novare.changes import Changes, PlaybookChange, find_changes, find_expressions, read_expressions
+from novare.changes import (
+    Changes,
+    PlaybookChange,
+    UntiedChange,
+    find_changes,
+    find_expressions,
+    read_expressions,
+)
 from novare.repo import Repo
 
 WEB = "web-01.example.com"
@@ -240,8 +247,13 @@ def test_an_installed_role_is_reached_by_what_another_playbook_reads(plan):
 
 @pytest.mark.parametrize(
     "role",
-    [{TASKS: "- include_role: {name: ./helper}"}, {"roles/web/tasks/extra.yml": VAULT}],
-    ids=["used by path", "unreadable"],
+    [
+        {TASKS: "- include_role: {name: ./helper}"},
+        {"roles/web/tasks/extra.yml": VAULT},
+        {"roles/web/meta/main.yml": "dependencies: 5"},
+        {"roles/web/meta/main.yml": "dependencies: [5]"},
+    ],
+    ids=["used by path", "unreadable", "dependencies not a list", "dependency not a name"],
 )
 @pytest.mark.parametrize(
     "change",
@@ -251,6 +263,43 @@ def test_an_installed_role_is_reached_by_what_another_playbook_reads(plan):
 def test_a_role_novare_cannot_follow_is_reached_by_any_role_or_group_variable(plan, change, role):
     [run] = plan(change, role).playbooks
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
+
+
+def test_a_one_host_groups_variable_reaches_its_role_that_novare_cannot_follow(plan):
+    worker = {"roles/worker/tasks/main.yml": "- include_role: {name: ./helper}"}
+    [run] = plan({"inventory/group_vars/worker.yml": "unused_value: 1"}, worker).playbooks
+    assert (run.playbook, run.hosts) == (OTHER, {WORKER})
+
+
+@pytest.mark.parametrize(
+    ("default", "change"),
+    [
+        (f"hostvars['{WORKER}'].port", {f"inventory/host_vars/{WORKER}.yml": "port: 81"}),
+        ("lookup('vars', chosen)", {GROUP: "unused_value: 1"}),
+    ],
+    ids=["another host", "a looked-up name"],
+)
+def test_what_a_role_default_reads_counts_for_the_task_that_uses_it(plan, default, change):
+    result = plan(change, {"roles/web/defaults/main.yml": f'web_port: "{{{{ {default} }}}}"'})
+    assert BOOK in [run.playbook for run in result.playbooks]
+
+
+def test_what_a_role_default_reads_counts_for_nothing_when_no_task_uses_it(plan):
+    default = {"roles/web/defaults/main.yml": 'unused_port: "{{ source_port }}"'}
+    result = plan({GROUP: "source_port: 81"}, {**default, GROUP: "source_port: 80"})
+    assert not result.playbooks
+
+
+def test_an_inventory_file_in_a_subfolder_is_read_as_inventory(plan):
+    path, added = "inventory/more/web.yml", "web-03.example.com"
+    text = f"web: {{hosts: {{{added}: {{port: 80}}}}}}"
+    [run] = plan({path: text.replace("80", "81")}, {path: text}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {added})
+
+
+def test_a_file_directly_in_roles_is_only_noted(plan):
+    note = UntiedChange("roles/notes.txt", "Novare can't tell what reads this file.")
+    assert plan({note.path: "x"}) == Changes((), (note,))
 
 
 @pytest.mark.parametrize(("text", "books"), [(VAULT, []), ("a: [", [BOOK])])

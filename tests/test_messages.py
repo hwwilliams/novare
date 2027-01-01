@@ -1,5 +1,7 @@
+import http.client
 import re
 import time
+import traceback
 import urllib.error
 from contextlib import nullcontext
 from dataclasses import replace
@@ -126,19 +128,20 @@ def test_one_message_for_a_problem_that_lasts(telegram):
     [
         ("not a token", None, "doesn't hold a bot token"),
         (None, None, "Can't read the Telegram token file"),
+        ("\xff", None, "Can't read the Telegram token file"),  # Not UTF-8
+        (TOKEN, http.client.BadStatusLine(f"/bot{TOKEN}"), "Can't reach Telegram"),
         (TOKEN, ValueError(f"proxy URL with no authority {TOKEN}"), "Can't reach Telegram"),
         (TOKEN, urllib.error.HTTPError(f"/bot{TOKEN}", 401, "no", {}, None), "HTTP 401"),
     ],
 )
 def test_errors_never_show_the_token(telegram, token, error, said):
     path = telegram.settings.telegram_token_file
-    path.write_text(token) if token else path.unlink()
+    path.write_text(token, encoding="latin-1") if token else path.unlink()
     telegram.error = error
     with pytest.raises(NovareError, match=said) as caught:
         messages.send(telegram.settings, "hello")
-    assert "secret" not in str(caught.value)
-    # An error from urllib can hold the address, so it mustn't be printed with this one.
-    assert caught.value.__context__ is None or caught.value.__suppress_context__
+    # An error from urllib can hold the address, so a traceback mustn't show it either
+    assert "secret" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_without_the_settings_nothing_is_sent(settings, queue, plan_change, telegram):
@@ -160,12 +163,18 @@ def test_says_when_the_queue_cannot_record_a_message(queue, plan_change, telegra
     assert telegram.said == ["Can't keep track of messages. The disk is full. Trying again later."]
 
 
-def test_says_an_interrupted_run_is_queued_again(queue, plan_change, telegram):
+def test_says_an_interrupted_run_is_queued_again_only_when_it_is(queue, plan_change, telegram):
     plan_change()
     queue.start_next()  # Then the service ended, with no chance to record how the run did
     queue.recover()
-    telegram.messenger().send_runs(queue)
+    messenger = telegram.messenger()
+    messenger.send_runs(queue)
     assert "how this run ended. It's queued again" in telegram.sent[0]
+    queue.start_next()
+    queue.recover()  # A second time, so it isn't queued again
+    messenger.send_runs(queue)
+    assert telegram.sent[1].startswith("Run #2 failed")
+    assert "queued again" not in telegram.sent[1]
 
 
 def test_serve_sends_an_interrupted_run_before_it_starts_the_retry(queue, plan_change, telegram, monkeypatch):

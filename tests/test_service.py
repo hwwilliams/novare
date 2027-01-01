@@ -144,6 +144,21 @@ def test_a_failed_fetch_starts_nothing(plan_change, settings, queue, monkeypatch
     assert not busy and trouble == f"Can't fetch the branch. {reason}"
 
 
+def test_an_error_from_the_system_fails_the_run_or_is_reported(plan_change, settings, queue, monkeypatch):
+    plan_change()
+
+    def full(*args):
+        raise OSError("No space left on device")
+
+    said = []
+    with queue.service() as lock:
+        monkeypatch.setattr(service, "run_playbook", full)
+        assert step(settings, queue, lock, said.append) == (True, None)
+        assert said[-1] == "Run #1 failed. No space left on device"
+        monkeypatch.setattr(service, "check_merges", full)
+        assert step(settings, queue, lock, said.append) == (False, "No space left on device")
+
+
 def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(
     plan_change, settings, queue, monkeypatch
 ):

@@ -479,6 +479,26 @@ def test_a_split_failed_run_is_reported_once(queue):
     assert [run.id for run in queue.unsent()] == [failed.id]
 
 
+def test_a_run_split_before_it_ran_still_reports_its_failure(queue):
+    queue.add_merge("first", [plan(APP, WEB)])
+    queue.add_merge("fix", [plan(APP)])
+    rest = queue.start_next()
+    assert rest.hosts == (WEB,)
+    queue.finish(rest.id, 1)
+    assert [run.id for run in queue.unsent()] == [rest.id]
+
+
+def test_a_critical_repair_goes_before_the_rest_of_its_failure(queue):
+    queue.add_merge("first", [plan(APP, WEB)], critical_hosts=(APP,))
+    queue.finish(queue.start_next().id, 1)
+    # Queued last and with no change in common, so only the critical host holds the other run
+    repairs = [plan(WEB, paths=("web",)), plan(APP, paths=("app",))]
+    queue.add_merge("fix", repairs, critical_hosts=(APP,))
+    [rest] = [item.run for item in queue.snapshot().opened if item.run.hosts == (WEB,)]
+    queue.approve(rest.id, "operator")
+    assert queue.start_next() is None  # The critical host's repair still waits for approval
+
+
 def test_return_to_an_earlier_commit_is_a_distinct_merge(queue):
     queue.add_merge("first", [plan(APP)])
     failed = queue.finish(queue.start_next().id, 1)

@@ -67,6 +67,7 @@ def test_resume_then_pause(queue, plan_change, run_step, novare):
     assert "Paused" in out and f"#1 ready: playbooks/app.yml on {HOST} ({second[:12]})" in out
     code, out = novare("resume")
     assert code == 0 and not queue.snapshot().paused and "Not paused:" in out and "#1 ready" in out
+    assert "Nothing is queued." not in out
     run_step()
     assert "Nothing is queued." in novare("status")[1]
     assert f"#1 done: playbooks/app.yml on {HOST}" in novare("history")[1]
@@ -77,9 +78,13 @@ def test_resume_then_pause(queue, plan_change, run_step, novare):
 def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatch):
     second = plan_change(ASK)
     _, out = novare("status")
-    assert "#1 needs your approval" in out and queue.find_run(1).reasons[0] in out
+    run = queue.find_run(1)
+    assert "#1 needs your approval" in out and run.reasons[0] in out
     _, out = novare("show", 1)
     assert f"Commit: {second}" in out and "roles/app/tasks/main.yml" in out and "Policy: ask" in out
+    assert out.startswith(f"#1 waiting: playbooks/app.yml on {HOST} ({second[:12]})\n")
+    assert f"\nHosts: {HOST}\n" in out and f"\nChanges since: {run.base}\n" in out
+    assert f"\nWhy:\n  {run.reasons[0]}\n" in out
     assert run_step() == (False, None)
     monkeypatch.setattr("getpass.getuser", lambda: "operator")
     code, out = novare("approve", 1)
@@ -97,6 +102,9 @@ def test_retries_and_skips_a_failed_run(queue, plan_change, run_step, novare):
     run_step(code=4)
     _, out = novare("status")
     assert "#1 failed" in out and "exited with code 4" in out
+    _, out = novare("show", 1)
+    assert "\nStarted: " in out and "\nEnded: " in out
+    assert "\nFailure: The playbook exited with code 4.\n" in out
     code, out = novare("retry", 1)
     assert code == 0 and "queued again as run #2." in out and "#2 ready" in out
     queue.set_paused(True)
@@ -107,12 +115,21 @@ def test_retries_and_skips_a_failed_run(queue, plan_change, run_step, novare):
     assert not queue.snapshot().opened
 
 
+def test_says_which_run_is_in_progress(queue, plan_change, novare):
+    second = plan_change()
+    queue.start_next()  # As the service does before it runs the playbook
+    assert f"\n#1 running: playbooks/app.yml on {HOST} ({second[:12]})\n" in novare("status")[1]
+    assert "Run #1 is still running, and will finish." in novare("pause")[1]
+
+
 def test_says_what_holds_an_approved_run(settings, queue, commit, plan_change, novare):
     second = plan_change(ASK)
     commit({**ASK, "playbooks/app.yml": "[]"}, second)
     with queue.service() as lock:
         step(settings, queue, lock, str)
-    assert "Nothing will deploy until" in novare("status")[1]
+    out = novare("status")[1]
+    assert "Nothing will deploy until" in out
+    assert "\n  playbooks/app.yml has no plays.\n" in out  # A line from the repo stays indented
     queue.set_paused(True)
     out = novare("approve", 1)[1]  # Everything that holds the run, not only the first thing
     assert "Paused" in out and "Nothing will deploy until" in out
