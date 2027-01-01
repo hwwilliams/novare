@@ -10,7 +10,7 @@ import pytest
 
 from novare.changes import UntiedChange
 from novare.plan import Run
-from novare.queue import CRITICAL, PlannedRun, Queue, QueueError
+from novare.queue import CRITICAL, PlannedRun, Queue, QueueError, RunChanged
 
 APP, WEB, DNS, API = ("app.example.com", "web.example.com", "dns.example.com", "api.example.com")
 SHARED = "roles/base/tasks/main.yml"
@@ -525,3 +525,19 @@ def test_pending_and_skipped_new_hosts_keep_their_initial_base(queue):
     assert queue.start_next().id == web.run.id
     queue.finish(web.run.id, 0)
     assert queue.snapshot().pending == {DNS: "base"}
+
+
+def test_a_change_can_name_the_commit_it_saw(queue):
+    queue.add_merge("first", [plan(APP, policy="ask"), plan(DNS)])
+    for change in (lambda: queue.approve(1, "operator", commit="other"), lambda: queue.skip(2, commit="")):
+        with pytest.raises(RunChanged, match="isn't at commit"):
+            change()
+    assert [run.status for run in queue.history()] == ["ready", "waiting"]
+    assert queue.approve(1, "operator", commit="first").status == "ready"
+    assert queue.skip(2, commit="first").status == "skipped"
+    queue.finish(queue.start_next().id, 1)
+    with pytest.raises(RunChanged, match="isn't at commit"):
+        queue.retry(1, commit="other")
+    with pytest.raises(RunChanged, match="must be waiting or ready"):
+        queue.skip(1, commit="first", allowed=("waiting", "ready"))
+    assert queue.retry(1, commit="first").status == "ready"

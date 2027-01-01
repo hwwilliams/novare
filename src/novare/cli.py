@@ -49,7 +49,7 @@ def main(args: list[str] | None = None) -> int:
     command = subcommands.add_parser("serve", parents=[settings], help="watch a branch and run its playbooks")
     command.set_defaults(run=run_serve)
     command = subcommands.add_parser(
-        "web", parents=[settings], help="show the queue, history and output on a local web page"
+        "web", parents=[settings], help="show and control the queue on a local web page"
     )
     command.add_argument(
         "--port", type=_port, default=8731, help="the page's port on this computer (default: 8731)"

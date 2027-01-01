@@ -1,12 +1,14 @@
 {% extends "base.html" %}
+{% from "actions.html" import actions %}
 
 {% block title %}Run #{{ run.id }} - Novare{% endblock %}
 
 {% block content %}
 <p><a href="/">Back to the queue</a></p>
 <ol class="line">
-  <li class="stop {{ state }}"><span class="dot"></span><div class="card">
+  <li class="stop {{ state }}" id="run-{{ run.id }}"><span class="dot"></span><div class="card">
     <div class="top"><strong>#{{ run.id }} {{ run.playbook }}</strong> <span class="state">{{ word }}</span></div>
+    {{ actions(run, state, asking, back) }}
   </div></li>
 </ol>
 <dl>
