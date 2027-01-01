@@ -1123,8 +1123,15 @@ def test_hosts_that_need_you_come_first(busy, queue, visit):
     assert others["first"].startswith(f"Run #{busy['first'].id} is next in line")
     assert others["second"].startswith(f"Run #{busy['second'].id} is ready")
     assert others["mail"].startswith("Deployed ") and others["old"] == NEVER
-    states = dict(re.findall(r'<li class="host (\w+)">.*?<strong>(\w+)\.', page, re.DOTALL))
-    assert set(states) == {"waiting", "failed", "running", "held", "ready", "done", "never"}
+    found = re.findall(r'<li class="host (\w+)">.*?<strong>(\w+)\.', page, re.DOTALL)
+    states = {name: state for state, name in found}
+    assert (states["dns"], states["wiki"], states["mon"]) == ("waiting", "failed", "running")
+    assert (states["blog"], states["first"], states["mail"], states["old"]) == (
+        "held",
+        "ready",
+        "done",
+        "never",
+    )
 
 
 def test_a_host_in_two_unfinished_runs_shows_both_and_counts_once(queue, visit):

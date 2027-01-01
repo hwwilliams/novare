@@ -68,8 +68,8 @@ WORDS = {
 }
 APPROVER = "the web page"  # Recorded as who approved. Any user of this computer can press the button.
 NOTHING = {"approve": "nothing was approved", "retry": "nothing was retried", "skip": "nothing was skipped"}
-URGENT = ("waiting", "failed", "running", "held", "ready")  # The states of an unfinished run, on a host
-NEEDS_YOU = URGENT[:2]
+NEEDS_YOU = ("waiting", "failed")  # The states that wait for a person
+URGENT = (*NEEDS_YOU, "running", "held", "ready")  # Every state of an unfinished run, most urgent first
 RunNumber = Annotated[int, Path(ge=0, lt=2**63)]  # SQLite's integers
 
 
@@ -359,9 +359,8 @@ def _front(now: Snapshot, finished: tuple[QueuedRun, ...]) -> dict:
         _stop(item.run, open_state(item), item.blocking_reason, next_in_line=item.run.id == next_in_line)
         for item in now.opened
     ]
-    yours = [stop for state in ("waiting", "failed") for stop in stops if stop.state == state]
     sections = [
-        ("1 run needs you" if len(yours) == 1 else f"{len(yours)} runs need you", yours),
+        _needing_you(stops, "run"),
         # The next to start is at the bottom, beside what's running
         ("In line", [stop for stop in reversed(stops) if stop.state in ("held", "ready")]),
         (
@@ -375,6 +374,13 @@ def _front(now: Snapshot, finished: tuple[QueuedRun, ...]) -> dict:
         "sections": sections,
         "history": [_stop(run, run.status) for run in finished],
     }
+
+
+def _needing_you[T: (Stop, Host)](items: list[T], noun: str) -> tuple[str, list[T]]:
+    """The runs or hosts that wait for a person, and the heading for them."""
+    yours = [item for state in NEEDS_YOU for item in items if item.state == state]
+    title = f"1 {noun} needs you" if len(yours) == 1 else f"{len(yours)} {noun}s need you"
+    return title, yours
 
 
 def _next_in_line(now: Snapshot) -> int | None:
@@ -402,9 +408,8 @@ def _host_groups(now: Snapshot, deploys: dict[str, QueuedRun | None]) -> list[tu
         state = runs[0][1] if runs else "done" if last else "never"
         hosts.append(Host(name, state, runs, last, last and shown_time(last.ended_at)))
 
-    yours = [host for state in NEEDS_YOU for host in hosts if host.state == state]
+    title, yours = _needing_you(hosts, "host")
     rest = [host for host in hosts if host.state not in NEEDS_YOU]
-    title = "1 host needs you" if len(yours) == 1 else f"{len(yours)} hosts need you"
     groups = [(title, yours), ("Other hosts" if yours else "All hosts", rest)]
     return [(title, listed) for title, listed in groups if listed]
 
