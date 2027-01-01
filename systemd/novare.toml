@@ -1,0 +1,12 @@
+# Novare's settings, at /etc/novare/novare.toml. The README's settings table lists every one.
+repo = "git@example.com:you/ansible.git"
+data = "/var/lib/novare/data"
+# The key that fetches the repo. Ansible uses its own, in /var/lib/novare/.ssh/id_ed25519.
+ssh_key = "/var/lib/novare/.ssh/repo_key"
+
+# If your repo has Ansible Vault values:
+# vault_password_file = "/etc/novare/vault-pass"
+
+# For Telegram messages, set both:
+# telegram_token_file = "/etc/novare/telegram-token"
+# telegram_chat_id = "123456789"

@@ -13,6 +13,8 @@ The first time `novare serve` can fetch the branch and its layout passes, it cou
 
 To try Novare on your own hosts, follow the [quick start](docs/quick-start.md). It runs Novare from a copy of its source and deploys one change after you approve it.
 
+To keep it running on a Linux machine, [install it as a systemd service](docs/systemd.md).
+
 ## Run the service
 
 Write a settings file in TOML. Only `repo` and `data` are required. Relative paths start from the file's folder. `novare serve` and the commands that control the queue read `novare.toml` in the current folder, or the file that `--settings` or the `NOVARE_SETTINGS` environment variable names. The commands Novare prints and sends leave `--settings` out, so set `NOVARE_SETTINGS` when your file is elsewhere.
@@ -89,7 +91,7 @@ Every user of the computer that runs Novare can open the page and press its butt
 
 ## Planned
 
-- **Installation** as a systemd service or with Docker Compose, from a Python wheel or a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
+- **Releases** with a Python wheel and a matching container image, and installation with Docker Compose. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
 - **More on the web page:** each host's last successful deploy by Novare. To use it over the network, a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
