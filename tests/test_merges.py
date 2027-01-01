@@ -36,6 +36,7 @@ NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
 NO_WIKI = {HOSTS: FILES[HOSTS].replace(f"{WIKI}: , {WIKI2}: ", "")}
 NO_WIKI_BOOK = {WIKI_BOOK: None}
+NO_WIKI2 = {HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "")}
 # The second wiki host moves to a group that no playbook targets.
 SPARE_WIKI2 = {HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "") + f"spare: {{hosts: {{{WIKI2}: }}}}\n"}
 
@@ -318,6 +319,92 @@ def test_a_host_waiting_for_serial_loses_its_run_once_it_leaves_the_inventory(qu
     queue.skip(hold_for_serial(queue, merge).id)
     merge({HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "")})
     assert runs(queue) == []
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"README.md": "An unrelated change"}, id="unrelated"),
+        pytest.param({HOSTS: FILES[HOSTS].replace(f"{WIKI}: , ", "")}, id="the other host leaves"),
+        pytest.param({WIKI_VARS: "value: second"}, id="the other host stops asking"),
+    ],
+)
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_failed_serial_run_stays_failed_until_a_merge_reaches_its_host(queue, merge, shared, files):
+    if shared:  # One run holds both hosts
+        merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+        merge({WIKI_TASKS: "- debug: {msg: change}"})
+    else:
+        first = hold_for_serial(queue, merge)
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    [run] = runs(queue)
+    queue.approve(run.id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge(files)
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    # The run gets a new number when the other host leaves it.
+    assert (run.commit, run.status, run.failure) == (failed.commit, "failed", failed.failure)
+
+
+def test_a_failed_serial_run_gives_way_to_a_plan_with_a_new_reason(queue, merge):
+    first = hold_for_serial(queue, merge)
+    queue.approve(first.id, "me")
+    queue.finish(queue.start_next().id, 0)
+    queue.approve(runs(queue)[0].id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge({WIKI2_VARS: "value: second\nnovare_policy: ask"})  # A policy alone reaches no host
+    [run] = runs(queue)
+    assert (run.follows, run.status) == (failed.id, "waiting")
+
+
+def test_a_failed_run_that_did_not_ask_for_serial_follows_its_hosts_policy(queue, merge):
+    merge({DNS_VARS: "novare_policy: ask"})
+    merge({DNS_VARS: "novare_policy: ask\nvalue: second"})
+    queue.approve(runs(queue)[0].id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge({DNS_VARS: "novare_policy: auto\nvalue: second"})
+    [run] = runs(queue)
+    assert (run.follows, run.status, run.reasons) == (failed.id, "ready", ())
+
+
+@pytest.mark.parametrize("other", ["done", "skipped"])
+def test_a_host_waiting_for_serial_still_waits_after_leaving_the_inventory(queue, merge, other):
+    first = hold_for_serial(queue, merge)
+    if other == "done":
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    else:
+        queue.skip(first.id)
+
+    merge(NO_WIKI2)
+    merge({"README.md": "An unrelated change"})
+    assert not runs(queue)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    assert (run.status, run.reasons) == ("waiting", (SERIAL,))
+
+
+def test_a_returning_serial_host_gives_its_reason_once(queue, merge):
+    merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+    merge({WIKI_TASKS: "- debug: {msg: change}"})
+    merge(NO_WIKI2)
+    merge({HOSTS: FILES[HOSTS], WIKI_TASKS: "- debug: {msg: again}"})
+    [run] = runs(queue)
+    assert (run.hosts, run.reasons.count(SERIAL)) == ((WIKI, WIKI2), 1)
+
+
+def test_an_approved_serial_run_leaves_no_reason_behind_when_its_host_leaves(queue, merge):
+    first = hold_for_serial(queue, merge)
+    queue.skip(first.id)
+    queue.approve(runs(queue)[0].id, "me")
+    merge(NO_WIKI2)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    assert (run.status, run.reasons) == ("ready", ())
 
 
 def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(queue, merge):
@@ -748,6 +835,40 @@ def test_a_rewrite_still_asks_after_its_playbook_is_removed(repo, settings, queu
     [run] = [run for run in runs(queue) if DNS in run.hosts]
     assert run.status == "waiting"
     assert REWRITTEN in run.reasons
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_rewrite_still_asks_after_its_host_left_the_inventory(repo, settings, queue, merge, approved):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten"})
+    save(first)
+    assert check_merges(settings, queue)
+    if approved:  # The approval was for that run alone
+        [run] = [run for run in runs(queue) if DNS in run.hosts]
+        queue.approve(run.id, "me")
+
+    merge(NO_DNS)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.status, run.approved_by) == ("waiting", None)
+    assert REWRITTEN in run.reasons
+
+
+def test_a_change_the_branch_dropped_leaves_no_reason_behind(repo, settings, queue, merge):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten"})
+    save(first)
+    assert check_merges(settings, queue)
+
+    git(root, "update-ref", "HEAD", first)  # Back to what's deployed
+    assert check_merges(settings, queue)
+    merge({DNS_VARS: "value: later"})
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("ready", ())
 
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])

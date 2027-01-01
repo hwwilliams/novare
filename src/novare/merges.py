@@ -113,8 +113,13 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
     state = queue.snapshot()
     root, tip = _fetch(settings)
     planned, problem, opened = state.planned, state.problem, state.opened
-    # A host that moved past the skipped run's base no longer has the change waiting.
-    skipped = {host for host, run in state.skipped.items() if state.deployed.get(host, run.base) == run.base}
+    # A host that moved past a run's base no longer has that run's change waiting.
+    skipped, dropped = (
+        {host: run for host, run in runs.items() if state.deployed.get(host, run.base) == run.base}
+        for runs in (state.skipped, state.dropped)
+    )
+    # Nor does the host of a dropped run once the branch is back where that run started.
+    dropped = {host: run for host, run in dropped.items() if run.base != planned}
     if tip == planned:
         if problem is not None:  # The branch went back to the commit that's already planned
             queue.clear_problem()
@@ -139,7 +144,9 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
             return True
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
-        plan = _plan(root, repo, planned, tip, bases, opened, skipped, state.failed_paths, rewritten)
+        plan = _plan(
+            root, repo, planned, tip, bases, opened, skipped.keys(), dropped, state.failed_paths, rewritten
+        )
         saved = queue.add_merge(
             tip,
             critical_hosts=_critical(repo),
@@ -155,7 +162,7 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
 
 
 def _plan(
-    root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, failed_paths, rewritten
+    root, repo, planned, tip, bases, opened: tuple[OpenRun, ...], skipped, dropped, failed_paths, rewritten
 ) -> dict:
     """What `Queue.add_merge` saves for the new tip."""
     groups = defaultdict(set, {planned: set()})  # The planned commit is compared even without hosts
@@ -219,12 +226,15 @@ def _plan(
     rewritten_hosts = {
         host for item in opened if REWRITTEN in item.run.plan_reasons for host in item.run.hosts
     }
+    # A host that left the inventory lost its run, and comparing again may not find why it asked.
+    rewritten_hosts |= {host for host, run in dropped.items() if REWRITTEN in run.plan_reasons}
     candidates = _ask(candidates, repo.inventory.hosts if rewritten else rewritten_hosts, REWRITTEN)
 
     # Once the run that needed approval is over, comparing again finds no reason for the ones it held.
     serial_hosts = {host for item in opened if SERIAL in item.run.plan_reasons for host in item.run.hosts}
     waiting = {host for item in opened if item.run.status == "waiting" for host in item.run.hosts}
-    candidates = _ask(candidates, serial_hosts & waiting, SERIAL)
+    lost = {host for host, run in dropped.items() if SERIAL in run.plan_reasons and not run.approved_by}
+    candidates = _ask(candidates, serial_hosts & waiting | lost, SERIAL)
 
     asking = {run.playbook for run, _ in candidates if run.policy == "ask"} & serial
     candidates = [
@@ -244,7 +254,13 @@ def _plan(
                 # Not knowing how it ended is no reason to replace the repeat of an interrupted run.
                 # While the new plan asks anyway, nor is a SERIAL or LEFT that only the queued run has.
                 spare = {UNKNOWN_END, SERIAL, LEFT} if new else {UNKNOWN_END}
-                if run.playbook == old.playbook and new - queued <= {UNKNOWN_END} and queued - new <= spare:
+                # A failed run's approval was for that run alone, so no new run may take its place.
+                failed = old.status == "failed" and SERIAL in queued
+                if (
+                    run.playbook == old.playbook
+                    and new - queued <= {UNKNOWN_END}
+                    and (failed or queued - new <= spare)
+                ):
                     keep.add(host)
 
     runs = []
@@ -275,7 +291,7 @@ def _ask(candidates: list[tuple[Run, str]], chosen: Collection[str], reason: str
         asking = tuple(host for host in run.hosts if host in chosen)
         rest = tuple(host for host in run.hosts if host not in chosen)
         if asking:
-            reasons = (*run.reasons, reason)
+            reasons = tuple(dict.fromkeys((*run.reasons, reason)))  # The plan may give it already
             asked.append((replace(run, hosts=asking, reasons=reasons), base))
         if rest:
             asked.append((replace(run, hosts=rest), base))
