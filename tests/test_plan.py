@@ -83,6 +83,8 @@ def test_a_role_novare_cannot_follow_may_delegate_like_any_of_your_roles(plan, r
         ("novare_allow: {all: [{unknown: true}]}", "novare_allow only takes"),
         ("novare_allow: {5: [another host]}", "novare_allow only takes"),
         ("novare_allow: {~: [another host]}", "novare_allow only takes"),
+        ("novare_allow: [another host]", "novare_allow only takes"),
+        (b"# caf\xe9\n", "can't be read and may set the policy"),  # Not UTF-8
     ],
 )
 def test_bad_or_strict_policy_asks(plan, settings, why):

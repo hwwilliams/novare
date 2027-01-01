@@ -6,7 +6,7 @@ import pytest
 from conftest import git
 
 from novare import NovareError
-from novare.commits import read_commits, run_git
+from novare.commits import read_commit, read_commits, run_git
 from novare.repo import CannotRead
 
 
@@ -61,6 +61,31 @@ def test_refuses_symlinks_in_either_commit(history):
             read_commits(root, before, after),
         ):
             pytest.fail("Expected the link to be refused")
+
+
+@pytest.mark.parametrize("name", ["..", ".GIT"])
+def test_refuses_a_path_that_could_leave_the_folder_or_pose_as_git(history, monkeypatch, name):
+    root, save = history
+    unpacked = root / "unpacked"
+    unpacked.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(unpacked))  # So a file that gets out stays in the test
+    (root / "file").touch()
+    save()
+    blob = git(root, "rev-parse", "HEAD:file")
+    # `git add` never makes such a tree, but Git reads one that a repo brings along
+    inner = git(root, "mktree", stdin=f"100644 blob {blob}\toutside\n")
+    tree = git(root, "mktree", stdin=f"040000 tree {inner}\t{name}\n")
+    commit = git(root, "commit-tree", tree, "-m", "Save files")
+    with pytest.raises(CannotRead, match="isn't a safe file path"), read_commit(root / ".git", commit):
+        pytest.fail("Expected the path to be refused")
+
+
+def test_reads_the_repo_it_was_given_from_inside_a_git_hook(history, monkeypatch):
+    root, save = history
+    commit = save()
+    monkeypatch.setenv("GIT_DIR", "/nonexistent")  # A hook has this set, for the repo it runs in
+    with read_commits(root, commit, commit) as change:
+        assert change.paths == ()
 
 
 def test_leaves_out_links_it_never_reads(history):

@@ -163,12 +163,18 @@ def test_says_when_the_queue_cannot_record_a_message(queue, plan_change, telegra
     assert telegram.said == ["Can't keep track of messages. The disk is full. Trying again later."]
 
 
-def test_says_an_interrupted_run_is_queued_again(queue, plan_change, telegram):
+def test_says_an_interrupted_run_is_queued_again_only_when_it_is(queue, plan_change, telegram):
     plan_change()
     queue.start_next()  # Then the service ended, with no chance to record how the run did
     queue.recover()
-    telegram.messenger().send_runs(queue)
+    messenger = telegram.messenger()
+    messenger.send_runs(queue)
     assert "how this run ended. It's queued again" in telegram.sent[0]
+    queue.start_next()
+    queue.recover()  # A second time, so it isn't queued again
+    messenger.send_runs(queue)
+    assert telegram.sent[1].startswith("Run #2 failed")
+    assert "queued again" not in telegram.sent[1]
 
 
 def test_serve_sends_an_interrupted_run_before_it_starts_the_retry(queue, plan_change, telegram, monkeypatch):

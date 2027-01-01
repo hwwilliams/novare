@@ -3,7 +3,14 @@ from textwrap import dedent
 import pytest
 from conftest import put
 
-from novare.changes import Changes, PlaybookChange, find_changes, find_expressions, read_expressions
+from novare.changes import (
+    Changes,
+    PlaybookChange,
+    UntiedChange,
+    find_changes,
+    find_expressions,
+    read_expressions,
+)
 from novare.repo import Repo
 
 WEB = "web-01.example.com"
@@ -253,6 +260,37 @@ def test_a_role_novare_cannot_follow_is_reached_by_any_role_or_group_variable(pl
     assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
+def test_a_one_host_groups_variable_reaches_its_role_that_novare_cannot_follow(plan):
+    worker = {"roles/worker/tasks/main.yml": "- include_role: {name: ./helper}"}
+    [run] = plan({"inventory/group_vars/worker.yml": "unused_value: 1"}, worker).playbooks
+    assert (run.playbook, run.hosts) == (OTHER, {WORKER})
+
+
+@pytest.mark.parametrize(
+    ("default", "change"),
+    [
+        (f"hostvars['{WORKER}'].port", {f"inventory/host_vars/{WORKER}.yml": "port: 81"}),
+        ("lookup('vars', chosen)", {GROUP: "unused_value: 1"}),
+    ],
+    ids=["another host", "a looked-up name"],
+)
+def test_what_a_role_default_reads_counts_for_the_task_that_uses_it(plan, default, change):
+    result = plan(change, {"roles/web/defaults/main.yml": f'web_port: "{{{{ {default} }}}}"'})
+    assert BOOK in [run.playbook for run in result.playbooks]
+
+
+def test_an_inventory_file_in_a_subfolder_is_read_as_inventory(plan):
+    path, added = "inventory/more/web.yml", "web-03.example.com"
+    text = f"web: {{hosts: {{{added}: {{port: 80}}}}}}"
+    [run] = plan({path: text.replace("80", "81")}, {path: text}).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {added})
+
+
+def test_a_file_directly_in_roles_is_only_noted(plan):
+    note = UntiedChange("roles/notes.txt", "Novare can't tell what reads this file.")
+    assert plan({note.path: "x"}) == Changes((), (note,))
+
+
 @pytest.mark.parametrize(("text", "books"), [(VAULT, []), ("a: [", [BOOK])])
 def test_an_encrypted_role_variables_file_is_not_an_unreadable_role(plan, text, books):
     result = plan({GROUP: "unused_value: 1"}, {"roles/web/vars/main.yml": text})
@@ -266,9 +304,10 @@ def test_an_encrypted_role_name_is_never_decrypted(plan):
 
 
 @pytest.mark.parametrize("dependencies", ["5", "[5]"])
-def test_dependencies_that_are_not_role_names_ask(plan, dependencies):
-    [run] = plan({"roles/web/meta/main.yml": f"dependencies: {dependencies}"}).playbooks
-    assert run.reasons == {"A role can't be read."}
+def test_a_role_with_dependencies_that_are_not_role_names_is_one_novare_cannot_follow(plan, dependencies):
+    meta = {"roles/web/meta/main.yml": f"dependencies: {dependencies}"}
+    [run] = plan({"roles/helper/tasks/main.yml": "[]"}, meta).playbooks
+    assert (run.playbook, run.hosts) == (BOOK, {WEB, PEER})
 
 
 def test_a_change_in_which_group_wins(plan):

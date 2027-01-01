@@ -52,8 +52,11 @@ def put(root, files):
         path = root / name
         if text is None:
             path.unlink(missing_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(text, bytes):
+            path.write_bytes(text)
         else:
-            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(textwrap.dedent(text))
 
 
@@ -68,12 +71,13 @@ def write_repo(tmp_path):
     return write
 
 
-def git(root, *args):
+def git(root, *args, stdin=None):
     # A Git hook sets variables such as GIT_DIR, which would point these commands at the hook's repo
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
         env=env,
+        input=stdin,
         check=True,
         capture_output=True,
         text=True,

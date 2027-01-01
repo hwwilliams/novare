@@ -81,6 +81,10 @@ def test_approves_a_waiting_run(queue, plan_change, run_step, novare, monkeypatc
     assert "#1 needs your approval" in out and queue.find_run(1).reasons[0] in out
     _, out = novare("show", 1)
     assert f"Commit: {second}" in out and "roles/app/tasks/main.yml" in out and "Policy: ask" in out
+    run = queue.find_run(1)
+    assert out.startswith(f"#1 waiting: playbooks/app.yml on {HOST} ({second[:12]})\n")
+    assert f"\nHosts: {HOST}\n" in out and f"\nChanges since: {run.base}\n" in out
+    assert f"\nWhy:\n  {run.reasons[0]}\n" in out
     assert run_step() == (False, None)
     monkeypatch.setattr("getpass.getuser", lambda: "operator")
     code, out = novare("approve", 1)
@@ -98,6 +102,9 @@ def test_retries_and_skips_a_failed_run(queue, plan_change, run_step, novare):
     run_step(code=4)
     _, out = novare("status")
     assert "#1 failed" in out and "exited with code 4" in out
+    _, out = novare("show", 1)
+    assert "\nStarted: " in out and "\nEnded: " in out
+    assert "\nFailure: The playbook exited with code 4.\n" in out
     code, out = novare("retry", 1)
     assert code == 0 and "queued again as run #2." in out and "#2 ready" in out
     queue.set_paused(True)
@@ -106,6 +113,13 @@ def test_retries_and_skips_a_failed_run(queue, plan_change, run_step, novare):
     code, out = novare("skip", run_id)
     assert code == 0 and "Skipped run #2" in out
     assert not queue.snapshot().opened
+
+
+def test_says_which_run_is_in_progress(queue, plan_change, novare):
+    second = plan_change()
+    queue.start_next()  # As the service does before it runs the playbook
+    assert f"\n#1 running: playbooks/app.yml on {HOST} ({second[:12]})\n" in novare("status")[1]
+    assert "Run #1 is still running, and will finish." in novare("pause")[1]
 
 
 def test_says_what_holds_an_approved_run(settings, queue, commit, plan_change, novare):
