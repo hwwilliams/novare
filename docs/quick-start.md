@@ -136,9 +136,10 @@ novare serve
 ```text
 Watching the main branch.
 The queue is paused, so nothing will deploy until you run `novare resume`.
+Commit 1f0c9a2d7b34 counts as already deployed, so only later merges deploy.
 ```
 
-At this first start, Novare counts the newest commit on `main` as already deployed. This is why you need a new change to see a run. It says nothing when that works, so give it a few seconds. If it can't fetch the branch, or the branch breaks the layout, it prints why and tries again.
+At this first start, Novare counts the newest commit on `main` as already deployed. This is why you need a new change to see a run. Wait for the last line before you merge. If Novare can't fetch the branch, or the branch breaks the layout, it prints why and tries again.
 
 ## 7. Resume the queue
 
@@ -165,7 +166,14 @@ git merge try-novare
 git push
 ```
 
-Within about 10 seconds, `novare serve` prints `Planned` and the commit. Then look at the queue:
+Within about 10 seconds, `novare serve` prints what it planned and which run waits for you:
+
+```text
+Planned 4bae83470a81.
+Run #1 needs your approval: playbooks/web.yml on web-01.example.com (4bae83470a81). See it with `novare show 1`, and approve it with `novare approve 1`.
+```
+
+Look at the queue before you approve anything:
 
 ```sh
 cd ~/novare-try
@@ -179,7 +187,7 @@ Not paused: `novare serve` starts what's ready.
   The host's policy is ask.
 ```
 
-If no `Planned` line appears, look for an error in the `novare serve` terminal and fix that first. With no error, check that the push reached `main`. If it did, you merged before the first check had finished. Change the line to `try_novare: 2`, then commit and push.
+If no `Planned` line appears, look for an error in the `novare serve` terminal and fix that first. With no error, check that the push reached `main`. If you merged before step 6 printed its last line, change the line to `try_novare: 2`, then commit and push.
 
 Approving a run starts every host in it, and run #1 may belong to another host. Find the run that names `web-01.example.com` and check its hosts with `novare show`:
 
@@ -208,7 +216,7 @@ Read why with `novare log 1`. After you repair the host or your SSH setup, `nova
 
 ## Stop Novare
 
-**Stopping during a run can leave the host half deployed,** and the next start runs it once more without asking. Pause first:
+**Stopping during a run can leave the host half deployed.** Pause first:
 
 ```sh
 cd ~/novare-try
@@ -223,7 +231,16 @@ If it also says that a run is still running, wait until `novare status` no longe
 
 The queue stays paused until you run `novare resume`. Without the pause, the next start runs whatever is ready, including `auto` runs for merges made while Novare was stopped.
 
-If you did stop during a run, run `novare pause` and then start `novare serve` again. It marks the run failed and queues it under a new number. Find that number with `novare status`, and drop the run with `novare skip`.
+If you did stop during a run, Novare stops the playbook and marks the run failed:
+
+```text
+Run #1 failed. Novare was stopped during this run.
+Stopped.
+```
+
+It doesn't run the playbook again by itself. `novare retry 1` queues it again, and `novare skip 1` drops it. A queued run starts once `novare serve` is running and the queue isn't paused.
+
+If it prints `Can't record the stop` instead, run `novare pause` before you start `novare serve` again. It then marks the run failed and queues it under a new number. Find that number with `novare status`, and drop the run with `novare skip`.
 
 ## Remove it
 

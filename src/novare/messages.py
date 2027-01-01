@@ -82,11 +82,15 @@ class Messenger:
         self._failing = True
 
 
+def how_to_approve(run: QueuedRun) -> str:
+    return f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
+
+
 def _about(kind: str, run: QueuedRun) -> str:
     # The target and the reasons hold names from the repo, whose line breaks would start lines of their own.
     if kind == "approval":
         news = "needs your approval"
-        how = f"See it with `novare show {run.id}`, and approve it with `novare approve {run.id}`."
+        how = how_to_approve(run)
         why = "\n".join(map(plain, run.reasons))
     else:
         news = "failed"

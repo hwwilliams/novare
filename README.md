@@ -35,9 +35,17 @@ data = "data"
 | `telegram_token_file` | | A file that holds your Telegram bot's token. Set it together with the next one |
 | `telegram_chat_id` | | The number or `@name` of the chat that gets messages |
 
-Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
+Novare doesn't use Git's credential helpers, so use an SSH address or a local path for a private repo.
 
-Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout. If it can't record how a run ended, because it stopped or couldn't write to its queue, it marks the run failed and runs that playbook once more without asking, even if the run had succeeded, or had failed on a critical host. While that failure is open, a run from a later merge that changes something on one of its hosts waits for your approval. If a merge leaves a host with any open failure without a playbook, a run already queued for it waits for your approval too. A failed run on such a host still starts when you `retry` it.
+Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. It runs with Novare's own copy of `ansible-core` 2.22, so the Ansible you have installed isn't used. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
+
+Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout.
+
+Ctrl+C, SIGTERM and closing its terminal stop `novare serve`. A run in progress is stopped too and marked failed. Novare doesn't run that playbook again by itself, so `retry` or `skip` the run.
+
+Novare can't record how a run ended after a crash or a power cut, or when it can't write to its queue. It then marks the run failed and runs that playbook once more without asking, even if the run had succeeded, or had failed on a critical host.
+
+While the failure from a stop or an unrecorded end is open, a run from a later merge that changes something on one of its hosts waits for your approval. If a merge leaves a host with any open failure without a playbook, a run already queued for it waits for your approval too. A failed run on such a host still starts when you `retry` it.
 
 A merge can also leave a host without a playbook before it got a queued change. Novare then drops the queued run, but it doesn't count the change as deployed. When a playbook covers the host again, Novare compares from the older commit, and it asks again if the change still needs approval. A run that includes a skipped change stays queued instead and waits for your approval. So does a run that asks because the branch history was rewritten or because of `serial`, if its host is still in the inventory. If the host left the inventory, Novare drops that run too. A later run with its change then asks again because of the rewritten history, or because of `serial` if you hadn't approved the dropped run.
 
