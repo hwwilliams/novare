@@ -12,6 +12,8 @@ Group=novare
 ExecStart=/opt/novare/venv/bin/novare web --settings /etc/novare/novare.toml
 Restart=on-failure
 RestartSec=30
+# Exit code 2 means the settings or the queue can't be used, or the port is taken.
+RestartPreventExitStatus=2
 
 # The page runs no playbooks, so it can write only Novare's own folder.
 NoNewPrivileges=yes

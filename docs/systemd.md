@@ -26,11 +26,11 @@ No release is published yet, so you build a wheel from the source. Run these as 
 ```sh
 git clone https://github.com/hwwilliams/novare.git ~/novare
 cd ~/novare
-uv build --wheel
+uv build --wheel --clear
 uv export --frozen --no-dev --no-emit-project --output-file dist/requirements.txt
 ```
 
-The build makes `dist/novare-0.1.0-py3-none-any.whl`. The second file pins the version of every package that Novare needs. Run the commands in the next steps from `~/novare` too.
+The first command builds a wheel in `dist/`. The second makes a file there that pins the version of every package that Novare needs. Run the commands in the next steps from `~/novare` too.
 
 ## 2. Create the account
 
@@ -46,9 +46,10 @@ Nobody can log in as `novare`, and only it and root can read its home.
 Copy uv and what you built to `/opt/novare`:
 
 ```sh
+sudo rm -rf /opt/novare/dist
 sudo install -d -m 0755 /opt/novare /opt/novare/bin /opt/novare/dist
 sudo install -m 0755 "$(command -v uv)" /opt/novare/bin/uv
-sudo install -m 0644 dist/requirements.txt dist/novare-0.1.0-py3-none-any.whl /opt/novare/dist/
+sudo install -m 0644 dist/requirements.txt dist/novare-*.whl /opt/novare/dist/
 ```
 
 Open a shell as root:
@@ -65,7 +66,7 @@ umask 022
 export UV_PYTHON_INSTALL_DIR=/opt/novare/python
 bin/uv venv --clear --managed-python --python 3.13 venv
 bin/uv pip install --python venv --require-hashes -r dist/requirements.txt
-bin/uv pip install --python venv --no-deps dist/novare-0.1.0-py3-none-any.whl
+bin/uv pip install --python venv --no-deps dist/novare-*.whl
 exit
 ```
 
@@ -75,26 +76,26 @@ uv downloads that Python into `/opt/novare/python`, where the `novare` account c
 /opt/novare/venv/bin/novare --version
 ```
 
-This prints `novare 0.1.0`. Novare runs your playbooks with its own `ansible-core` 2.22. List every collection your playbooks use in `requirements.yml`. If a module or filter needs a Python library on this machine, such as `netaddr`, add it to `/opt/novare/venv`:
+This prints `novare 0.1.0`. Novare runs your playbooks with its own `ansible-core`, [as the quick start says](quick-start.md#1-get-novare). If a module or filter needs a Python library on this machine, such as `netaddr`, add it to `/opt/novare/venv`:
 
 ```sh
 sudo sh -c 'umask 022; /opt/novare/bin/uv pip install --python /opt/novare/venv netaddr'
 ```
 
-Now install the two units, the command `novarectl` and the example settings:
+Now install the two units and the command `novarectl`:
 
 ```sh
 sudo install -m 0644 systemd/novare.service systemd/novare-web.service /etc/systemd/system/
 sudo install -m 0755 systemd/novarectl /usr/local/bin/novarectl
-sudo install -d -o root -g novare -m 0750 /etc/novare
-sudo install -o root -g novare -m 0640 systemd/novare.toml systemd/environment /etc/novare/
 ```
 
 ## 4. Write the settings
 
-Put your repo's address in the settings file, and change what else you need:
+Copy the example settings, put your repo's address in them, and change what else you need:
 
 ```sh
+sudo install -d -o root -g novare -m 0750 /etc/novare
+sudo install -o root -g novare -m 0640 systemd/novare.toml systemd/environment /etc/novare/
 sudoedit /etc/novare/novare.toml
 ```
 
@@ -192,7 +193,7 @@ Watching the main branch.
 The queue is paused, so nothing will deploy until you run `novare resume`.
 ```
 
-At its first start, Novare counts the newest commit on the branch as already deployed. It says nothing when that works. If it can't fetch the branch, or the branch breaks the layout, the log says why and Novare tries again.
+As [at the first start in the quick start](quick-start.md#6-start-novare), the newest commit counts as already deployed. If Novare can't fetch the branch, the log says why.
 
 Now merge a small change, such as the one in [step 5 of the quick start](quick-start.md#5-plan-a-change). Within about a minute, the log shows `Planned` and the commit. Look at what's queued before you let anything run:
 
@@ -219,7 +220,7 @@ The [web page](../README.md#see-it-on-a-web-page) is a second unit, which you ca
 sudo systemctl enable --now novare-web
 ```
 
-It listens at `http://127.0.0.1:8731/`. **It has no sign-in, so anyone with an account on this machine can open it, and its buttons can start a deploy.** An approval there records "the web page".
+It listens at `http://127.0.0.1:8731/`. **It has no sign-in, so anyone with an account on this machine can read the output of runs there, and its buttons can start a deploy.**
 
 ## Stop and restart
 
@@ -247,12 +248,12 @@ novarectl status
 cd ~/novare
 git rev-parse --short HEAD
 git pull
-uv build --wheel
+uv build --wheel --clear
 uv export --frozen --no-dev --no-emit-project --output-file dist/requirements.txt
 sudo systemctl stop novare-web novare
 ```
 
-Then repeat [step 3](#3-install-novare), but leave out the last command, which would replace your settings. Add any extra Python library again. Then start Novare:
+Then repeat [step 3](#3-install-novare), and add any extra Python library again. Then start Novare:
 
 ```sh
 sudo systemctl daemon-reload
