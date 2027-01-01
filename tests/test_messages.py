@@ -1,6 +1,7 @@
 import http.client
 import re
 import time
+import traceback
 import urllib.error
 from contextlib import nullcontext
 from dataclasses import replace
@@ -139,9 +140,8 @@ def test_errors_never_show_the_token(telegram, token, error, said):
     telegram.error = error
     with pytest.raises(NovareError, match=said) as caught:
         messages.send(telegram.settings, "hello")
-    assert "secret" not in str(caught.value)
-    # An error from urllib can hold the address, so it mustn't be printed with this one.
-    assert caught.value.__context__ is None or caught.value.__suppress_context__
+    # An error from urllib can hold the address, so a traceback mustn't show it either
+    assert "secret" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_without_the_settings_nothing_is_sent(settings, queue, plan_change, telegram):

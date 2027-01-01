@@ -94,6 +94,9 @@ def test_reports_a_failed_playbook(deploy):
 
 def test_uses_the_repo_settings_and_the_users_environment(deploy, monkeypatch):
     monkeypatch.setitem(runner.USER_ENVIRONMENT, "GREETING", "from the service")
+    # These would decide by themselves whether Python reads the repo's yaml.py
+    for name in ("PYTHONPATH", "PYTHONSAFEPATH"):
+        monkeypatch.delitem(runner.USER_ENVIRONMENT, name, raising=False)
     code, log = deploy(
         {
             # Novare overrides the second setting, which would leave the run without hosts

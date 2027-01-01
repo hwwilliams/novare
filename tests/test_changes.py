@@ -284,6 +284,12 @@ def test_what_a_role_default_reads_counts_for_the_task_that_uses_it(plan, defaul
     assert BOOK in [run.playbook for run in result.playbooks]
 
 
+def test_what_a_role_default_reads_counts_for_nothing_when_no_task_uses_it(plan):
+    default = {"roles/web/defaults/main.yml": 'unused_port: "{{ source_port }}"'}
+    result = plan({GROUP: "source_port: 81"}, {**default, GROUP: "source_port: 80"})
+    assert not result.playbooks
+
+
 def test_an_inventory_file_in_a_subfolder_is_read_as_inventory(plan):
     path, added = "inventory/more/web.yml", "web-03.example.com"
     text = f"web: {{hosts: {{{added}: {{port: 80}}}}}}"

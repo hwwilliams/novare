@@ -491,7 +491,9 @@ def test_a_run_split_before_it_ran_still_reports_its_failure(queue):
 def test_a_critical_repair_goes_before_the_rest_of_its_failure(queue):
     queue.add_merge("first", [plan(APP, WEB)], critical_hosts=(APP,))
     queue.finish(queue.start_next().id, 1)
-    queue.add_merge("fix", [plan(APP), plan(WEB)], critical_hosts=(APP,))
+    # Queued last and with no change in common, so only the critical host holds the other run
+    repairs = [plan(WEB, paths=("web",)), plan(APP, paths=("app",))]
+    queue.add_merge("fix", repairs, critical_hosts=(APP,))
     [rest] = [item.run for item in queue.snapshot().opened if item.run.hosts == (WEB,)]
     queue.approve(rest.id, "operator")
     assert queue.start_next() is None  # The critical host's repair still waits for approval
