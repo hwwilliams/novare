@@ -125,9 +125,10 @@ def open_output(settings: Settings, run: QueuedRun) -> BinaryIO:
         cause = "Its output was deleted."
         if run.failure:
             cause = "It failed before writing any, or its output was deleted."
+        unit = "day" if settings.keep_logs_days == 1 else "days"
         raise QueueError(
             f"There's no output for run #{run.id}. {cause} "
-            f"Novare deletes output older than {settings.keep_logs_days} days."
+            f"Novare deletes output older than {settings.keep_logs_days} {unit}."
         ) from None
 
 
