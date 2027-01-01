@@ -8,7 +8,7 @@ from novare import NovareError
 from novare.commands import plain
 from novare.merges import check_merges
 from novare.messages import Messenger
-from novare.queue import STOPPED, Queue
+from novare.queue import STOPPED, Queue, QueuedRun
 from novare.runner import run_playbook
 from novare.settings import Settings
 
@@ -45,7 +45,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
         _remove_old_logs(settings)
         # No playbook of ours is running here, so a run still marked as running never had its end saved.
         if interrupted := queue.recover():
-            say(f"Run #{interrupted.id} failed. {interrupted.failure}")
+            say(_ended(interrupted))
             return True, None
         if check_merges(settings, queue, say):
             return True, None  # Check again before anything starts
@@ -67,7 +67,7 @@ def step(settings: Settings, queue: Queue, lock: int, say: Callable[[str], None]
             with contextlib.suppress(OSError):
                 _record_stop(queue, say)
             raise
-        say(plain(f"Run #{run.id} {done.status}." + (f" {done.failure}" if done.failure else "")))
+        say(_ended(done))
         return True, None
     except (NovareError, OSError) as err:
         return False, str(err)
@@ -79,9 +79,13 @@ def _record_stop(queue: Queue, say: Callable[[str], None]) -> None:
         # This service holds the lock, so a run that's marked as running is its own
         if running := queue.snapshot().running:
             done = queue.finish(running.id, None, failure=STOPPED)
-            say(f"Run #{done.id} failed. {done.failure}")
+            say(_ended(done))
     except NovareError as err:  # The next start then finds the run still marked as running
         say(f"Can't record the stop, so the next start may run the playbook again without asking. {err}")
+
+
+def _ended(run: QueuedRun) -> str:
+    return plain(f"Run #{run.id} {run.status}." + (f" {run.failure}" if run.failure else ""))
 
 
 def _remove_old_logs(settings: Settings) -> None:

@@ -150,13 +150,12 @@ def test_a_run_that_cannot_start_fails_and_an_interrupted_one_is_retried(
     second = plan_change()
     queue.start_next()  # Then the service ended, with no chance to record how the run did
 
+    def refuse(*args):
+        raise NovareError("Can't check out the commit.")
+
+    monkeypatch.setattr(service, "run_playbook", refuse)
+    said = []
     with queue.service() as lock:
-
-        def refuse(*args):
-            raise NovareError("Can't check out the commit.")
-
-        monkeypatch.setattr(service, "run_playbook", refuse)
-        said = []
         assert step(settings, queue, lock, said.append) == (True, None)  # Recovered
         assert step(settings, queue, lock, said.append) == (True, None)
     assert said == [
@@ -338,11 +337,10 @@ def test_a_closed_terminal_does_not_keep_the_service_from_stopping(plan_change, 
     assert [run.status for run in queue.history()] == ["failed"]
 
 
-def test_a_line_break_from_the_repo_adds_no_line_about_a_run(commit, settings, queue, monkeypatch):
+def test_a_line_break_from_the_repo_adds_no_line_about_a_run(plan_change, settings, queue, monkeypatch):
     # A file name can hold a line break, which would let a line of its own pass for one of Novare's
     odd = "x\nRun #9 done."
-    files = {"playbooks/app.yml": None, f"playbooks/{odd}.yml": "- {hosts: app, roles: [app]}"}
-    first = commit(files)
+    plan_change({"playbooks/app.yml": None, f"playbooks/{odd}.yml": "- {hosts: app, roles: [app]}"})
 
     def fail(*args):
         raise NovareError(f"Can't read {odd}")
@@ -350,9 +348,6 @@ def test_a_line_break_from_the_repo_adds_no_line_about_a_run(commit, settings, q
     said = []
     monkeypatch.setattr(service, "run_playbook", fail)
     with queue.service() as lock:
-        step(settings, queue, lock, str)
-        commit({**files, **CHANGE}, first)
-        step(settings, queue, lock, str)
         step(settings, queue, lock, said.append)
     started, failed = said
     assert "\n" not in started and "playbooks/x\\nRun #9 done..yml" in started
