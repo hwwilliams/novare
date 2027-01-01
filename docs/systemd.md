@@ -9,7 +9,7 @@ In the steps below, `web-01.example.com` stands for one of your hosts and `git@e
 - A Linux machine with systemd, `sudo`, Git, OpenSSH and [uv](https://docs.astral.sh/uv/).
 - Your Ansible repo in [the layout Novare requires](layout.md), pushed to the branch you deploy.
 - Every host on `ask` for now, as in [step 2 of the quick start](quick-start.md#2-make-your-hosts-wait-for-you). A host on `auto` deploys as soon as you merge a change that reaches it.
-- No other `novare serve` for the same repo, such as one from the quick start. Each one would deploy every merge. Run `uv tool uninstall novare` if you installed it there.
+- No other `novare serve` for the same repo, such as one from the quick start, or both would deploy your merges. [Stop it](quick-start.md#stop-novare), and run `uv tool uninstall novare` if you installed it there.
 
 ## What goes where
 
@@ -21,7 +21,7 @@ In the steps below, `web-01.example.com` stands for one of your hosts and `git@e
 
 ## 1. Build Novare
 
-No release is published yet, so you build a wheel from the source. Run these as yourself:
+No release is published yet, so you build a wheel from the source. If `~/novare` exists already, such as from the quick start, check it for work of yours and delete it first. Then run these as yourself:
 
 ```sh
 git clone https://github.com/hwwilliams/novare.git ~/novare
@@ -79,7 +79,7 @@ uv downloads that Python into `/opt/novare/python`, where the `novare` account c
 This prints `novare 0.1.0`. Novare runs your playbooks with its own `ansible-core`, [as the quick start says](quick-start.md#1-get-novare). If a module or filter needs a Python library on this machine, such as `netaddr`, add it to `/opt/novare/venv`:
 
 ```sh
-sudo sh -c 'umask 022; /opt/novare/bin/uv pip install --python /opt/novare/venv netaddr'
+sudo -H sh -c 'umask 022; /opt/novare/bin/uv pip install --python /opt/novare/venv netaddr'
 ```
 
 Now install the two units and the command `novarectl`:
@@ -99,7 +99,13 @@ sudo install -o root -g novare -m 0640 systemd/novare.toml systemd/environment /
 sudoedit /etc/novare/novare.toml
 ```
 
-The [settings table](../README.md#run-the-service) lists every setting.
+The [settings table](../README.md#run-the-service) lists every setting. If you set `data` to another folder, such as `/srv/novare`, make it for the account first, outside `/home`:
+
+```sh
+sudo install -d -o novare -g novare -m 0700 /srv/novare
+```
+
+The web page then [needs that folder too](#what-the-units-restrict).
 
 If your repo has Ansible Vault values, give the account its own copy of the password file. Then set `vault_password_file` in the settings.
 
@@ -135,10 +141,10 @@ Ansible logs in as `novare` unless you say otherwise. If your repo doesn't set `
 printf 'Host *\n  User deploy\n' | sudo -u novare tee /var/lib/novare/.ssh/config
 ```
 
-SSH has to know each host's key before the service connects. Log in once to every host, by the name Ansible uses for it, and check the fingerprint before you accept it:
+SSH has to know each host's key before the service connects. Log in once to every host as the user Ansible uses, and check the fingerprint before you accept it. Use the address Ansible connects to, and add `-p` with the port if your inventory sets `ansible_port`.
 
 ```sh
-sudo -u novare -H env SHELL=/bin/sh ssh web-01.example.com true
+sudo -u novare -H env SHELL=/bin/sh ssh deploy@web-01.example.com true
 ```
 
 If you reach a host through a jump host, set that up in the account's SSH settings, `/var/lib/novare/.ssh/config`. `SHELL=/bin/sh` lets SSH start the jump, which the account's own shell can't.
@@ -155,16 +161,16 @@ novare ALL=(root) NOPASSWD: ALL
 
 ### Test one host
 
-Before the first deploy, get a copy of your repo as the account. Don't skip this step: it also saves your Git server's key, and Novare only connects to a server whose key it already has. SSH shows that key's fingerprint first, so check it against the one your Git server publishes.
+Before the first deploy, get a copy of your repo as the account, with the SSH options Novare uses. Put your branch after `--branch` if it isn't `main`. Don't skip this step: it also saves your Git server's key, and Novare only connects to a server whose key it already has. SSH shows that key's fingerprint first, so check it against the one your Git server publishes.
 
 ```sh
-sudo -u novare -H git -C /var/lib/novare clone -c core.sshCommand='ssh -i /var/lib/novare/.ssh/repo_key' git@example.com:you/ansible.git check
+sudo -u novare -H git -C /var/lib/novare clone --branch main -c core.sshCommand='ssh -F /dev/null -o IdentitiesOnly=yes -i /var/lib/novare/.ssh/repo_key' git@example.com:you/ansible.git check
 ```
 
 Then run one command on one host, as the service would run it. It uses the service's account and environment file, and it can't ask you anything.
 
 ```sh
-sudo systemd-run --pipe --wait --collect --uid=novare --gid=novare --working-directory=/var/lib/novare/check --property=EnvironmentFile=/etc/novare/environment --setenv=LANG=C.UTF-8 --setenv=SHELL=/bin/sh /opt/novare/venv/bin/ansible web-01.example.com --inventory inventory --become --module-name command --args 'id -u'
+sudo systemd-run --pipe --wait --collect --uid=novare --gid=novare --working-directory=/var/lib/novare/check --property=EnvironmentFile=/etc/novare/environment --setenv=LANG=C.UTF-8 --setenv=SHELL=/bin/sh /opt/novare/venv/bin/ansible web-01.example.com --inventory inventory --become --module-name command --args 'id -u' </dev/null
 ```
 
 ```text
@@ -195,16 +201,21 @@ The queue is paused, so nothing will deploy until you run `novare resume`.
 
 As [at the first start in the quick start](quick-start.md#6-start-novare), the newest commit counts as already deployed. If Novare can't fetch the branch, the log says why.
 
-Now merge a small change, such as the one in [step 5 of the quick start](quick-start.md#5-plan-a-change). Within about a minute, the log shows `Planned` and the commit. Look at what's queued before you let anything run:
+Both lines come before the first fetch, so wait a few seconds and read the log again. Then merge a small change, such as the one in [step 5 of the quick start](quick-start.md#5-plan-a-change). Within about a minute, the log shows `Planned` and the commit. If it shows neither that nor an error, merge another change. Look at what's queued before you let anything run:
 
 ```sh
 novarectl status
 novarectl show 1
+```
+
+Use the numbers that `status` lists. When the plan is what you expect, resume the queue, and approve a run that waits for you:
+
+```sh
 novarectl resume
 novarectl approve 1
 ```
 
-Use the numbers that `status` lists. `resume` also lets every run start that doesn't need approval. `approve` records your own user name.
+`resume` also lets every run start that doesn't need approval. `approve` records your own user name.
 
 ## Control it
 
@@ -229,22 +240,32 @@ Pause before you stop, and wait until `novarectl status` no longer lists a run a
 ```sh
 novarectl pause
 novarectl status
+```
+
+Then stop the service:
+
+```sh
 sudo systemctl stop novare
 ```
 
 **A stop during a run can leave a host half deployed.** A reboot does the same. Novare asks Ansible to stop, kills it after 10 seconds if it hasn't, and then exits. Until the next start, `status` still lists the run as `running`. At the next start, Novare marks it failed and queues it to run once more without asking. It waits if the queue is paused, so you can `skip` it.
 
-If Novare crashes, systemd starts it again after 30 seconds. If it can't use its settings or its queue, it stays stopped. `systemctl status novare` then shows `failed`, and `sudo journalctl -u novare -n 20` says why. Fix the problem and run `sudo systemctl restart novare`. Restart it after a change to the settings or the environment file too.
+If Novare crashes, systemd starts it again after 30 seconds. If it can't use its settings or its queue, it stays stopped. `systemctl status novare` then shows `failed`, and `sudo journalctl -u novare -n 20` says why. Fix the problem and run `sudo systemctl restart novare`. Restart it after a change to the settings or the environment file too, and pause first so the restart doesn't stop a run.
 
 The service starts without waiting for the network, because Novare tries a failed fetch again.
 
 ## Upgrade
 
-An upgrade keeps your settings, environment file, SSH keys, queue and saved output. Pause first, wait for a running run to finish, and note the commit you run now:
+An upgrade keeps your settings, environment file, SSH keys, queue and saved output. Pause first, and wait for a running run to finish:
 
 ```sh
 novarectl pause
 novarectl status
+```
+
+When no run is `running`, get the new source, build it and stop Novare. Note the commit that `git rev-parse` prints, which is the one you run now:
+
+```sh
 cd ~/novare
 git rev-parse --short HEAD
 git pull
@@ -259,6 +280,11 @@ Then repeat [step 3](#3-install-novare), and add any extra Python library again.
 sudo systemctl daemon-reload
 sudo systemctl start novare
 novarectl status
+```
+
+Then resume the queue:
+
+```sh
 novarectl resume
 ```
 
@@ -281,11 +307,13 @@ To change either unit, use `sudo systemctl edit`, because an upgrade replaces th
 
 ## Remove it
 
+Pause first, and wait until no run is `running`, as in [Stop and restart](#stop-and-restart). Then remove the program and any `sudo` rule:
+
 ```sh
 sudo systemctl disable --now novare-web novare
 sudo rm -rf /etc/systemd/system/novare.service /etc/systemd/system/novare-web.service /etc/systemd/system/novare.service.d /etc/systemd/system/novare-web.service.d
 sudo systemctl daemon-reload
-sudo rm -rf /opt/novare /usr/local/bin/novarectl
+sudo rm -rf /opt/novare /usr/local/bin/novarectl /etc/sudoers.d/novare
 rm -rf ~/novare
 ```
 
@@ -293,7 +321,7 @@ Your settings and secrets stay in `/etc/novare`. The queue, the saved output and
 
 ```sh
 sudo userdel novare
-sudo rm -rf /etc/novare /var/lib/novare /etc/sudoers.d/novare
+sudo rm -rf /etc/novare /var/lib/novare
 ```
 
 Then remove the two public keys from your hosts and your Git server. Your hosts stay as the runs left them.
