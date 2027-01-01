@@ -30,7 +30,7 @@ def test_reports_a_merge_and_what_no_run_covers(commit, settings, queue):
     first = commit()
     said = []
     with queue.service() as lock:
-        step(settings, queue, lock, said.append)
+        step(settings, queue, lock, str)
         # A file name from the repo can't start a line of its own
         second = commit({"ansible.cfg": "[defaults]", "odd\nRun #1 done.": ""}, first)
         assert step(settings, queue, lock, said.append) == (True, None)
@@ -49,7 +49,7 @@ def test_reports_a_change_without_a_run_in_a_file_that_has_a_run(commit, setting
     first = commit({**files, group: "{novare_policy: auto, used: 1, spare: 1}"})
     said = []
     with queue.service() as lock:
-        step(settings, queue, lock, said.append)
+        step(settings, queue, lock, str)
         second = commit({**files, group: "{novare_policy: auto, used: 2, spare: 2}"}, first)
         step(settings, queue, lock, said.append)
     assert [run.paths for run in queue.history()] == [(group,)]
@@ -63,7 +63,7 @@ def test_says_nothing_about_a_plan_that_was_not_saved(commit, settings, queue, m
     first = commit()
     said = []
     with queue.service() as lock:
-        step(settings, queue, lock, said.append)
+        step(settings, queue, lock, str)
         commit({"ansible.cfg": "[defaults]"}, first)
         # As when a command changes the queue while the plan is being made
         monkeypatch.setattr(queue, "add_merge", lambda *args, **kwargs: False)
@@ -226,3 +226,12 @@ def test_a_second_signal_cannot_cut_the_cleanup_short(tmp_path, monkeypatch):
     assert cli.main(["serve", "--settings", str(config)]) == 0
     assert cleaned == [True]
     assert [signal.getsignal(each) for each in cli.STOP_SIGNALS] == previous
+
+
+def test_the_first_start_says_what_counts_as_deployed(commit, settings, queue):
+    first = commit()
+    said = []
+    with queue.service() as lock:
+        step(settings, queue, lock, said.append)
+        step(settings, queue, lock, said.append)
+    assert said == [f"Commit {first[:12]} counts as already deployed, so only later merges deploy."]

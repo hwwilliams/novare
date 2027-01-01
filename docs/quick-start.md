@@ -136,9 +136,10 @@ novare serve
 ```text
 Watching the main branch.
 The queue is paused, so nothing will deploy until you run `novare resume`.
+Commit 1f0c9a2d7b34 counts as already deployed, so only later merges deploy.
 ```
 
-At this first start, Novare counts the newest commit on `main` as already deployed. This is why you need a new change to see a run. It says nothing when that works, so give it a few seconds. If it can't fetch the branch, or the branch breaks the layout, it prints why and tries again.
+At this first start, Novare counts the newest commit on `main` as already deployed. This is why you need a new change to see a run. Wait for the last line before you merge. If Novare can't fetch the branch, or the branch breaks the layout, it prints why and tries again.
 
 ## 7. Resume the queue
 
@@ -179,7 +180,7 @@ Not paused: `novare serve` starts what's ready.
   The host's policy is ask.
 ```
 
-If no `Planned` line appears, look for an error in the `novare serve` terminal and fix that first. With no error, check that the push reached `main`. If it did, you merged before the first check had finished. Change the line to `try_novare: 2`, then commit and push.
+If no `Planned` line appears, look for an error in the `novare serve` terminal and fix that first. With no error, check that the push reached `main`. If you merged before step 6 printed its last line, change the line to `try_novare: 2`, then commit and push.
 
 Approving a run starts every host in it, and run #1 may belong to another host. Find the run that names `web-01.example.com` and check its hosts with `novare show`:
 

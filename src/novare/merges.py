@@ -141,6 +141,7 @@ def check_merges(settings: Settings, queue: Queue, say: Callable[[str], None] = 
             return not queue.set_problem(tip, trouble, revision=state.revision)
         if planned is None:
             queue.set_first_commit(tip, repo.inventory.hosts)
+            say(f"Commit {tip[:12]} counts as already deployed, so only later merges deploy.")
             return True
         rewritten = _rewritten(root, planned)
         bases = state.pending | state.deployed
