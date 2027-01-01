@@ -1,19 +1,25 @@
 # Novare in a container. README.md in this folder says how to use it.
+# One name for every clone. A second installation on the same computer sets COMPOSE_PROJECT_NAME.
+name: novare
+
 x-novare: &novare
-  image: ghcr.io/hwwilliams/novare:0.1.0
+  image: ${NOVARE_IMAGE:-ghcr.io/hwwilliams/novare:0.1.0}
   # Ansible starts processes that something has to clean up after
   init: true
   restart: unless-stopped
-  volumes:
-    - data:/var/lib/novare
-    - ${NOVARE_CONFIG:-./config}:/etc/novare:ro
-    - ${NOVARE_SSH:-./ssh}:/var/lib/novare/.ssh:ro
-    - ./demo.sh:/usr/local/share/novare/demo.sh:ro
+  environment:
+    # The time zone for the times Novare shows, such as Europe/London. Empty means UTC.
+    TZ: ${TZ:-}
 
 services:
   novare:
     <<: *novare
     build: ..
+    volumes:
+      - data:/var/lib/novare
+      - ${NOVARE_CONFIG:-./config}:/etc/novare:ro
+      - ${NOVARE_SSH:-./ssh}:/var/lib/novare/.ssh:ro
+      - ./demo.sh:/usr/local/share/novare/demo.sh:ro
     # Time to stop a run and record that it stopped
     stop_grace_period: 60s
 
@@ -24,6 +30,10 @@ services:
     command: ["web"]
     profiles: [web]
     network_mode: host
+    # No SSH keys: the page runs no playbooks
+    volumes:
+      - data:/var/lib/novare
+      - ${NOVARE_CONFIG:-./config}:/etc/novare:ro
 
 volumes:
   data:

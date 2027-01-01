@@ -6,3 +6,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+
+# Keys and settings for the Compose example never belong in Git or a source package
+/compose/ssh/
+/compose/config/*
+!/compose/config/novare.toml
+/compose/.env

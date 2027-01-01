@@ -15,6 +15,10 @@ create)
         echo "$repo already exists."
         exit 0
     fi
+    # Built beside it and moved into place, so an interrupted `create` can be run again
+    final=$repo
+    repo=$final.new
+    rm -rf "$repo"
     mkdir -p "$repo/inventory/group_vars" "$repo/playbooks" "$repo/roles/demo/tasks"
     git -C "$repo" init --quiet --initial-branch main
     printf '[defaults]\n' > "$repo/ansible.cfg"
@@ -35,7 +39,8 @@ YAML
     mode: "0644"
 YAML
     commit "Start the demo"
-    echo "Made $repo."
+    mv "$repo" "$final"
+    echo "Made $final."
     ;;
 change)
     file="$repo/inventory/group_vars/demo.yml"

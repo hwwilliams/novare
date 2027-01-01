@@ -14,9 +14,5 @@ def test_the_demo_settings_load():
 
 def test_compose_runs_the_version_of_this_source():
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    images = [
-        line.split()[1]
-        for line in (ROOT / "compose/compose.yaml").read_text().splitlines()
-        if line.strip().startswith("image:")
-    ]
-    assert images == [f"ghcr.io/hwwilliams/novare:{version}"]
+    compose = (ROOT / "compose/compose.yaml").read_text()
+    assert f"image: ${{NOVARE_IMAGE:-ghcr.io/hwwilliams/novare:{version}}}\n" in compose
