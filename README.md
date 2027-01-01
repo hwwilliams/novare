@@ -39,6 +39,8 @@ data = "data"
 
 Novare doesn't use Git's credential helpers, so use an SSH address or a local path for a private repo.
 
+Novare finds a new merge by fetching the branch every `check_every` seconds while it has nothing to run. It has no webhook support, so your Git server never needs to reach Novare's machine. It doesn't check while a playbook runs, so it sees a merge made during a run after that run ends.
+
 Each run uses a fresh checkout of the merged commit, with your repo's `ansible.cfg`. It runs with Novare's own copy of `ansible-core` 2.22, so the Ansible you have installed isn't used. Anything a playbook writes into the repo is gone after the run. Ansible connects to your hosts as it would from a shell of the user that runs Novare. The roles and collections in `requirements.yml` are installed the first time a run needs that version of the file.
 
 Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout.
