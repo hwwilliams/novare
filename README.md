@@ -7,7 +7,7 @@ The main commands:
 - `novare check` checks whether your repo follows the required layout.
 - `novare plan BEFORE [AFTER]` shows what changed between two Git revisions and which runs need approval. `AFTER` defaults to `HEAD`.
 - `novare serve` watches a branch and runs its playbooks, one at a time.
-- `novare web` [shows the queue, the history and the output of runs](#see-it-on-a-web-page) on a web page.
+- `novare web` [shows the queue, the history and the output of runs](#see-it-on-a-web-page) on a web page, with buttons to control the queue.
 
 The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. See [Control the queue](#control-the-queue).
 
@@ -67,7 +67,9 @@ A failed run holds back only the runs that depend on it, except on a critical ho
 
 ## See it on a web page
 
-`novare web` serves a page at `http://127.0.0.1:8731/` with what's queued and why it waits, the last 20 finished runs, and each run's details and output. Run it as the same user as `novare serve`, with the same [settings file](#run-the-service). `--port` picks another port. The page only reads, so you still approve, retry and skip runs with the commands above.
+`novare web` serves a page at `http://127.0.0.1:8731/` with what's queued and why it waits, the last 20 finished runs, and each run's details and output. Run it as the same user as `novare serve`, with the same [settings file](#run-the-service). `--port` picks another port.
+
+Its buttons approve, retry and skip runs, and pause and resume the queue, under the same rules as [the commands](#control-the-queue). The page asks you to confirm a skip. An approval covers the run and commit that the page showed, so if a newer merge replaced that run, nothing is approved. A run you approve here records "the web page" as who approved it.
 
 The page has no sign-in, so it listens only on the computer that runs Novare, and no setting changes that. To see it from another computer, forward the port over SSH, then open the same address there:
 
@@ -75,12 +77,12 @@ The page has no sign-in, so it listens only on the computer that runs Novare, an
 ssh -L 8731:127.0.0.1:8731 you@novare.example.com
 ```
 
-Every user of the computer that runs Novare can open the page, and so read the output of runs, which can hold secrets that a playbook printed. While the port is forwarded, so can every user of the computer you forwarded it to.
+Every user of the computer that runs Novare can open the page and press its buttons, which can start a deploy. They can also read the output of runs, which can hold secrets that a playbook printed. While the port is forwarded, every user of the computer you forwarded it to can do the same. A button works only from the page itself, so another website can't press it through your browser.
 
 ## Planned
 
 - **Installation** as a systemd service or with Docker Compose, from a Python wheel or a matching container image. See the [plan for the guide](https://github.com/hwwilliams/novare/issues/16).
-- **More on the web page:** each host's last successful deploy by Novare, and buttons to [approve, retry and skip runs](https://github.com/hwwilliams/novare/issues/83). To use it over the network, a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
+- **More on the web page:** each host's last successful deploy by Novare. To use it over the network, a trusted reverse proxy will sign in one operator group, with Authentik as the first documented example. See the [plan for the page](https://github.com/hwwilliams/novare/issues/13).
 - **The containers actually running** on a host, next to what Git declares. See the [plan for this view](https://github.com/hwwilliams/novare/issues/17).
 
 ## Your repo
