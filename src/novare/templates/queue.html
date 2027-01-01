@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "actions.html" import actions %}
+
+{% macro line(title, stops, asking) %}
+{% if stops %}
+<h2>{{ title }}</h2>
+<ol class="line">
+  {% for stop in stops %}
+  <li class="stop {{ stop.state }}" id="run-{{ stop.run.id }}"><span class="dot"></span><div class="card">
+    <div class="top">
+      <a href="/runs/{{ stop.run.id }}">#{{ stop.run.id }} {{ stop.run.playbook.removeprefix("playbooks/") }}</a>
+      <span class="state">{{ stop.word }}</span>
+    </div>
+    <div class="hosts">{{ stop.run.hosts|join(", ") }}</div>
+    {% for why in stop.lines %}
+    <p class="why">{{ why }}</p>
+    {% endfor %}
+    {{ actions(stop.run, stop.state, asking, "/") }}
+  </div></li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% endmacro %}
+
+{% block queue_tab %} aria-current="page"{% endblock %}
+
+{% block content %}
+{% if empty %}
+<p class="empty">Nothing is queued. Merge a change to the <code>{{ branch }}</code> branch and its runs appear here.</p>
+{% endif %}
+{% for title, stops in sections %}
+{{ line(title, stops, asking) }}
+{% endfor %}
+<div class="history">{{ line("History", history, asking) }}</div>
+{% endblock %}

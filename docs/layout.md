@@ -37,6 +37,8 @@ roles/                  your own roles
 - a host name that starts with `!` or `&`, because a run for that host could reach other hosts
 - a name that starts or ends with a space, for a host that a playbook targets
 
+It also refuses a setting in an inventory file when YAML reads its name as a number, true, false or null, such as `80` or `on`.
+
 ## The four rules
 
 Novare won't deploy from a repo that breaks one of these. `novare check` can find most problems. It can't see these:
@@ -64,7 +66,7 @@ A role keeps its own templates and files. A file shared from outside the role hi
 
 ### 3. Everything in `playbooks/` can be deployed
 
-Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it.
+Unfinished work stays on a branch until it's ready. There's no folder or group for "not yet", so a merge always means the change is ready to go out. Playbooks sit directly in `playbooks/`, because Novare doesn't look in folders below it. A playbook's file name has to be UTF-8.
 
 ### 4. Deploying and one-off jobs are kept apart
 
@@ -91,20 +93,18 @@ Use `novare plan BEFORE [AFTER]` with the Git revisions on either side of a merg
 | A group variables file | The group's hosts whose roles or plays use the changed setting |
 | `hosts.yml` or another inventory source | Hosts that are new or whose groups or settings changed, if they have a playbook |
 | A role's version or source in `requirements.yml` | Every playbook that uses that role |
-| A collection in `requirements.yml` | Every playbook, after approval |
+| A collection in `requirements.yml` | Every playbook |
 | `operations/`, documentation, and a role's tests | Nothing |
 
-You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run.
+You can put variables in one file, such as `group_vars/web.yml`, or in a folder, such as `group_vars/web/`. The `all` group covers every host. Changes to comments, spacing, key order, or Novare inventory settings alone call for no run. The order of a group's hosts is the exception, because `groups['web'] | first` depends on it. A new order runs the hosts whose play or role reads `hostvars`, `groups` or the list of the play's hosts, or whose roles Novare can't follow. The order of `all` doesn't count, because it only follows how the groups are written.
 
 Keep only one of the two for each name, because Ansible reads just one. A `group_vars/web/` folder makes it skip `group_vars/web.yml`. When a merge makes Ansible skip a variables file that's still there, or read one it skipped before, Novare asks for approval for every host the file covers, and for a run that delegates to one of them. It asks even if the file only holds Novare settings, because one of them could be `novare_policy`.
 
-When Novare can't tell which hosts a change reaches, it asks you. For example, it asks before running playbooks that might use a setting through an installed role or a variable name built at run time. A playbook also needs approval if it uses a role by path. A change to an `ansible_*` setting in a variables file, or to a wholly encrypted group variables file, needs approval for the hosts it covers. A role that reads another host's settings can also need approval after an inventory change. So can a run for a host whose `ansible_*` settings read them, although such a setting alone plans no run.
+When Novare can't tell which hosts a change reaches, it runs every host the change might reach, and each one's policy decides whether it asks. A change to a group variable runs the hosts whose playbook uses an installed role, reads `hostvars`, or looks up a variable by a name built at run time. So does a change to a group variable for a role with a template that sets its own Jinja markers, such as `variable_start_string`, because Novare can't tell what it reads. A playbook runs after a change to any role or group variable when Novare can't follow one of its roles. That happens when it uses a role by path or by a name built at run time, or when Novare can't read the role. A change to a variables file that's encrypted whole, or that Novare can't read, counts for every host the file covers. A host also runs after a change to another host's settings when its play or role reads `hostvars`, `groups` or the list of the play's hosts, or when Novare can't follow one of its roles. Novare doesn't look inside installed roles for this.
 
-An inventory change needs approval when it changes the `ansible_*` settings a host really gets, or a variable they use. Novare takes `hosts.yml` and the variables files together, so a move between groups that keeps those settings doesn't need it. It can't read a wholly encrypted group variables file, so it asks when a change alters which other settings take that file's place, or when a host that moves gains or loses such a file. It also asks when a host moves and one of its `ansible_*` settings uses something the move can change: `group_names`, `groups`, `hostvars`, an `ansible_play_*` variable, a variable looked up by name, the `inventory_hostnames` lookup or a variable that one of your roles defines. Where the playbook uses an installed role, that includes any variable the inventory doesn't set.
+A change to an `ansible_*` setting in a variables file reaches every host the file covers. So does a change to a variable that one of those settings uses, whether the setting is in the inventory or in a role's defaults or variables.
 
-The `ansible_*` settings in your own roles' defaults and vars count too. A planned run needs approval when a merge changes one of them, or a variable that one of the host's `ansible_*` settings uses. It also needs approval when the host gains or loses a role that has such a setting or variable. A setting that reads `hostvars` or `vars` also uses the names it has in quotes or after a dot. For example, `lookup('vars', 'address')` uses `address`. Novare can't follow a name that's only put together while Ansible runs, such as `'address_' ~ site`. None of this adds a run.
-
-Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
+Novare reports changes it can't tie to a run, such as changes to `ansible.cfg` or settings for a host that left the inventory. When `novare serve` plans a merge, it prints one line for each of these changes, even when the merge calls for no run. These reports don't make any run ask for approval. A run already queued for a host with an open failure does wait for your approval once a merge leaves that host without a playbook.
 
 ## Which hosts deploy by themselves
 
@@ -122,22 +122,12 @@ Novare follows Ansible's order when a host has more than one value. A host's own
 
 This is Ansible's default order, and Novare always uses it. If your `ansible.cfg` sets `precedence` or `hash_behaviour`, Novare can miss that a merge needs a run or your approval.
 
-Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there.
+Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a file that's encrypted whole, so it doesn't see a setting there. When a merge turns a host from `ask` to `auto` and also encrypts one of its variables files, Novare still asks, because that file may hold the policy.
 
-An `auto` host still asks for a major update, including a change to the second number in a version starting with zero. It also asks when a version goes backwards, an image changes repositories, a database version or image changes, a role or playbook loses an image, or the versions can't be compared. A host also asks when `requirements.yml` points an installed role at another address, even if the version stays the same.
+Novare doesn't judge what a change does to your software. On an `auto` host, these deploy as soon as you merge them: a major update, a database upgrade, a role or image from a new address, a change to how Ansible connects, and a change inside a wholly encrypted variables file. Read a change before you merge it, or set the host to `ask`.
 
-Novare compares the values each host would use before and after the merge. Inventory settings override role defaults, and role vars take precedence over both. Novare checks variables whose names end in `_version`, `_tag` or `_image`. It also checks variables an image refers to, even through other variables. The plan prints a variable's value when its name ends in `_version`, `_tag` or `_image`, or an image names it. Such a value still shows as `<hidden>` if it's more than a version or part of an image, such as a list of settings written as text. For a variable that Novare reaches only through another one, the plan prints only a version with a dot, such as `1.4`. This keeps a password that sits beside an image out of the plan.
+Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. When Novare can't follow a play's roles, it checks the delegation in all of your own roles. It can't see a `delegate_to` in a task file that's encrypted whole, or in a role outside `roles/`. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
 
-Novare can't follow every image. Examples are a loop's `item`, a whole container passed as one variable, a variable that `set_fact`, `register` or a task's `vars` sets, `${TAG}` in a compose file, and a Jinja block that goes on below its `image:` line. A host with such an image asks when a merge changes a variable that Novare doesn't compare as a version. It also asks when a merge changes a file that does more than set variables, such as a task or a template, or when two of its roles disagree on a variable. Novare can't tell which database such an image holds, though. So a minor database update through a variable such as `pg_version` runs without approval when the image that uses it sits in a list or a container kept in a variable.
-
-Use `novare_allow` to lift one of those reasons. Name the image, version variable or role as shown by the plan. The plan names an image without its tag, such as `example.com/web`. Put quotes around a name that holds `{{ }}`. Use `all` to lift a reason for every step on that host.
-
-```yaml
-novare_allow: {all: [major version], app_version: [database]}
-```
-
-Delegation can also require approval. A `delegate_to` target is exempt if it is a literal name in the inventory with an `auto` policy, `localhost`, `127.0.0.1`, or the host itself. To lift the reason for delegation, set `novare_allow: {all: [another host]}`.
-
-An `ask` policy, an invalid setting or uncertainty about which runs the change affects always needs approval. Novare also asks if it can't read the policy or if a version may have changed in a file it can't read. With `serial`, one host that needs approval makes the whole run ask. A host that waits for this reason keeps waiting until you approve or skip its run, even after the other host has deployed or no longer needs approval.
+An `ask` policy or an invalid setting always needs approval. Novare also asks if it can't read the policy. With `serial`, one host that needs approval makes the whole run ask. A host that waits for this reason keeps waiting until you approve or skip its run, even after the other host has deployed or no longer needs approval. If that run fails after you approve it, it stays failed until you `retry` or `skip` it. A later merge replaces it only if it changes something for that host, gives a new reason to ask, or rewrites the branch history.
 
 Set `novare_critical: true` in the inventory for a host whose failure should stop the queue. It follows the same order as `novare_policy`. An invalid value counts as critical.

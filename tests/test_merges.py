@@ -21,6 +21,7 @@ WIKI, WIKI2, DNS, DNS2 = (
 )
 HOSTS = "inventory/hosts.yml"
 WIKI_TASKS = "roles/wiki/tasks/main.yml"
+ODD_FILE = "roles/wiki/files/caf\udce9.txt"  # Its name isn't UTF-8
 WIKI_VARS = f"inventory/host_vars/{WIKI}.yml"
 WIKI2_VARS = f"inventory/host_vars/{WIKI2}.yml"
 DNS_VARS = f"inventory/host_vars/{DNS}.yml"
@@ -35,6 +36,7 @@ NO_DNS = {HOSTS: FILES[HOSTS].replace(DNS, DNS2)}
 LEFT_REPO = {"host": NO_DNS, "playbook": {DNS_BOOK: None}}  # Two ways DNS can leave the repo
 NO_WIKI = {HOSTS: FILES[HOSTS].replace(f"{WIKI}: , {WIKI2}: ", "")}
 NO_WIKI_BOOK = {WIKI_BOOK: None}
+NO_WIKI2 = {HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "")}
 # The second wiki host moves to a group that no playbook targets.
 SPARE_WIKI2 = {HOSTS: FILES[HOSTS].replace(f", {WIKI2}: ", "") + f"spare: {{hosts: {{{WIKI2}: }}}}\n"}
 
@@ -72,6 +74,14 @@ def runs(queue):
     return [item.run for item in queue.snapshot().opened]
 
 
+def skip_a_failed_change(queue, merge):
+    """Returns the commit from before the change."""
+    first = merge({})
+    merge({DNS_VARS: "value: second"})
+    queue.skip(queue.finish(queue.start_next().id, 1).id)
+    return first
+
+
 def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(repo, settings, queue, monkeypatch):
     root, save = repo
     first = save()
@@ -89,6 +99,7 @@ def test_first_start_fetches_one_branch_and_adopts_its_newest_tip(repo, settings
         if "fetch" in command:
             assert {"--no-recurse-submodules", "--no-tags", "--no-auto-maintenance"} <= set(command)
             assert env["GIT_TERMINAL_PROMPT"] == "0"
+            assert env["LC_ALL"] == "C"
             assert env["GIT_ASKPASS"] == env["SSH_ASKPASS"] == "/bin/false"
             ssh = split(env["GIT_SSH_COMMAND"])
             assert {"IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"} <= set(ssh)
@@ -316,6 +327,92 @@ def test_a_host_waiting_for_serial_loses_its_run_once_it_leaves_the_inventory(qu
     assert runs(queue) == []
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"README.md": "An unrelated change"}, id="unrelated"),
+        pytest.param({HOSTS: FILES[HOSTS].replace(f"{WIKI}: , ", "")}, id="the other host leaves"),
+        pytest.param({WIKI_VARS: "value: second"}, id="the other host stops asking"),
+    ],
+)
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_failed_serial_run_stays_failed_until_a_merge_reaches_its_host(queue, merge, shared, files):
+    if shared:  # One run holds both hosts
+        merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+        merge({WIKI_TASKS: "- debug: {msg: change}"})
+    else:
+        first = hold_for_serial(queue, merge)
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    [run] = runs(queue)
+    queue.approve(run.id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge(files)
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    # The run gets a new number when the other host leaves it.
+    assert (run.commit, run.status, run.failure) == (failed.commit, "failed", failed.failure)
+
+
+def test_a_failed_serial_run_gives_way_to_a_plan_with_a_new_reason(queue, merge):
+    first = hold_for_serial(queue, merge)
+    queue.approve(first.id, "me")
+    queue.finish(queue.start_next().id, 0)
+    queue.approve(runs(queue)[0].id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge({WIKI2_VARS: "value: second\nnovare_policy: ask"})  # A policy alone reaches no host
+    [run] = runs(queue)
+    assert (run.follows, run.status) == (failed.id, "waiting")
+
+
+def test_a_failed_run_that_did_not_ask_for_serial_follows_its_hosts_policy(queue, merge):
+    merge({DNS_VARS: "novare_policy: ask"})
+    merge({DNS_VARS: "novare_policy: ask\nvalue: second"})
+    queue.approve(runs(queue)[0].id, "me")
+    failed = queue.finish(queue.start_next().id, 1)
+
+    merge({DNS_VARS: "novare_policy: auto\nvalue: second"})
+    [run] = runs(queue)
+    assert (run.follows, run.status, run.reasons) == (failed.id, "ready", ())
+
+
+@pytest.mark.parametrize("other", ["done", "skipped"])
+def test_a_host_waiting_for_serial_still_waits_after_leaving_the_inventory(queue, merge, other):
+    first = hold_for_serial(queue, merge)
+    if other == "done":
+        queue.approve(first.id, "me")
+        queue.finish(queue.start_next().id, 0)
+    else:
+        queue.skip(first.id)
+
+    merge(NO_WIKI2)
+    merge({"README.md": "An unrelated change"})
+    assert not runs(queue)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    assert (run.status, run.reasons) == ("waiting", (SERIAL,))
+
+
+def test_a_returning_serial_host_gives_its_reason_once(queue, merge):
+    merge({WIKI_BOOK: SERIAL_WIKI, WIKI_VARS: "novare_policy: ask"})
+    merge({WIKI_TASKS: "- debug: {msg: change}"})
+    merge(NO_WIKI2)
+    merge({HOSTS: FILES[HOSTS], WIKI_TASKS: "- debug: {msg: again}"})
+    [run] = runs(queue)
+    assert (run.hosts, run.reasons.count(SERIAL)) == ((WIKI, WIKI2), 1)
+
+
+def test_an_approved_serial_run_leaves_no_reason_behind_when_its_host_leaves(queue, merge):
+    first = hold_for_serial(queue, merge)
+    queue.skip(first.id)
+    queue.approve(runs(queue)[0].id, "me")
+    merge(NO_WIKI2)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if WIKI2 in run.hosts]
+    assert (run.status, run.reasons) == ("ready", ())
+
+
 def test_an_unrelated_merge_keeps_the_repeat_of_an_interrupted_serial_run(queue, merge):
     merge({"playbooks/wiki.yml": SERIAL_WIKI})
     merge({WIKI_VARS: "novare_policy: ask\nvalue: second"})
@@ -417,6 +514,89 @@ def test_fetch_timeout_hides_password_and_leaves_queue_unchanged(settings, queue
     assert "fake-password" not in str(error.value)
     assert (queue.history(), queue.snapshot().deployed, queue.snapshot().problem) == before
     assert queue.snapshot().planned == second
+
+
+NO_ACCESS = b"fatal: Could not read from remote repository.\n\nPlease make sure you have access.\n"
+
+
+def fail_fetch(monkeypatch, output):
+    real_run = subprocess.run
+
+    def run(command, **options):
+        if "fetch" in command:
+            return subprocess.CompletedProcess(command, 128, b"", output)
+        return real_run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        (
+            b"Warning: Identity file /srv/key not accessible.\r\n"
+            b"git@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
+            "Warning: Identity file /srv/key not accessible.\n"
+            "git@example.com: Permission denied (publickey).",
+        ),
+        (
+            b"@@@@@@@@\r\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\r\n@@@@@@@@\r\n"
+            b"Host key verification failed.\r\n" + NO_ACCESS,
+            "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.",
+        ),
+        (
+            b"remote: \nremote: No such project.\nremote: \nremote: =====\n\n" + NO_ACCESS,
+            "remote: No such project.",
+        ),
+        (
+            b"fatal: could not read Password for 'https://fake-token@example.com': No prompts\n",
+            "fatal: could not read Password for 'https://example.com': No prompts",
+        ),
+        (
+            b"fatal: unable to access 'https://git:fake-pa/ss@word@example.com/a.git/': URL rejected\n",
+            "fatal: unable to access 'https://example.com/a.git/': URL rejected",
+        ),
+        (
+            b"fatal: unable to access 'https://example.com/a.git?token=fake-token/': Could not connect\n",
+            "fatal: unable to access 'https://example.com/a.git': Could not connect",
+        ),
+        (
+            b"git:fake-pa/ss@example.com: Permission denied (publickey).\r\n" + NO_ACCESS,
+            "example.com: Permission denied (publickey).",
+        ),
+        (
+            b"fatal: Failed to connect to example.com port 443 after 21 ms: Could not connect\n",
+            "fatal: Failed to connect to example.com port 443: Could not connect",
+        ),
+        # Not an address, so it stays whole
+        (b"error: '/srv/a:b@caf\xe9' is not there\n", r"error: '/srv/a:b@caf\xe9' is not there"),
+        (b"", "Git stopped with code 128."),
+    ],
+)
+def test_a_failed_fetch_says_why_without_a_login(settings, queue, merge, monkeypatch, output, reason):
+    merge({})
+    fail_fetch(monkeypatch, output)
+    with pytest.raises(NovareError) as error:
+        check_merges(settings, queue)
+    assert str(error.value) == f"Can't fetch the branch. {reason}"
+
+
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("https://git:fake pa/ss@example.com/a.git", "<repo>"),
+        ("https://example.com/a.git?token=fake@token", "<repo>"),
+        ("/srv/my repos/ansible", "/srv/my repos/ansible"),  # A path holds no secret
+    ],
+)
+def test_a_failed_fetch_leaves_out_an_address_no_pattern_can_clean(
+    settings, queue, merge, monkeypatch, address, shown
+):
+    merge({})
+    fail_fetch(monkeypatch, f"fatal: unable to access '{address}/'\n".encode())
+    with pytest.raises(NovareError) as error:
+        check_merges(replace(settings, repo=address), queue)
+    assert str(error.value) == f"Can't fetch the branch. fatal: unable to access '{shown}/'"
 
 
 def test_cancelled_run_for_a_removed_host_cannot_start(queue, merge):
@@ -622,7 +802,7 @@ def test_a_queued_fix_for_a_removed_host_asks_again(repo, settings, queue, merge
 )
 def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, merge, left, back):
     first = merge({WIKI_VERSION: "wiki_version: 1.0.0"})
-    merge({WIKI_VERSION: "wiki_version: 2.0.0"})
+    merge({WIKI_VERSION: "wiki_version: 2.0.0", "inventory/group_vars/wiki/novare.yml": "novare_policy: ask"})
     [waiting] = runs(queue)
     assert waiting.status == "waiting"
 
@@ -637,7 +817,10 @@ def test_a_waiting_change_still_asks_after_its_host_left_and_came_back(queue, me
 
 
 def test_a_new_host_keeps_where_its_change_started_when_it_leaves_and_comes_back(queue, merge):
-    added = {HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , {WIKI3}: ")}
+    added = {
+        HOSTS: FILES[HOSTS].replace(f"{WIKI2}: ", f"{WIKI2}: , {WIKI3}: "),
+        f"inventory/host_vars/{WIKI3}.yml": "novare_policy: ask",
+    }
     first = merge({})
     merge({**added, "requirements.yml": FILES["requirements.yml"].replace("1.0.0", "2.0.0")})
     merge({HOSTS: FILES[HOSTS]})
@@ -660,6 +843,40 @@ def test_a_rewrite_still_asks_after_its_playbook_is_removed(repo, settings, queu
     [run] = [run for run in runs(queue) if DNS in run.hosts]
     assert run.status == "waiting"
     assert REWRITTEN in run.reasons
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_rewrite_still_asks_after_its_host_left_the_inventory(repo, settings, queue, merge, approved):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten"})
+    save(first)
+    assert check_merges(settings, queue)
+    if approved:  # The approval was for that run alone
+        [run] = [run for run in runs(queue) if DNS in run.hosts]
+        queue.approve(run.id, "me")
+
+    merge(NO_DNS)
+    merge({HOSTS: FILES[HOSTS]})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.status, run.approved_by) == ("waiting", None)
+    assert REWRITTEN in run.reasons
+
+
+def test_a_change_the_branch_dropped_leaves_no_reason_behind(repo, settings, queue, merge):
+    root, save = repo
+    first = merge({})
+    merge({DNS_VARS: "value: planned"})
+    put(root, {DNS_VARS: "value: rewritten"})
+    save(first)
+    assert check_merges(settings, queue)
+
+    git(root, "update-ref", "HEAD", first)  # Back to what's deployed
+    assert check_merges(settings, queue)
+    merge({DNS_VARS: "value: later"})
+    [run] = runs(queue)
+    assert (run.status, run.reasons) == ("ready", ())
 
 
 @pytest.mark.parametrize("removed", ["host", "playbook"])
@@ -693,9 +910,14 @@ def test_removing_a_critical_failed_host_still_stops_every_run(queue, merge, ski
     assert queue.start_next() is not None
 
 
-def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(queue, merge):
+@pytest.mark.parametrize(
+    "shared",
+    [{"roles/base/tasks/main.yml": "- debug: {msg: shared}"}, {"roles/base/files/caf\udce9.txt": "shared"}],
+    ids=["tasks", "name that isn't UTF-8"],
+)
+def test_new_merge_cannot_deploy_a_shared_path_with_an_open_failure(queue, merge, shared):
     merge({})
-    merge({"roles/base/tasks/main.yml": "- debug: {msg: shared}"})
+    merge(shared)
     failed = queue.finish(queue.start_next().id, 1)
     assert failed.hosts == (DNS,)
     third = merge({WIKI_VARS: "value: later"})
@@ -722,6 +944,64 @@ def test_partial_revert_of_a_failure_asks_alongside_other_changes(queue, merge):
     queue.approve(repair.id, "operator")
     queue.finish(queue.start_next().id, 0)
     assert queue.start_next().hosts == (WIKI, WIKI2)
+
+
+def test_a_failed_change_to_a_file_whose_name_isnt_utf8_keeps_the_queue_readable(queue, merge):
+    first = merge({})
+    merge({ODD_FILE: "one"})
+    failed = queue.finish(queue.start_next().id, 1)
+    assert queue.snapshot().failed_paths == {host: {ODD_FILE} for host in (WIKI, WIKI2)}
+    queue.retry(failed.id)
+    queue.finish(queue.start_next().id, 1)
+
+    # The name still matches Git's, so changing the file again isn't taken for a revert.
+    merge({ODD_FILE: "two"})
+    [fix] = runs(queue)
+    assert (fix.status, fix.reasons) == ("ready", ())
+    merge({ODD_FILE: None})
+    reverts = runs(queue)
+    assert [(run.base, run.status, run.reasons) for run in reverts] == [(first, "waiting", (REVERTED,))] * 2
+    assert queue.find_run(fix.id).status == "replaced"
+    for run in reverts:
+        queue.skip(run.id)
+    assert queue.snapshot().skipped.keys() == {WIKI, WIKI2}
+
+
+@pytest.mark.parametrize("between", [None, {WIKI_TASKS: "- debug: {msg: unrelated}"}])
+def test_a_revert_asks_after_its_failed_run_was_skipped(queue, merge, between):
+    first = skip_a_failed_change(queue, merge)
+    if between:
+        merge(between)
+
+    newest = merge({DNS_VARS: None})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.hosts, run.commit, run.base, run.status) == ((DNS,), newest, first, "waiting")
+    assert REVERTED in run.reasons
+
+
+@pytest.mark.parametrize("removed", ["host", "playbook"])
+def test_a_revert_after_a_skip_still_asks_once_its_host_comes_back(queue, merge, removed):
+    first = skip_a_failed_change(queue, merge)
+
+    merge({**LEFT_REPO[removed], DNS_VARS: None})
+    merge({path: FILES[path] for path in (HOSTS, DNS_BOOK)})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.base, run.status) == (first, "waiting")
+    assert REVERTED in run.reasons
+
+
+def test_a_skipped_revert_stays_skipped_until_a_merge_reaches_its_host(queue, merge):
+    first = skip_a_failed_change(queue, merge)
+    merge({DNS_VARS: None})
+    queue.skip(next(run for run in runs(queue) if DNS in run.hosts).id)
+
+    merge({WIKI_TASKS: "- debug: {msg: unrelated}"})
+    assert DNS not in {host for run in runs(queue) for host in run.hosts}
+    assert queue.snapshot().deployed[DNS] == first
+
+    merge({DNS_VARS: "value: third"})
+    [run] = [run for run in runs(queue) if DNS in run.hosts]
+    assert (run.status, run.reasons) == ("waiting", (SKIPPED,))
 
 
 def test_kept_approval_gets_the_latest_critical_hosts(queue, merge):

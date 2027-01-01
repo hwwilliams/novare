@@ -8,14 +8,14 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
+from functools import cache
 from pathlib import Path
 
 from novare import NovareError
 from novare.changes import UntiedChange
 from novare.plan import Run
-from novare.versions import VersionStep
 
-VERSION = 8
+VERSION = 9
 OPEN = ("waiting", "ready", "failed")
 SCHEMA = """
 CREATE TABLE state (
@@ -32,7 +32,7 @@ CREATE TABLE runs (
     id INTEGER PRIMARY KEY, position INTEGER, merge_id INTEGER NOT NULL REFERENCES merges,
     commit_id TEXT NOT NULL,
     base TEXT NOT NULL, playbook TEXT NOT NULL, hosts TEXT NOT NULL, critical_hosts TEXT NOT NULL,
-    reasons TEXT NOT NULL, steps TEXT NOT NULL, paths TEXT NOT NULL,
+    reasons TEXT NOT NULL, paths TEXT NOT NULL,
     status TEXT NOT NULL
         CHECK (status IN ('waiting', 'ready', 'running', 'done', 'failed', 'skipped', 'replaced')),
     follows INTEGER REFERENCES runs,
@@ -51,6 +51,7 @@ CREATE TABLE sent (
 # An older failure isn't news, such as when messages are first turned on.
 NEWS_FOR = 24 * 60 * 60
 INTERRUPTED = "Novare couldn't record how this run ended."
+STOPPED = "Novare was stopped during this run."
 CRITICAL = "failed on a critical host, so this needs your approval."
 LEFT = "It includes a host that no playbook reaches any more."
 DEPLOYED = """
@@ -58,8 +59,23 @@ INSERT INTO deployed VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET commit_id = 
 """
 
 
+# The failures that still hold runs back. A skip leaves the records, so a later revert still asks, but one
+# holds nothing once a run of its number or higher that has its host is skipped. Nothing is planned while a
+# run runs, so such a skip always comes after the failure.
+OPEN_FAILURES = """
+(SELECT failed_id, host FROM failures WHERE NOT EXISTS (
+    SELECT 1 FROM runs, json_each(runs.hosts)
+    WHERE status = 'skipped' AND runs.id >= failed_id AND value = host
+))
+"""
+
+
 class QueueError(NovareError):
     """The queue can't be opened or the requested change can't be made."""
+
+
+class NoSuchRun(QueueError):
+    """No run has this number."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +117,14 @@ class QueuedRun(Run):
         return bool(self.critical_hosts)
 
 
+class RunChanged(QueueError):
+    """The run isn't in a state for this change, or isn't the run the caller saw."""
+
+    def __init__(self, message: str, run: QueuedRun):
+        super().__init__(message)
+        self.run = run  # As the change found it
+
+
 @dataclass(frozen=True)
 class OpenRun:
     run: QueuedRun
@@ -131,6 +155,28 @@ class Snapshot:
     running: QueuedRun | None
     opened: tuple[OpenRun, ...]
     skipped: dict[str, QueuedRun]
+    dropped: dict[str, QueuedRun]  # By host, the last run it lost with none in its place
+    failed_paths: dict[str, set[str]]  # By host, from skipped failures too
+
+
+def _snapshot(db: sqlite3.Connection, *, history: bool = True) -> Snapshot:
+    state = db.execute("SELECT * FROM state").fetchone()
+    commit, problem = state["problem_commit"], state["problem_text"]
+    running = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
+    return Snapshot(
+        paused=bool(state["paused"]),
+        revision=state["revision"],
+        planned=state["planned"],
+        problem=PlanningProblem(commit, problem) if commit is not None else None,
+        deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
+        pending=_undeployed_bases(db),
+        running=_run(running) if running is not None else None,
+        opened=tuple(_open_runs(db)),
+        # Each goes through every run, and only planning reads them
+        skipped=_newest_runs(db, "skipped", ignore="replaced") if history else {},
+        dropped=_newest_runs(db, "replaced") if history else {},
+        failed_paths=_failed_paths(db),
+    )
 
 
 @contextmanager
@@ -159,10 +205,6 @@ def _run(row: sqlite3.Row) -> QueuedRun:
     fields["commit"] = fields.pop("commit_id")
     for name in ("hosts", "critical_hosts", "reasons", "paths"):
         fields[name] = tuple(json.loads(fields[name]))
-    fields["steps"] = tuple(
-        VersionStep(step["name"], step["old"], step["new"], tuple(step["reasons"]))
-        for step in json.loads(fields["steps"])
-    )
     return QueuedRun(**fields)
 
 
@@ -171,7 +213,7 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
     del fields["id"]
     fields["commit_id"] = fields.pop("commit")
     fields["position"] = position
-    for name in ("hosts", "critical_hosts", "reasons", "steps", "paths"):
+    for name in ("hosts", "critical_hosts", "reasons", "paths"):
         fields[name] = json.dumps(fields[name])
     columns = ", ".join(fields)
     placeholders = ", ".join("?" for _ in fields)
@@ -179,13 +221,17 @@ def _save(db: sqlite3.Connection, run: QueuedRun, position: int | None = None) -
     return replace(run, id=cursor.lastrowid)
 
 
-def _find(db: sqlite3.Connection, run_id: int, *allowed: str) -> QueuedRun:
-    row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+def _find(db: sqlite3.Connection, run_id: int, *allowed: str, commit: str | None = None) -> QueuedRun:
+    known = -(2**63) <= run_id < 2**63  # SQLite refuses any other integer
+    row = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone() if known else None
     if row is None:
-        raise QueueError(f"Run #{run_id} doesn't exist.")
-    if allowed and row["status"] not in allowed:
-        raise QueueError(f"Run #{run_id} is {row['status']}. It must be {' or '.join(allowed)}.")
-    return _run(row)
+        raise NoSuchRun(f"Run #{run_id} doesn't exist.")
+    run = _run(row)
+    if commit is not None and run.commit != commit:
+        raise RunChanged(f"Run #{run_id} isn't at commit {commit[:12]}.", run)
+    if allowed and run.status not in allowed:
+        raise RunChanged(f"Run #{run_id} is {run.status}. It must be {' or '.join(allowed)}.", run)
+    return run
 
 
 def _open(db: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -202,8 +248,8 @@ def _open_runs(db: sqlite3.Connection) -> Iterator[OpenRun]:
     records = defaultdict(list)
     # A host is in at most one open or running run, and that run holds the host's failures.
     for failed_id, holder_id, host in db.execute(
-        """SELECT failed_id, runs.id, host FROM failures, runs, json_each(runs.hosts)
-           WHERE status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
+        f"""SELECT failed_id, runs.id, host FROM {OPEN_FAILURES}, runs, json_each(runs.hosts)
+            WHERE status IN ('waiting', 'ready', 'running', 'failed') AND value = host"""
     ):
         held[failed_id].add(holder_id)
         origins[holder_id].add(failed_id)
@@ -266,6 +312,15 @@ def _clear_failures(db: sqlite3.Connection, run: QueuedRun) -> None:
     db.executemany("DELETE FROM failures WHERE host = ?", ((host,) for host in run.hosts))
 
 
+def _failed_paths(db: sqlite3.Connection) -> dict[str, set[str]]:
+    paths = defaultdict(set)
+    # Python unpacks the list. SQLite can't give back a name from Git that isn't UTF-8.
+    for host, stored in db.execute("SELECT host, paths FROM failures, runs WHERE runs.id = failed_id"):
+        for path in json.loads(stored):
+            paths[host].add(path)
+    return dict(paths)
+
+
 def _save_plan(db: sqlite3.Connection, commit: str) -> None:
     db.execute("UPDATE state SET planned = ?, problem_commit = NULL, problem_text = NULL", (commit,))
 
@@ -281,14 +336,16 @@ def _undeployed_bases(db: sqlite3.Connection) -> dict[str, str]:
     )
 
 
-def _skipped_runs(db: sqlite3.Connection) -> dict[str, QueuedRun]:
-    """The skipped run of each host whose newest change was skipped."""
+def _newest_runs(db: sqlite3.Connection, status: str, *, ignore: str = "") -> dict[str, QueuedRun]:
+    """By host, its newest run where that run has this status. Runs with the ignored one don't count."""
     rows = db.execute(
         """SELECT host.value AS host, max(runs.id) AS id, runs.status
            FROM runs, json_each(runs.hosts) AS host
-           WHERE runs.status != 'replaced' GROUP BY host.value"""
+           WHERE runs.status != ? GROUP BY host.value""",
+        (ignore,),
     )
-    return {row["host"]: _find(db, row["id"]) for row in rows if row["status"] == "skipped"}
+    find = cache(lambda run_id: _find(db, run_id))  # One run can be the newest for many hosts
+    return {row["host"]: find(row["id"]) for row in rows if row["status"] == status}
 
 
 class Queue:
@@ -361,7 +418,7 @@ class Queue:
                 (commit, now, packed_notes),
             ).lastrowid
             failures = defaultdict(set)
-            for host, failed_id in db.execute("SELECT host, failed_id FROM failures"):
+            for host, failed_id in db.execute(f"SELECT host, failed_id FROM {OPEN_FAILURES}"):
                 failures[host].add(failed_id)
             unchanged = set(unchanged_hosts)
             missing = unchanged & failures.keys()  # no playbook reaches them, or they left the repo
@@ -421,9 +478,10 @@ class Queue:
             _save_plan(db, commit)
             return True
 
-    def approve(self, run_id: int, who: str) -> QueuedRun:
+    # A `commit` is the one the caller saw. The change is made only if the run is still at it.
+    def approve(self, run_id: int, who: str, *, commit: str | None = None) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            _find(db, run_id, "waiting")
+            _find(db, run_id, "waiting", commit=commit)
             db.execute(
                 "UPDATE runs SET status = 'ready', approved_by = ?, approved_at = ? WHERE id = ?",
                 (who, self._clock(), run_id),
@@ -482,9 +540,9 @@ class Queue:
                 self._retry(db, run)
             return run
 
-    def retry(self, run_id: int) -> QueuedRun:
+    def retry(self, run_id: int, *, commit: str | None = None) -> QueuedRun:
         with _connect(self.path, write=True) as db:
-            return self._retry(db, _find(db, run_id, "failed"))
+            return self._retry(db, _find(db, run_id, "failed", commit=commit))
 
     def _retry(self, db: sqlite3.Connection, run: QueuedRun) -> QueuedRun:
         db.execute("UPDATE runs SET status = 'replaced' WHERE id = ?", (run.id,))
@@ -505,14 +563,14 @@ class Queue:
             ),
         )
 
-    def skip(self, run_id: int) -> QueuedRun:
+    def skip(self, run_id: int, *, commit: str | None = None, allowed: tuple[str, ...] = OPEN) -> QueuedRun:
+        """A caller that saw the run can narrow `allowed`, so that a run which has since failed stays."""
         with _connect(self.path, write=True) as db:
-            run = _find(db, run_id, *OPEN)
+            _find(db, run_id, *allowed, commit=commit)
             db.execute(
                 "UPDATE runs SET status = 'skipped', ended_at = coalesce(ended_at, ?) WHERE id = ?",
                 (self._clock(), run_id),
             )
-            _clear_failures(db, run)
             return _find(db, run_id)
 
     def set_paused(self, paused: bool) -> None:
@@ -536,32 +594,50 @@ class Queue:
     def snapshot(self) -> Snapshot:
         """Read it all at once, so a run that starts meanwhile is never missed or listed twice."""
         with _connect(self.path) as db:
-            state = db.execute("SELECT * FROM state").fetchone()
-            commit, problem = state["problem_commit"], state["problem_text"]
-            running = db.execute("SELECT * FROM runs WHERE status = 'running'").fetchone()
-            return Snapshot(
-                paused=bool(state["paused"]),
-                revision=state["revision"],
-                planned=state["planned"],
-                problem=PlanningProblem(commit, problem) if commit is not None else None,
-                deployed=dict(db.execute("SELECT host, commit_id FROM deployed")),
-                pending=_undeployed_bases(db),
-                running=_run(running) if running is not None else None,
-                opened=tuple(_open_runs(db)),
-                skipped=_skipped_runs(db),
+            return _snapshot(db)
+
+    def overview(self, limit: int) -> tuple[Snapshot, tuple[QueuedRun, ...]]:
+        """A snapshot and the runs that finished last, read at once too."""
+        with _connect(self.path) as db:
+            finished = db.execute(
+                """SELECT * FROM runs WHERE status IN ('done', 'skipped', 'replaced')
+                   ORDER BY ended_at DESC, id DESC LIMIT ?""",
+                (limit,),
             )
+            return _snapshot(db), tuple(map(_run, finished))
+
+    def deploys(self) -> tuple[Snapshot, dict[str, QueuedRun | None]]:
+        """A snapshot and, by host, the run that last deployed it, read at once too.
+
+        It has every host the queue has counted as deployed or saved a run for, so a host that has left
+        the inventory stays. The snapshot leaves skipped and dropped empty.
+        """
+        with _connect(self.path) as db:
+            now = _snapshot(db, history=False)
+            hosts = dict.fromkeys((*now.deployed, *now.pending))  # Pending: saved in a run, never deployed
+            latest = {}
+            # The later one wins, and "later" is when it finished, as the page says
+            done = db.execute("SELECT id, hosts FROM runs WHERE status = 'done' ORDER BY ended_at, id")
+            for run_id, stored in done:
+                latest.update(dict.fromkeys(json.loads(stored), run_id))
+            find = cache(lambda run_id: _find(db, run_id))  # One run can be the last for many hosts
+            return now, hosts | {host: find(run_id) for host, run_id in latest.items()}
 
     def unsent(self) -> tuple[QueuedRun, ...]:
-        """Each run that waits for approval or failed lately, and hasn't had that message."""
+        """Each run that waits for approval or failed lately, and hasn't had that message.
+
+        A run that a stop failed counts however long ago that was, because no service was there to send it.
+        """
         with _connect(self.path) as db:
             rows = db.execute(
                 """SELECT * FROM runs
                    WHERE (status = 'waiting'
-                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL AND ended_at >= ?))
+                          OR (status IN ('failed', 'replaced') AND failure IS NOT NULL AND ended_at >= ?)
+                          OR (status = 'failed' AND failure = ?))
                    AND NOT EXISTS (SELECT 1 FROM sent WHERE run_id = runs.id AND sent.kind =
                        CASE WHEN runs.status = 'waiting' THEN 'approval' ELSE 'failure' END)
                    ORDER BY id""",
-                (self._clock() - NEWS_FOR,),
+                (self._clock() - NEWS_FOR, STOPPED),
             )
             return tuple(map(_run, rows))
 

@@ -38,10 +38,24 @@ def main(args: list[str] | None = None) -> int:
     command.add_argument("after", nargs="?", default="HEAD", help="the later Git revision (default: HEAD)")
     command.add_argument("--repo", type=Path, default=Path(), help="the repo's folder (default: this one)")
     command.set_defaults(run=run_plan)
-    command = subcommands.add_parser("serve", help="watch a branch and run its playbooks")
-    command.add_argument("settings", type=Path, help="the settings file (TOML)")
+    # An option, so a command Novare prints, such as `novare resume`, works as typed
+    settings = argparse.ArgumentParser(add_help=False)
+    settings.add_argument(
+        "--settings",
+        type=lambda text: Path(os.path.expanduser(text)),
+        default=os.environ.get("NOVARE_SETTINGS") or "novare.toml",
+        help="the settings file (default: $NOVARE_SETTINGS, or else novare.toml)",
+    )
+    command = subcommands.add_parser("serve", parents=[settings], help="watch a branch and run its playbooks")
     command.set_defaults(run=run_serve)
-    _add_queue_commands(subcommands)
+    command = subcommands.add_parser(
+        "web", parents=[settings], help="show and control the queue on a local web page"
+    )
+    command.add_argument(
+        "--port", type=_port, default=8731, help="the page's port on this computer (default: 8731)"
+    )
+    command.set_defaults(run=run_web)
+    _add_queue_commands(subcommands, settings)
     options = parser.parse_args(args)
     try:
         return options.run(options)
@@ -50,10 +64,9 @@ def main(args: list[str] | None = None) -> int:
         return 2
 
 
-def _add_queue_commands(subcommands: argparse._SubParsersAction) -> None:
+def _add_queue_commands(subcommands: argparse._SubParsersAction, settings: argparse.ArgumentParser) -> None:
     def add(name: str, help: str, action) -> argparse.ArgumentParser:
-        command = subcommands.add_parser(name, help=help)
-        command.add_argument("settings", type=Path, help="the settings file that `novare serve` uses")
+        command = subcommands.add_parser(name, parents=[settings], help=help)
         command.set_defaults(run=run_queue_command, action=action)
         return command
 
@@ -111,6 +124,19 @@ def run_serve(options: argparse.Namespace) -> int:
     return 0
 
 
+def run_web(options: argparse.Namespace) -> int:
+    from novare.web import serve_page  # Its packages take a moment to load, and no other command needs them
+
+    serve_page(load_settings(options.settings), options.port, _say)
+    return 0
+
+
+def _port(text: str) -> int:
+    if text.isdecimal() and (number := int(text)) <= 65535:
+        return number
+    raise argparse.ArgumentTypeError(f"{text!r} isn't a port number, from 0 to 65535")
+
+
 def _interrupt(number, frame) -> None:
     for other in STOP_SIGNALS:  # A second signal must not cut the cleanup short
         signal.signal(other, signal.SIG_IGN)
@@ -140,8 +166,6 @@ def run_plan(options: argparse.Namespace) -> int:
         print(plain(f"{run.policy} {run.playbook} on {', '.join(run.hosts)}"))
         for reason in run.reasons:
             print(f"  {plain(reason)}")
-        for step in run.steps:
-            print(f"  {plain(str(step))}")
     if changes.untied:
         print("Not part of any run:")
     for item in changes.untied:

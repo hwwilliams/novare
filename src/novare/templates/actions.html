@@ -1,0 +1,33 @@
+{# The buttons of one run. A skip is asked about first, and nothing else is. #}
+{% macro post(run, action, label, back, primary=false, was="") %}
+<form method="post" action="/runs/{{ run.id }}/{{ action }}">
+  <input type="hidden" name="commit" value="{{ run.commit }}">
+  <input type="hidden" name="page" value="{{ back }}">
+  <input type="hidden" name="was" value="{{ was }}">
+  <button{% if primary %} class="primary"{% endif %}>{{ label }}</button>
+</form>
+{% endmacro %}
+
+{% macro actions(run, state, asking, back) %}
+{% if state in ("waiting", "failed", "held", "ready") %}
+{% if asking == run.id %}
+<div class="confirm">
+  Skip run #{{ run.id }}? A later merge that changes the same hosts includes its change, and asks first.{% if state == "failed" %} Runs that this failure holds back can then start.{% endif %}
+  <div class="actions">
+    {{ post(run, "skip", "Skip run #%d" % run.id, back, primary=true, was=state) }}
+    <a class="button" href="{{ back }}#run-{{ run.id }}">Keep it</a>
+  </div>
+</div>
+{% else %}
+<div class="actions">
+  {% if state == "waiting" %}
+  {{ post(run, "approve", "Approve run #%d" % run.id, back, primary=true) }}
+  {% endif %}
+  {% if state == "failed" %}
+  {{ post(run, "retry", "Retry run #%d" % run.id, back, primary=true) }}
+  {% endif %}
+  <a class="button" href="{{ back }}?skip={{ run.id }}#run-{{ run.id }}" aria-label="Skip run #{{ run.id }}">Skip</a>
+</div>
+{% endif %}
+{% endif %}
+{% endmacro %}

@@ -55,6 +55,9 @@ def reads_as_pattern(host: str) -> bool:
 def _folders(repo: Repo) -> Iterator[Problem]:
     if not repo.playbook_paths():
         yield Problem("playbooks/", "There are no playbooks here.", "Add a playbook for each kind of host.")
+    for path in repo.playbook_paths():
+        if path.encode(errors="replace").decode() != path:  # A run is saved with its playbook's name
+            yield Problem(path, "Its name isn't UTF-8.", "Rename the playbook.")
     for path in repo.missed_in_playbooks():
         yield Problem(
             path,
@@ -84,6 +87,9 @@ def _targets(repo: Repo, plays: Plays) -> Iterator[Problem]:
             else:
                 continue
             yield Problem("inventory/", f"The {kind} name {name!r} {what}.", f"Rename the {kind}.")
+    for kind, owner, name in repo.unnamed:
+        what = f"The {kind} {owner!r} has a setting whose name YAML reads as `{name}`, not as text."
+        yield Problem("inventory/", what, "Rename the setting, or remove it.")
     used_by = defaultdict(set)
     for path, play in plays:
         if _import_playbook(play):

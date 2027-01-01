@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run a Novare command as the service's account, with the service's settings: `novarectl status`.
+# `novare approve` records LOGNAME, so this keeps yours, not the service's.
+exec sudo -H -u novare env "LOGNAME=${SUDO_USER:-$(id -un)}" NOVARE_SETTINGS=/etc/novare/novare.toml \
+    /opt/novare/venv/bin/novare "$@"
