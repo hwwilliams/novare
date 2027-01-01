@@ -70,15 +70,13 @@ mkdir -p ~/novare-config ~/novare-ssh
 printf 'NOVARE_CONFIG=%s\nNOVARE_SSH=%s\n' ~/novare-config ~/novare-ssh > .env
 ```
 
-Save your settings as `~/novare-config/novare.toml`. The [settings table](../README.md#run-the-service) lists every one.
+Copy the example settings, and put your repo's address in them. The [settings table](../README.md#run-the-service) lists every setting.
 
-```toml
-repo = "git@example.com:you/ansible.git"
-data = "/var/lib/novare/data"
-ssh_key = "/var/lib/novare/.ssh/repo_key"
+```sh
+cp ../systemd/novare.toml ~/novare-config/
 ```
 
-For Ansible Vault values or Telegram messages, put the password or token file in `~/novare-config` too, and name it in the settings by its path in the container, such as `/etc/novare/vault-pass`.
+For Ansible Vault values or Telegram messages, put the password or token file in `~/novare-config` too. The example's commented lines name them by their paths in the container, such as `/etc/novare/vault-pass`.
 
 The container can't answer a question, so its keys have no passphrase. Make one key for your hosts and one that only reads your repo:
 
@@ -98,6 +96,8 @@ The container reads these folders as user 1000, and SSH refuses a private key th
 chmod -R go-rwx ~/novare-ssh
 sudo chown -R 1000:1000 ~/novare-config ~/novare-ssh
 ```
+
+If your own user isn't 1000, change these files with `sudo` from then on.
 
 Then run `docker compose up -d`, and read `docker compose logs novare` until the newest commit counts as already deployed. After that, merge, check the plan with `status` and `show`, and resume the queue.
 
