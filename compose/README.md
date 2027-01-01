@@ -35,9 +35,10 @@ Novare finds the commit within about 10 seconds. The demo's host asks first, so 
 docker compose exec novare novare status
 docker compose exec novare novare show 1
 docker compose exec -e LOGNAME="$USER" novare novare approve 1
+docker compose logs novare
 ```
 
-`-e LOGNAME="$USER"` records your user name as who approved the run. `novare log 1` then prints Ansible's output, and the playbook has written the release it deployed:
+`-e LOGNAME="$USER"` records your user name as who approved the run. Wait until the log says `Run #1 done.` Then `novare log 1` prints Ansible's output, and the playbook has written the release it deployed:
 
 ```sh
 docker compose exec novare cat /var/lib/novare/deployed
@@ -51,9 +52,9 @@ Every other [command that controls the queue](../README.md#control-the-queue) ru
 |---|---|---|
 | `/etc/novare` | `novare.toml` and secrets such as a Vault password | The `config` folder, read-only |
 | `/var/lib/novare/.ssh` | SSH keys, `known_hosts` and SSH settings | The `ssh` folder, read-only |
-| `/var/lib/novare/data` | The queue, the output of runs and Novare's copy of your repo | The `data` volume |
+| `/var/lib/novare` | The queue, the output of runs and Novare's copy of your repo, all in `data/`, and the demo repo | The `data` volume |
 
-Replacing the container keeps all three. `docker compose down` does too, but `docker compose down --volumes` deletes the queue and the saved output.
+Replacing the container keeps all three. `docker compose --profile web down` does too, but adding `--volumes` deletes the queue and the saved output.
 
 The image holds no keys or settings. Novare runs in it as user and group 1000, with its own `ansible-core`, Git and OpenSSH. If a playbook needs a Python library or a program that isn't there, build your own image on top of this one.
 
@@ -61,7 +62,7 @@ The image holds no keys or settings. Novare runs in it as user and group 1000, w
 
 Your repo has to follow [the layout Novare requires](../docs/layout.md). While you try Novare, keep [every host on `ask`](../docs/quick-start.md#2-make-your-hosts-wait-for-you), and don't let another `novare serve` deploy the same repo.
 
-If you tried the demo, delete its queue first with `docker compose down --volumes`.
+If you tried the demo, delete its queue first with `docker compose --profile web down --volumes`.
 
 Make folders for your settings and keys outside the clone, and name them in a file called `.env` in this folder:
 
@@ -90,10 +91,10 @@ ssh-keygen -t ed25519 -N '' -f ~/novare-ssh/repo_key
 - If your repo doesn't set `ansible_user`, set that user in `~/novare-ssh/config`, as `User deploy` under `Host *`.
 - Put the host keys of your hosts and your Git server in `~/novare-ssh/known_hosts`. Check each fingerprint against the server's own before you trust it. The container only connects to a server whose key is there.
 
-The container reads these folders as user 1000, and SSH refuses a private key that other users can read:
+The container reads these folders as user 1000. Keep other users of the machine out of your keys and secrets, and note that whoever is user 1000 there can read them:
 
 ```sh
-chmod -R go-rwx ~/novare-ssh
+chmod -R go-rwx ~/novare-config ~/novare-ssh
 sudo chown -R 1000:1000 ~/novare-config ~/novare-ssh
 ```
 
@@ -102,6 +103,10 @@ If your own user isn't 1000, change these files with `sudo` from then on.
 Then run `docker compose up -d`, and read `docker compose logs novare` until the newest commit counts as already deployed. After that, merge, check the plan with `status` and `show`, and resume the queue.
 
 A play that uses `connection: local` or `delegate_to: localhost` works inside the container, not on the machine that runs it.
+
+Set `TZ` in `.env`, such as `TZ=Europe/London`, to see times in your time zone instead of UTC.
+
+Every clone on one computer uses the same containers and volume. For a second installation, set `COMPOSE_PROJECT_NAME` in its `.env`.
 
 ## The web page
 
@@ -125,6 +130,6 @@ docker compose --profile web down
 
 To upgrade, note the commit that `git rev-parse --short HEAD` prints, then run `git pull`, `docker compose build` and `docker compose up -d`. Add `--profile web` to the last one if you use the page. Then resume the queue.
 
-A newer Novare can't convert an older queue yet. Then it stops, and says the queue is damaged. The file is left as it was, so go back to the commit you noted and build again.
+A newer Novare can't convert an older queue yet. Then it says the queue is damaged, and Docker keeps restarting it. The file is left as it was, so go back to the commit you noted and build again. `docker compose logs novare` says why a container keeps restarting, such as a mistake in the settings.
 
-Restart the container after a change to the settings with `docker compose restart novare`.
+After a change to the settings, pause, wait until no run is `running`, then restart with `docker compose --profile web restart` and resume.

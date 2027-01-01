@@ -18,7 +18,7 @@ RUN uv sync --locked --no-dev --no-editable
 
 FROM base
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends git openssh-client \
+    && apt-get install --yes --no-install-recommends git openssh-client tzdata \
     && rm -rf /var/lib/apt/lists/*
 # SSH finds the account's keys through its home, and Git and Ansible need the account to exist
 RUN groupadd --gid 1000 novare \
