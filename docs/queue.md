@@ -2,13 +2,11 @@
 
 Each merge that needs a deploy adds runs to Novare's queue, and each run has a number. This page covers the commands, and what happens when a run fails or Novare stops.
 
-The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`.
+The first time `novare serve` can fetch the branch and its layout passes, it counts the newest commit as already deployed. The queue starts paused, so nothing deploys until you run `novare resume`. Novare also starts nothing while it can't fetch the branch, or while the newest commit breaks the layout.
 
 ## Commands
 
-Run these as the same user as `novare serve`, with the same [settings file](configuration.md#the-settings-file). They work while the service is running. With [systemd](systemd.md#control-it), type `novarectl` in place of `novare`. With [Docker Compose](docker-compose.md#try-the-demo), put `docker compose exec novare` in front.
-
-Novare starts nothing while it can't fetch the branch, or while the newest commit breaks the layout.
+Run these as the same user as `novare serve`, with the same [settings file](configuration.md#the-settings-file). They work while the service is running. With [systemd](systemd.md#control-it), type `novarectl` in place of `novare`. With Docker Compose, put `docker compose exec novare` in front.
 
 | Command | What it does |
 |---|---|
@@ -48,9 +46,9 @@ A merge can leave a host without a playbook. If that host has any open failure, 
 
 The merge can also come before the host got a queued change. Novare then drops the queued run, but it doesn't count the change as deployed. When a playbook covers the host again, Novare compares from the older commit, and it asks again if the change still needs approval.
 
-Two kinds of queued run aren't dropped. They stay queued and wait for your approval:
+Two kinds of queued run stay queued instead, and wait for your approval:
 
 - A run that includes a skipped change.
-- A run that asks because the branch history was rewritten or because of `serial`, if its host is still in the inventory.
+- A run that asks because the branch history was rewritten or because of `serial`, while its host is still in the inventory.
 
-If the host left the inventory, Novare drops that second kind of run too. A later run with its change then asks again. The reason is the rewritten history, or `serial` if you hadn't approved the dropped run.
+If the host leaves the inventory, Novare drops that second kind of run too. A later run with its change then asks again. The reason is the rewritten history, or `serial` if you hadn't approved the dropped run.

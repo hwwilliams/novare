@@ -34,6 +34,12 @@ Relative paths start from the settings file's folder.
 
 Novare doesn't use Git's credential helpers, so use an SSH address or a local path for a private repo.
 
+### What a failed fetch shows
+
+When a fetch fails, the service's output and the Telegram message give Git's reason. That can include your repo's address and file paths on Novare's machine.
+
+Novare takes a login or a query out of that address. Write a `/`, `?` or `#` in the login of an `https` address as `%2F`, `%3F` or `%23`. Otherwise, Git can read part of the login as the server's address and show it.
+
 ## Telegram messages
 
 With the two Telegram settings, Novare sends a message in these cases:
@@ -42,15 +48,11 @@ With the two Telegram settings, Novare sends a message in these cases:
 - A run fails.
 - Novare has been stuck for five minutes, such as when it can't fetch the branch or write to its queue. The message goes out at the first check after that.
 
+The messages name your hosts and playbooks. A message about a failed fetch also [gives Git's reason](#what-a-failed-fetch-shows).
+
 To set it up, make a bot with Telegram's [BotFather](https://core.telegram.org/bots/features#botfather) and send the bot a first message. Then put its token in a file that only Novare's user can read.
 
 A message that can't be sent is tried again at later checks. If a message goes out but Novare can't record that, it repeats about once a minute until the queue can be written again. Novare doesn't send for a failure that is more than a day old.
-
-### What a message can show
-
-The messages name your hosts and playbooks. When a fetch fails, the message and the service's output also give Git's reason. That can include your repo's address and file paths on Novare's machine.
-
-Novare takes a login or a query out of that address. Write a `/`, `?` or `#` in the login of an `https` address as `%2F`, `%3F` or `%23`. Otherwise, Git can read part of the login as the server's address and show it.
 
 ## How a playbook runs
 

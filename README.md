@@ -8,7 +8,7 @@ Novare deploys your Ansible playbooks after you merge a change. It works out whi
 
 1. You merge a change to your Ansible repo.
 2. Novare works out which playbooks and hosts the change reaches, and queues a run for each playbook.
-3. A run for hosts set to `auto` normally starts by itself. A run for any other host waits until you approve it.
+3. A run for hosts [set to `auto`](docs/deploys.md#which-hosts-deploy-by-themselves) normally starts by itself. A run for any other host waits until you approve it, so waiting is the default.
 4. Novare runs the playbooks one at a time and keeps their output.
 
 Nothing deploys when you first start Novare. It counts the newest commit as already deployed, and its queue starts paused until you run `novare resume`.
@@ -16,7 +16,6 @@ Nothing deploys when you first start Novare. It counts the newest commit as alre
 ## Features
 
 - **Plans from the merge.** A change to a role, a variable, the inventory or `requirements.yml` runs the playbooks it reaches.
-- **Approval for each host.** A host [deploys by itself or waits for you](docs/deploys.md#which-hosts-deploy-by-themselves), and waiting is the default.
 - **A queue you control.** You can approve, retry, skip and pause, and a failed run holds back the runs that depend on it.
 - **A web page** with the queue, the history and the output of runs.
 - **Telegram messages** when a run waits for you or fails.

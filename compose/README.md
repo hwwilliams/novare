@@ -1,3 +1,3 @@
 # Run Novare with Docker Compose
 
-The guide for the files in this folder is [Run Novare with Docker Compose](../docs/docker-compose.md).
+The guide is in [docs/docker-compose.md](../docs/docker-compose.md).

@@ -130,7 +130,7 @@ It listens at `http://127.0.0.1:8731/` on the machine that runs Docker. It uses 
 
 ## Stop and upgrade
 
-Pause first, and wait until `status` no longer lists a run as `running`. **A stop during a run can leave a host half deployed.**
+Pause first, and wait until `status` no longer lists a run as `running`. **A stop during a run can leave a host half deployed.** After a crash or a power cut, Novare [runs the interrupted playbook once more without asking](queue.md#when-novare-stops-during-a-run), unless the queue is paused.
 
 ```sh
 docker compose exec novare novare pause

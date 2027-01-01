@@ -31,8 +31,7 @@ A change to an `ansible_*` setting in a variables file reaches every host the fi
 
 It then runs every host the change might reach, and each one's policy decides whether it asks. Novare can't follow a role that's used by path or by a name built at run time, or that it can't read.
 
-- A change to a group variable runs the hosts whose playbook uses an installed role, reads `hostvars`, or looks up a variable by a name built at run time.
-- So does a change to a group variable for a role with a template that sets its own Jinja markers, such as `variable_start_string`, because Novare can't tell what it reads.
+- A change to a group variable runs the hosts whose playbook uses an installed role, reads `hostvars`, or looks up a variable by a name built at run time. The same goes for a role with a template that sets its own Jinja markers, such as `variable_start_string`, because Novare can't tell what it reads.
 - A playbook runs after a change to any role or group variable when Novare can't follow one of its roles.
 - A change to a variables file that's encrypted whole, or that Novare can't read, counts for every host the file covers.
 - A host also runs after a change to another host's settings when its play or role reads `hostvars`, `groups` or the list of the play's hosts, or when Novare can't follow one of its roles. Novare doesn't look inside installed roles for this.
@@ -75,7 +74,7 @@ Keep `novare_policy` and `novare_allow` in a plain file. Novare can't read a fil
 
 ## What else makes a run ask
 
-An `ask` policy or an invalid setting always needs approval. Novare also asks if it can't read the policy.
+A run always asks when a host's policy is `ask`, a setting is invalid or Novare can't read the policy. What happened earlier in the queue can make a run ask too, such as a [skipped run](queue.md#commands), a [revert of a failed run](queue.md#roll-back-a-deploy) or an [open failure](queue.md#when-novare-stops-during-a-run).
 
 ### Delegation
 

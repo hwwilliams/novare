@@ -4,10 +4,7 @@
 
 ## What it shows
 
-- What's queued and why it waits.
-- The last 20 finished runs.
-- Each run's details and output.
-- Each host's last deploy.
+The page shows what's queued and why it waits, the last 20 finished runs, and each run's details and output.
 
 ### Each host's last deploy
 
