@@ -19,7 +19,7 @@ import pytest
 from novare import cli, commands, web
 from novare.changes import UntiedChange
 from novare.plan import Run
-from novare.queue import PlannedRun, Queue
+from novare.queue import PlannedRun, Queue, QueueError
 
 POLICY = "The host's policy is ask."
 SHARED = "roles/base/tasks/main.yml"
@@ -221,10 +221,12 @@ def test_nothing_is_next_while_the_newest_commit_cannot_be_planned(busy, queue, 
     assert ">Ready<" in page
 
 
-def test_a_running_run_with_no_log_yet_has_no_output_yet(queue, visit):
+def test_a_running_run_with_no_log_yet_has_no_output_yet(settings, queue, visit):
     queue.add_merge("a" * 40, [planned("dns", "a")])
     run = queue.start_next()
     assert "No output yet." in visit(f"/runs/{run.id}")
+    with pytest.raises(QueueError, match="No output yet"):
+        commands.log(settings, queue, run.id)
 
 
 def test_a_finished_run_is_dated_by_when_it_ended(busy):
@@ -296,7 +298,10 @@ def test_a_page_reloads_only_while_it_can_change(busy, visit):
 
 def test_says_why_there_is_no_output(busy, settings, visit):
     (settings.logs / busy["done"].log_file).unlink()
-    assert "it's more than 30 days old" in visit(f"/runs/{busy['done'].id}")
+    (settings.logs / busy["failed"].log_file).unlink()
+    done = visit(f"/runs/{busy['done'].id}")
+    assert "Its output was deleted." in done and "failed before" not in done
+    assert "It failed before writing any, or its output was deleted." in visit(f"/runs/{busy['failed'].id}")
     assert "Run #2 never started, so it has no output." in visit("/runs/2")
     output(settings, busy["running"], b"")
     assert "No output yet." in visit(f"/runs/{busy['running'].id}")
