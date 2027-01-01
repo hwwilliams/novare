@@ -238,7 +238,9 @@ Run #1 failed. Novare was stopped during this run.
 Stopped.
 ```
 
-It doesn't run the playbook again by itself. Run it again with `novare retry 1`, or drop it with `novare skip 1`.
+It doesn't run the playbook again by itself. `novare retry 1` queues it again, and `novare skip 1` drops it. A queued run starts once `novare serve` is running and the queue isn't paused.
+
+If it prints `Can't record the stop` instead, run `novare pause` before you start `novare serve` again. It then marks the run failed and queues it under a new number. Find that number with `novare status`, and drop the run with `novare skip`.
 
 ## Remove it
 
